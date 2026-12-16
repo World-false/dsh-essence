@@ -1,0 +1,468 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { enqueueTurnCompression, maybeStartCatchup } from '../src/compression.js'
+import { makeController, normalizeState } from '../src/controller.js'
+import { normalizeConfig } from '../src/index.js'
+import { SlimStore } from '../src/store.js'
+import { createHost, tempDir } from './helpers/host.mjs'
+
+const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+async function waitFor(predicate, { timeout = 2500, interval = 10 } = {}) {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (await predicate()) return
+    await sleep(interval)
+  }
+  throw new Error('waitFor timed out')
+}
+function textOf(message) {
+  return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
+}
+function promptText(options) {
+  return textOf(options.messages[1])
+}
+function roundsIn(options) {
+  return [...promptText(options).matchAll(/^## 第 (\d+) 轮$/gm)].map(match => Number(match[1]))
+}
+function mainCalls(host) {
+  return host.adapter.calls.filter(call => call.purpose !== 'compaction')
+}
+function echoTools() {
+  return [{
+    name: 'echo',
+    description: 'Echo.',
+    parameters: { text: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async args => `echo:${args.text}`,
+  }]
+}
+
+// Restart using only the persisted state, as a newly attached Slim session would.
+function recoveryFixture(options = {}) {
+  const events = []
+  const calls = []
+  const session = { id: 'retry-fixture', snapshotEvents: () => events }
+  let persisted = null
+  const store = { save: async (_, state) => { persisted = structuredClone(state) } }
+  function appendTurn(turn, question = 'user question') {
+    const add = (type, data) => events.push({ type, data, seq: events.length })
+    add('turn/start', { turn })
+    add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: question }] })
+    add('assistant/message', { turn, step: 1, message: {
+      role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+      content: [{ type: 'text', text: 'answer' }],
+    } })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+    return events.length - 1
+  }
+  function restart(outcome, overrides = {}) {
+    const config = normalizeConfig({ compressionRetryDelayMs: 0, ...options, ...overrides })
+    const ctl = makeController({ session, config, logger: {}, store, state: normalizeState(persisted, session.id, events) })
+    ctl.ctx = { llm: {
+      resolveModelInfo: async () => ({ context: { contextWindow: 1000000 } }),
+      async *stream(request) {
+        calls.push(request)
+        const kind = outcome(request, calls.length)
+        yield { type: 'text-delta', index: 0, text: kind === 'stop' ? '## Memory\nsaved' : 'PARTIAL-SECRET' }
+        yield { type: 'finish', reason: { kind, failure: { code: 'NETWORK', message: 'SECRET-ERROR' } } }
+      },
+    } }
+    return ctl
+  }
+  return { calls, events, appendTurn, restart }
+}
+
+test('a persistent network error stops after one bounded task even with a long backlog', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture()
+  for (let turn = 1; turn <= 5; turn++) appendTurn(turn)
+  const ctl = restart(() => 'error')
+  await maybeStartCatchup(ctl)
+  assert.equal(ctl.worker.running, null)
+  assert.equal(ctl.worker.queue.length, 0)
+  assert.equal(maybeStartCatchup(ctl), null)
+  assert.deepEqual(calls.map(roundsIn), [[1], [1]])
+  assert.equal(ctl.state.memory, null)
+  assert.equal(ctl.state.compression.last.errorCode, 'NETWORK')
+  assert.doesNotMatch(JSON.stringify(ctl.state), /SECRET|user question/)
+})
+
+test('MAX_TOKENS resumes after restart, shrinks actual input, and publishes only complete batches', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture()
+  appendTurn(1, 'long question ' + 'x'.repeat(30000))
+  const first = restart(() => 'max-tokens')
+  await maybeStartCatchup(first)
+  assert.deepEqual(calls.map(o => o.maxTokens), [4096, 8192])
+  assert.equal(first.state.memory, null)
+  assert.equal(first.state.compression.last.errorCode, 'MAX_TOKENS')
+  const second = restart((_, n) => n === 3 ? 'max-tokens' : 'stop')
+  await maybeStartCatchup(second)
+  assert.equal(calls[2].maxTokens, 16384)
+  assert.equal(calls[3].maxTokens, 16384)
+  assert.ok(promptText(calls[3]).length < promptText(calls[2]).length)
+  assert.ok(calls.length > 4)
+  assert.ok(calls.every(request => !promptText(request).includes('PARTIAL-SECRET')))
+  assert.equal(second.state.memory.coversThroughTurn, 1)
+  assert.equal(second.state.compression.retry, null)
+  assert.equal(second.state.compression.last.errorCode, null)
+  assert.equal(second.state.compression.last.chunkCount, calls.length - 3)
+  assert.equal(second.state.compression.last.coveredThroughTurn, 1)
+})
+
+test('a failed later batch preserves prior coverage and restarts from the committed memory', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture({ compressionRetries: 0, compressionInputChars: 4000 })
+  appendTurn(1)
+  await maybeStartCatchup(restart(() => 'stop'))
+  appendTurn(2, 'batching '.repeat(700))
+  const ctl = restart((_, n) => n === 2 ? 'stop' : 'max-tokens')
+  const original = structuredClone(ctl.state.memory)
+  await maybeStartCatchup(ctl)
+  assert.equal(calls.length, 3)
+  assert.match(promptText(calls[2]), /本批 第 2\//)
+  assert.deepEqual(ctl.state.memory, original)
+  assert.equal(ctl.state.compression.last.coveredThroughTurn, 1)
+  assert.equal(ctl.state.compression.last.targetTurn, 2)
+  const resumed = restart(() => 'stop')
+  await maybeStartCatchup(resumed)
+  assert.equal(calls[3].maxTokens, 8192)
+  assert.match(promptText(calls[3]), /本批 第 1\//)
+  assert.match(promptText(calls[3]), /<previous-memory>\n## Memory\nsaved\n<\/previous-memory>/)
+  assert.doesNotMatch(promptText(calls[3]), /PARTIAL-SECRET/)
+  assert.equal(resumed.state.memory.coversThroughTurn, 2)
+  assert.equal(resumed.state.compression.retry, null)
+})
+
+test('large material stops at six conditions and resumes with the saved reduced batch size', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture({ compressionRetries: 10 })
+  appendTurn(1, 'x'.repeat(45000))
+  const failed = restart(() => 'max-tokens')
+  await maybeStartCatchup(failed)
+  assert.deepEqual(calls.map(o => o.maxTokens), [4096, 8192, 16384, 16384, 16384, 16384])
+  const retry = failed.state.compression.retry
+  assert.equal(retry.exhausted, true)
+  assert.equal(retry.plan.level, 6)
+  assert.ok(retry.plan.chunkBudget < 6000)
+  const resumed = restart(() => 'stop')
+  assert.deepEqual(resumed.state.compression.retry, retry)
+  await enqueueTurnCompression(resumed, 2, appendTurn(2))
+  assert.equal(promptText(calls[6]), promptText(calls[5]))
+  assert.equal(resumed.state.memory.coversThroughTurn, 2)
+})
+
+test('exhaustion stops background polling, a fresh turn recovers the backlog automatically', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture({ compressionRetries: 8 })
+  appendTurn(1)
+  const ctl = restart(() => 'max-tokens')
+  await maybeStartCatchup(ctl)
+  assert.deepEqual(calls.map(o => o.maxTokens), [4096, 8192, 16384], 'small records cannot be split further')
+  assert.equal(ctl.state.compression.retry.exhausted, true)
+  const resumed = restart(() => 'stop')
+  assert.equal(maybeStartCatchup(resumed, { ignoreThrottle: true }), null)
+  await enqueueTurnCompression(resumed, 2, appendTurn(2))
+  assert.deepEqual(calls.slice(3).map(roundsIn), [[1], [2]])
+  assert.deepEqual(calls.slice(3).map(o => o.maxTokens), [16384, 4096])
+  assert.equal(resumed.state.memory.coversThroughTurn, 2)
+  assert.equal(resumed.state.compression.retry, null)
+})
+
+test('a retry is bound to the original history and model route', async () => {
+  const { appendTurn, calls, restart, events } = recoveryFixture({ compressionRetries: 0, compressionMaxOutputTokens: 4096 })
+  appendTurn(1)
+  await maybeStartCatchup(restart(() => 'max-tokens'))
+  const branch = structuredClone(events[1])
+  events[1].data.content[0].text = 'different history'
+  assert.equal(restart(() => 'stop').state.compression.retry, null)
+  events[1] = branch
+  const rerouted = restart(() => 'stop', { summarizationProvider: 'fake', summarizationModel: 'new' })
+  await maybeStartCatchup(rerouted)
+  assert.equal(calls[1].model, 'new')
+  assert.equal(rerouted.state.memory.coversThroughTurn, 1)
+})
+
+test('/compact resets exhausted plans once per command and reports only committed coverage', async t => {
+  const dir = tempDir(t, 'dsh-slim-manual-reset-')
+  const sessionId = 'session-manual-reset'
+  const store = new SlimStore(dir)
+  const host = await createHost({ slimConfig: {
+    storageDir: dir, compressionRetries: 1, compressionRetryDelayMs: 0, compressionMaxOutputTokens: 8192,
+  } })
+  t.after(async () => { await host.dispose() })
+  const limits = []
+  host.adapter.compressionHandler = async options => {
+    limits.push(options.maxTokens)
+    return limits.length <= 4 ? { kind: 'max-tokens', text: 'PARTIAL' } : { kind: 'text', text: '## Saved\ncomplete' }
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: 'Hello' })
+  host.followup(handle.agent, 'Hi')
+  await handle.agent.whenIdle()
+  await waitFor(() => store.load(sessionId)?.compression?.retry?.exhausted)
+  const compact = () => host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal((await compact()).result.kind, 'error')
+  assert.deepEqual(limits, [4096, 8192, 4096, 8192])
+  assert.equal(store.load(sessionId).memory, null)
+  assert.equal((await compact()).result.kind, 'success')
+  assert.equal(limits.at(-1), 4096)
+  assert.equal(store.load(sessionId).memory.coversThroughTurn, 1)
+  assert.equal(store.load(sessionId).compression.retry, null)
+})
+
+test('after a wait timeout, fast turns still get independent serial compression in the background', async t => {
+  const dir = tempDir(t, 'dsh-slim-queue-serial-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000, compressionWaitMs: 50 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    const rounds = roundsIn(options)
+    compressions.push({ rounds, options })
+    if (compressions.length === 1) await firstGate
+    return { kind: 'text', text: `## 记忆\nROUND-${rounds.join('-')}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-queue-serial-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  for (let turn = 1; turn <= 3; turn += 1) {
+    host.adapter.pending.push({ kind: 'text', text: `ANSWER-${turn}` })
+    host.followup(handle.agent, `QUESTION-${turn}`)
+    await handle.agent.whenIdle()
+    if (turn === 1) await waitFor(() => compressions.length === 1)
+  }
+  assert.equal(compressions.length, 1, 'the first compression is still deliberately blocked while three turns finish')
+  releaseFirst()
+  await waitFor(() => compressions.length >= 3)
+  await host.waitMemory('session-queue-serial-1', memory => memory?.coversThroughTurn === 3)
+
+  assert.equal(compressions.length, 3, 'three normal turns must produce three serial compression calls, not one merged catch-up')
+  assert.deepEqual(compressions.map(call => call.rounds), [[1], [2], [3]])
+  assert.match(promptText(compressions[1].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
+  assert.match(promptText(compressions[2].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+
+  host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
+  host.followup(handle.agent, 'QUESTION-4')
+  await handle.agent.whenIdle()
+  const request = textOf(mainCalls(host).at(-1).messages.find(message => message.role === 'user' && textOf(message).startsWith('[Slim 压缩记忆')))
+  assert.match(request, /\[Slim 压缩记忆 · 已覆盖至第 3 轮\]/)
+  assert.match(request, /ROUND-3/)
+})
+
+test('after a failed first compression and its retry, already queued later turns still run automatically without losing the failed turn', async t => {
+  const dir = tempDir(t, 'dsh-slim-queue-failure-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 1, compressionRetryDelayMs: 1, catchupBackoffMs: 60000, compressionWaitMs: 50 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  let releaseErrors
+  const errorGate = new Promise(resolve => { releaseErrors = resolve })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    const rounds = roundsIn(options)
+    compressions.push({ rounds, options })
+    if (compressions.length <= 2) {
+      await errorGate
+      return { kind: 'error', failure: { code: 'NETWORK', message: 'simulated compression network failure' } }
+    }
+    return { kind: 'text', text: `## 记忆\nROUND-${rounds.join('-')}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-queue-failure-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  for (let turn = 1; turn <= 3; turn += 1) {
+    host.adapter.pending.push({ kind: 'text', text: `ANSWER-${turn}` })
+    host.followup(handle.agent, `QUESTION-${turn}`)
+    await handle.agent.whenIdle()
+    if (turn === 1) await waitFor(() => compressions.length === 1)
+  }
+  assert.equal(compressions.length, 1, 'the first task is held while turns two and three queue behind it')
+  releaseErrors()
+  await waitFor(() => compressions.length >= 5, { timeout: 2500 })
+  await host.waitMemory('session-queue-failure-1', memory => memory?.coversThroughTurn === 3)
+
+  assert.deepEqual(compressions.map(call => call.rounds), [[1], [1], [1], [2], [3]])
+  assert.match(promptText(compressions[2].options), /<previous-memory>\n（无；这是第一次形成压缩记忆。）\n<\/previous-memory>/)
+  assert.equal(promptText(compressions[2].options).includes('## 第 2 轮'), false)
+  assert.match(promptText(compressions[3].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
+  assert.match(promptText(compressions[3].options), /## 第 2 轮/)
+  assert.equal(promptText(compressions[3].options).includes('## 第 1 轮'), false)
+  assert.match(promptText(compressions[4].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+  assert.match(promptText(compressions[4].options), /## 第 3 轮/)
+
+  host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
+  host.followup(handle.agent, 'QUESTION-4')
+  await handle.agent.whenIdle()
+  const request = textOf(mainCalls(host).at(-1).messages.find(message => message.role === 'user' && textOf(message).startsWith('[Slim 压缩记忆')))
+  assert.match(request, /\[Slim 压缩记忆 · 已覆盖至第 3 轮\]/)
+  assert.match(request, /ROUND-3/)
+})
+
+test('overflow from an irreducibly huge current user input does not archive old Q&A or retry without a fitting reduction', async t => {
+  const dir = tempDir(t, 'dsh-slim-overflow-unfixable-')
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000,
+      thresholdRatio: 0.95, safetyTokens: 20, reserveOutputTokens: 100, coldStartToolsReserveTokens: 0,
+      maxOverflowRetries: 2, summaryMaxTokens: 512, compressionInputChars: 50000,
+    },
+    modelContext: { contextWindow: 20000, defaultMaxTokens: 100 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  host.adapter.compressionHandler = async (options) => {
+    const rounds = roundsIn(options)
+    return { kind: 'text', text: `## 记忆\nGUARD-${rounds.join('-')}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-overflow-unfixable-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  for (let turn = 1; turn <= 2; turn += 1) {
+    host.adapter.pending.push({ kind: 'text', text: `HISTORY-ANSWER-${turn}` })
+    host.followup(handle.agent, `HISTORY-QUESTION-${turn}`)
+    await handle.agent.whenIdle()
+    await sleep(25)
+  }
+  const before = mainCalls(host).length
+  const huge = '超大当前输入'.repeat(3400) // 20400 CJK characters, alone beyond the 20000-token window
+  host.adapter.pending.push({ kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'simulated provider context overflow' } })
+  host.followup(handle.agent, huge)
+  await handle.agent.whenIdle()
+  await sleep(80)
+  assert.equal(mainCalls(host).length, before + 1, 'the impossible request must not be retried')
+  const failedRequest = mainCalls(host).at(-1)
+  assert.equal(textOf(failedRequest.messages.at(-1)), huge)
+  assert.equal(textOf(failedRequest.messages).includes('[Slim 历史归档]'), false)
+  const sidecarPath = join(dir, `${createHash('sha256').update('session-overflow-unfixable-1').digest('hex')}.json`)
+  const savedAfterOverflow = JSON.parse(readFileSync(sidecarPath, 'utf8'))
+  assert.equal(savedAfterOverflow.archive, null, 'overflow recovery must not persist a new archive')
+
+  host.adapter.pending.push({ kind: 'text', text: 'LATER-NORMAL-ANSWER' })
+  host.followup(handle.agent, 'LATER-NORMAL-QUESTION')
+  await handle.agent.whenIdle()
+  await sleep(80)
+  const laterRequest = mainCalls(host).at(-1)
+  const later = textOf(laterRequest.messages.find(message => message.role === 'user' && textOf(message).startsWith('[Slim 压缩记忆')))
+  assert.match(later, /GUARD-2|GUARD-3/, 'the latest valid compression memory is still present')
+  const laterText = laterRequest.messages.map(textOf).join('\n')
+  assert.match(laterText, /\[第 1 轮 · 用户\]\nHISTORY-QUESTION-1/, 'ordinary history from before the overflow stays visible')
+  assert.match(laterText, /\[第 2 轮 · 用户\]\nHISTORY-QUESTION-2/)
+  assert.match(laterText, /\[第 3 轮 · 用户消息（超出上下文容量，未进入模型）\]/)
+  assert.equal(laterText.includes(huge), false, 'the oversized failed user message is not replayed verbatim into later requests')
+  assert.equal(laterText.includes('[Slim 历史归档]'), false, 'a normal follow-up must not archive the earlier Q&A')
+  const savedAfterLater = JSON.parse(readFileSync(sidecarPath, 'utf8'))
+  assert.equal(savedAfterLater.archive, null)
+})
+
+test('a compression stream ending without a successful finish signal never commits partial memory, and a later queued turn recovers', async t => {
+  const dir = tempDir(t, 'dsh-slim-incomplete-stream-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    compressions.push(options)
+    if (compressions.length === 1) {
+      return { chunks: [
+        { type: 'block-start', index: 0, blockType: 'text' },
+        { type: 'text-delta', index: 0, text: '## 记忆\nPARTIAL-MEMORY-MUST-NOT-COMMIT' },
+      ] }
+    }
+    return { kind: 'text', text: '## 记忆\nCOMPLETE-MEMORY-AFTER-INCOMPLETE' }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-incomplete-stream-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: 'ANSWER-1' })
+  host.followup(handle.agent, 'QUESTION-1')
+  await handle.agent.whenIdle()
+  await waitFor(() => compressions.length === 1)
+  await sleep(40)
+
+  host.adapter.pending.push({ kind: 'text', text: 'ANSWER-2' })
+  host.followup(handle.agent, 'QUESTION-2')
+  await handle.agent.whenIdle()
+  const secondRequest = mainCalls(host).at(-1).messages.map(textOf).join('\n')
+  assert.equal(secondRequest.includes('PARTIAL-MEMORY-MUST-NOT-COMMIT'), false)
+  await host.waitMemory('session-incomplete-stream-1', memory => memory?.coversThroughTurn === 2)
+  assert.deepEqual(compressions.map(roundsIn), [[1], [1], [2]])
+  assert.doesNotMatch(promptText(compressions[1]), /PARTIAL-MEMORY-MUST-NOT-COMMIT/)
+  assert.match(promptText(compressions[2]), /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
+  host.adapter.pending.push({ kind: 'text', text: 'ANSWER-3' })
+  host.followup(handle.agent, 'QUESTION-3')
+  await handle.agent.whenIdle()
+  const thirdRequest = mainCalls(host).at(-1).messages.map(textOf).join('\n')
+  assert.match(thirdRequest, /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
+  assert.match(thirdRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]/)
+  assert.equal(thirdRequest.includes('PARTIAL-MEMORY-MUST-NOT-COMMIT'), false)
+})
+
+test('overflow when the estimate already fits uses one minimal tentative cut and rolls it back if the retry still overflows', async t => {
+  const dir = tempDir(t, 'dsh-slim-overflow-rollback-')
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000,
+      thresholdRatio: 0.95, safetyTokens: 20, reserveOutputTokens: 100, coldStartToolsReserveTokens: 0,
+      maxOverflowRetries: 2, summaryMaxTokens: 512, compressionInputChars: 50000,
+    },
+    modelContext: { contextWindow: 20000, defaultMaxTokens: 100 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  let compressions = 0
+  host.adapter.compressionHandler = async () => {
+    compressions += 1
+    return { kind: 'text', text: `## 记忆\nHISTORY-MEMORY-${compressions}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-overflow-rollback-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const questions = []
+  for (let turn = 1; turn <= 4; turn += 1) {
+    const question = `HISTORY-QUESTION-${turn} ${'历史问题内容。'.repeat(90)}`
+    const answer = `HISTORY-ANSWER-${turn} ${'历史回答内容。'.repeat(90)}`
+    questions.push(question)
+    host.adapter.pending.push({ kind: 'text', text: answer })
+    host.followup(handle.agent, question)
+    await handle.agent.whenIdle()
+    await waitFor(() => compressions >= turn)
+  }
+  await sleep(30)
+  assert.equal(compressions, 4)
+  const before = mainCalls(host).length
+
+  host.adapter.pending.push(
+    { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'simulated real tokenizer mismatch' } },
+    { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'still too large after one minimal cut' } },
+  )
+  host.followup(handle.agent, 'TRIGGER-OVERFLOW-WITH-FITTING-ESTIMATE')
+  await handle.agent.whenIdle()
+  await sleep(80)
+  const attempts = mainCalls(host).slice(before)
+  assert.equal(attempts.length, 2, 'one original request and exactly one tentative retry')
+  const retryText = attempts[1].messages.map(textOf).join('\n')
+  assert.match(retryText, /较早的 1 个已完成轮次（第 1 轮）已移出逐字问答区/, 'first attempt uses the smallest beneficial archive, not all four rounds')
+  assert.match(retryText, /\[第 2 轮 · 用户\]/)
+  assert.match(retryText, /\[第 4 轮 · 用户\]/)
+  assert.equal(retryText.includes('HISTORY-QUESTION-1 '), false)
+  const sidecarPath = join(dir, `${createHash('sha256').update('session-overflow-rollback-1').digest('hex')}.json`)
+  await waitFor(() => JSON.parse(readFileSync(sidecarPath, 'utf8')).archive === null)
+
+  host.adapter.pending.push({ kind: 'text', text: 'NORMAL-ANSWER-AFTER-ROLLBACK' })
+  host.followup(handle.agent, 'NORMAL-QUESTION-AFTER-ROLLBACK')
+  await handle.agent.whenIdle()
+  await sleep(60)
+  const normal = mainCalls(host).at(-1).messages.map(textOf).join('\n')
+  assert.equal(normal.includes('[Slim 历史归档]'), false, 'failed tentative archive must not survive into the next normal turn')
+  for (let turn = 1; turn <= 4; turn += 1) {
+    assert.ok(normal.includes(questions[turn - 1]), `history question ${turn} must be restored after the failed retry`)
+  }
+  // The failed fifth turn is now caught up before dispatching turn six.
+  assert.match(normal, /\[Slim 压缩记忆 · 已覆盖至第 5 轮\]/)
+  assert.match(normal, /\[Slim 第 5 轮状态\]/)
+})

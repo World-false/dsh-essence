@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createHost, tempDir } from './helpers/host.mjs'
+
+function textOf(message) {
+  return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
+}
+function contentsOf(call) {
+  return call.messages.map(message => textOf(message)).join('\n')
+}
+
+test('a huge completed round is sent to the compression model in sequential batches: no input loss, chained working memory, one committed memory record', async t => {
+  const dir = tempDir(t, 'dsh-slim-chunk-')
+  const huge = `HUGE_START_${'Z'.repeat(20000)}_HUGE_END`
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000,
+      compressionInputChars: 30000, summaryMaxTokens: 512,
+    },
+    extraTools: [{
+      name: 'echo',
+      description: 'Echo huge text.',
+      parameters: { text: { type: 'string', required: true } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute: async args => args.text === 'BIG' ? huge : `echo:${args.text}`,
+    }],
+  })
+  t.after(async () => { await host.dispose() })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    compressions.push(options)
+    return { kind: 'text', text: `## 记忆\nFINAL-MEMORY-${compressions.length}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId: 'session-chunk-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  host.adapter.pending.push(
+    { kind: 'tool-call', calls: [{ name: 'echo', args: { text: 'BIG' }, id: 'huge-chunk-call' }] },
+    { kind: 'text', text: '最终回复完整保留CHUNK-FINAL-MARKER。' },
+  )
+  host.followup(handle.agent, '用户的问题完整保留CHUNK-USER-MARKER。')
+  await handle.agent.whenIdle()
+  // /compact waits for the in-flight automatic worker and lets us assert its final state.
+  const flush = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(flush.result.kind, 'success')
+  assert.ok(compressions.length >= 2, `expected the large input to be batched, got ${compressions.length} call(s)`)
+
+  let previousIsEmpty = true
+  let packedRecords = ''
+  for (let index = 0; index < compressions.length; index += 1) {
+    const options = compressions[index]
+    assert.equal(options.purpose, 'compaction')
+    const user = textOf(options.messages[1])
+    assert.match(user, new RegExp(`本批 第 ${index + 1}/${compressions.length} 批`))
+    if (previousIsEmpty) {
+      assert.match(user, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
+    } else {
+      assert.match(user, new RegExp(`<previous-memory>\\n## 记忆\\nFINAL-MEMORY-${index}\\n</previous-memory>`))
+    }
+    previousIsEmpty = false
+    const records = /<new-records>\n([\s\S]*?)\n<\/new-records>/.exec(user)?.[1] ?? ''
+    assert.ok(records.length > 0)
+    packedRecords += `${records}\n`
+  }
+  const normalized = packedRecords.replace(/（同一段材料续，第 \d+ 片）/g, '')
+  assert.match(normalized, /用户原话（用户真实输入，原样保留）\n用户的问题完整保留CHUNK-USER-MARKER。/)
+  assert.match(normalized, /\[001\] · echo/)
+  assert.match(normalized, /"text": "BIG"/)
+  assert.match(normalized, /HUGE_START_/)
+  assert.match(normalized, /_HUGE_END/)
+  assert.ok((normalized.match(/Z/g) ?? []).length >= 20000, 'all Z bytes from the saved tool result reached the compression batches')
+  assert.match(normalized, /助手最终回复（已经发送给用户；不要再次发送或重新作答）\n最终回复完整保留CHUNK-FINAL-MARKER。/)
+
+  // A subsequent main request carries only one latest memory, not intermediate batch memories.
+  host.adapter.pending.push({ kind: 'text', text: '第二轮回答。' })
+  host.followup(handle.agent, '第二轮问题。')
+  await handle.agent.whenIdle()
+  const secondMain = host.adapter.calls.filter(call => call.purpose !== 'compaction').at(-1)
+  const contents = contentsOf(secondMain)
+  assert.equal(secondMain.messages.filter(message => message.source?.kind === 'slim-memory').length, 1)
+  assert.match(contents, new RegExp(`FINAL-MEMORY-${compressions.length}`))
+  assert.equal(contents.includes('FINAL-MEMORY-1'), false, 'intermediate working memory must never be exposed as an additional memory block')
+})

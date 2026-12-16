@@ -1,0 +1,537 @@
+import { parseTranscript } from './events.js'
+import { buildCompressionMaterial, packCompressionFragments } from './history.js'
+import { buildCompressionSystemPrompt, buildCompressionUserPrompt } from './prompts.js'
+import { historyDigestFor } from './store.js'
+
+function routeFrom(value) {
+  if (!value || typeof value.provider !== 'string' || typeof value.model !== 'string') return undefined
+  if (value.provider.length === 0 || value.model.length === 0) return undefined
+  return { provider: value.provider, model: value.model }
+}
+
+/** Prefer the model that actually answered the latest completed turn. */
+export function resolveCompressionRoute(session, config, events, upToSeq = Infinity) {
+  const configured = routeFrom({
+    provider: config.summarizationProvider,
+    model: config.summarizationModel,
+  })
+  if (configured) return configured
+  const allEvents = events ?? session.snapshotEvents()
+  for (let index = Math.min(allEvents.length - 1, upToSeq); index >= 0; index -= 1) {
+    const event = allEvents[index]
+    if (event?.type !== 'assistant/message') continue
+    const source = event.data?.message?.source
+    const route = routeFrom({ provider: source?.provider, model: source?.model })
+    if (route) return route
+  }
+  const header = session.requestHeader?.()
+  return routeFrom(header?.config)
+}
+
+function abortError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason
+  const error = new Error('compression aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+export async function collectStreamText(stream, signal) {
+  const partials = new Map()
+  const order = []
+  let finish
+  const ensure = (index) => {
+    let entry = partials.get(index)
+    if (!entry) {
+      entry = { type: 'text', text: '', final: undefined }
+      partials.set(index, entry)
+      order.push(index)
+    }
+    return entry
+  }
+  for await (const chunk of stream) {
+    if (signal?.aborted) throw abortError(signal)
+    if (!chunk || typeof chunk !== 'object') continue
+    switch (chunk.type) {
+      case 'block-start': {
+        ensure(chunk.index)
+        break
+      }
+      case 'text-delta': {
+        const entry = ensure(chunk.index)
+        if (entry.final === undefined) entry.text += chunk.text ?? ''
+        break
+      }
+      case 'block-end': {
+        const entry = ensure(chunk.index)
+        if (entry.final === undefined && chunk.block?.type === 'text') {
+          entry.final = chunk.block.text
+          entry.text = chunk.block.text
+        }
+        break
+      }
+      case 'finish': {
+        finish = chunk.reason
+        break
+      }
+      default:
+        break
+    }
+  }
+  if (signal?.aborted) throw abortError(signal)
+  if (finish === undefined) {
+    const error = new Error('压缩模型流在正常结束信号前中断，未提交不完整记忆')
+    error.code = 'INCOMPLETE_STREAM'
+    throw error
+  }
+  if (finish?.kind === 'error' || finish?.kind === 'aborted') {
+    const failure = finish.failure ?? {}
+    const error = new Error(`压缩模型调用失败${failure.code ? `（${failure.code}）` : ''}：${failure.message ?? '未知错误'}`)
+    error.code = failure.code
+    throw error
+  }
+  if (finish?.kind === 'max-tokens') {
+    const error = new Error('压缩模型输出达到长度上限，未提交不完整记忆')
+    error.code = 'MAX_TOKENS'
+    throw error
+  }
+  if (finish?.kind !== 'stop') {
+    const error = new Error(`压缩模型未正常结束（${String(finish?.kind ?? '未知')}），未提交不完整记忆`)
+    error.code = 'INCOMPLETE_STREAM'
+    throw error
+  }
+  return order.map(index => partials.get(index)).filter(Boolean).map(entry => entry.final ?? entry.text).join('')
+}
+
+export function cleanSummary(raw) {
+  let text = String(raw ?? '').trim()
+  for (;;) {
+    const collapsed = collapseDuplicatedSummary(text)
+    if (collapsed !== text) {
+      text = collapsed
+      continue
+    }
+    const fenced = /^```[^\n]*\n([\s\S]*?)\n```$/.exec(text)
+    if (!fenced) return text
+    const inner = fenced[1].trim()
+    if (inner === text) return text
+    text = inner
+  }
+}
+
+const WHITESPACE = /\s/
+// A compression memory is a Markdown body beginning with a level-2 heading
+// (optionally wrapped in one code fence). Requiring this shape keeps a plain
+// symmetric list or repeated table rows from looking like two whole memories.
+const WHOLE_SUMMARY_SHAPE = /^(?:```[^\n]*\r?\n)?##[ \t]+\S[^\n]*\r?\n\s*\S/
+
+/**
+ * Collapse a memory that is exactly the same complete summary twice.
+ *
+ * Only two whole copies qualify: either the two halves are identical, or the
+ * only difference is the whitespace run joining them, and each copy must have
+ * the shape of a Markdown summary (a level-2 heading followed by content).
+ * A summary that is not duplicated is returned byte-for-byte unchanged, so
+ * read-time normalization does not trim an existing single memory. Applied on
+ * commit and on read, so an already duplicated sidecar is not fed back into
+ * the next request.
+ */
+export function collapseDuplicatedSummary(raw) {
+  const original = String(raw ?? '')
+  let text = original.trim()
+  let changed = false
+  for (;;) {
+    if (!WHOLE_SUMMARY_SHAPE.test(text)) return changed ? text : original
+    let collapsed = false
+    if (text.length > 0 && text.length % 2 === 0) {
+      const half = text.slice(0, text.length / 2)
+      if (half === text.slice(text.length / 2)) {
+        text = half.trim()
+        collapsed = true
+      }
+    }
+    if (!collapsed) {
+      for (let start = 0; start < text.length;) {
+        if (!WHITESPACE.test(text[start])) {
+          start += 1
+          continue
+        }
+        let end = start + 1
+        while (end < text.length && WHITESPACE.test(text[end])) end += 1
+        // A joining run between two identical copies is symmetric about the
+        // middle: its start equals the remaining suffix length.
+        if (start === text.length - end) {
+          const left = text.slice(0, start)
+          const right = text.slice(end)
+          if (left.length > 0 && left === right) {
+            text = left.trim()
+            collapsed = true
+            break
+          }
+        }
+        start = end
+      }
+    }
+    if (!collapsed) return changed ? text : original
+    changed = true
+  }
+}
+
+function compressorMessages({ systemPrompt, previousMemory, records, batchIndex, batchCount }) {
+  return [
+    {
+      role: 'system',
+      id: 'slim-compressor-system',
+      source: { kind: 'system-prompt' },
+      content: [{ type: 'text', text: systemPrompt }],
+    },
+    {
+      role: 'user',
+      id: `slim-compressor-input-${batchIndex}`,
+      source: { kind: 'slim-compressor' },
+      content: [{
+        type: 'text',
+        text: buildCompressionUserPrompt({ previousMemory, records, batchIndex, batchCount }),
+      }],
+    },
+  ]
+}
+
+async function abortableDelay(ms, signal) {
+  if (ms <= 0) return
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortError(signal))
+    }
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export const MAX_RECOVERY_LEVELS = 6
+const MIN_CHUNK_CHARS = 1200
+
+function failureCode(error) {
+  return typeof error?.code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.code)
+    ? error.code
+    : 'COMPRESSION_FAILED'
+}
+
+// Only build smaller batches when needed. Halve the actual largest batch,
+// not the model's often much larger context window.
+function nextPlan(plan, chunks, config) {
+  if (plan.level >= MAX_RECOVERY_LEVELS) return null
+  const level = plan.level + 1
+  if (plan.maxTokens < config.compressionMaxOutputTokens) {
+    return { ...plan, level, maxTokens: Math.min(config.compressionMaxOutputTokens, plan.maxTokens * 2) }
+  }
+  const largest = chunks.reduce((size, chunk) => Math.max(size, chunk.length), 0)
+  if (largest <= MIN_CHUNK_CHARS) return null
+  return { ...plan, level, chunkBudget: Math.max(MIN_CHUNK_CHARS, Math.floor(largest / 2)) }
+}
+
+function matchesRetry(retry, targetSeq, route) {
+  return retry?.targetSeq === targetSeq && retry.provider === route?.provider && retry.model === route?.model
+}
+
+async function recordFailure(ctl, diagnostic, error, retry) {
+  try {
+    await ctl.mutate(state => ({
+      ...state,
+      compression: {
+        last: {
+          ...diagnostic, status: 'failed', errorCode: failureCode(error), updatedAt: Date.now(),
+          coveredThroughTurn: state.memory?.coversThroughTurn ?? null,
+          coveredThroughSeq: state.memory?.coversThroughSeq ?? null,
+        },
+        retry,
+      },
+    }))
+  } catch (saveError) {
+    ctl.logger.warn?.(`dsh-slim: could not save compression diagnostics: ${failureCode(saveError)}`)
+  }
+}
+
+/**
+ * Compress exactly one queued target turn. Normally the committed memory
+ * already covers the preceding turn, so only the oldest uncovered round is
+ * material. A failed round is retried on its own, never merged into a later
+ * round's material. Output-limit failures change conditions on a bounded
+ * schedule; other failures retain the configured serial retry.
+ */
+async function compressOnce(ctl, task, signal) {
+  const { config, session, ctx, logger } = ctl
+  const events = session.snapshotEvents()
+  const transcript = parseTranscript(events, config.programToolName)
+  const previous = ctl.state.memory
+  const anchor = previous?.coversThroughSeq ?? -1
+  // Coverage is always one contiguous prefix: every task advances the oldest
+  // uncovered closed round by itself, so queued later rounds cannot make a
+  // failed round's material grow.
+  const targetRound = transcript.closedRounds.find(round => round.endSeq > anchor)
+  if (!targetRound) return { noop: true }
+  const targetSeq = targetRound.endSeq
+  const targetTurn = targetRound.turn
+  const route = resolveCompressionRoute(session, config, events, targetSeq)
+  if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+  const historyDigest = historyDigestFor(events, targetSeq)
+  const saved = ctl.state.compression?.retry
+  let retry = matchesRetry(saved, targetSeq, route) && saved.historyDigest === historyDigest ? saved : null
+
+  let window
+  try {
+    const info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
+    window = info?.context?.contextWindow
+  } catch (error) {
+    if (signal.aborted) throw abortError(signal)
+    // Stream dispatch will still give a precise failure if the route is gone.
+  }
+  const summaryMaxTokens = config.summaryMaxTokens
+  const systemPrompt = buildCompressionSystemPrompt(summaryMaxTokens)
+  const previousLength = previous?.summary?.length ?? 0
+  const fragments = buildCompressionMaterial([targetRound])
+  const inputChars = fragments.reduce((sum, fragment) => sum + fragment.length, 0)
+  // A fresh turn may probe an exhausted round once. Background polling and
+  // reload never repeat that probe. /compact explicitly resets exhaustion.
+  const attempts = retry?.exhausted ? 1 : config.compressionRetries + 1
+  let plan = retry?.plan ?? { level: 1, maxTokens: summaryMaxTokens, chunkBudget: null }
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (signal.aborted) throw abortError(signal)
+    const maxTokens = Math.max(summaryMaxTokens, Math.min(plan.maxTokens, config.compressionMaxOutputTokens))
+    const computed = Number.isFinite(window) ? Math.floor((window - maxTokens - 5000) * 0.9) : 100000
+    const totalBudget = config.compressionInputChars ?? Math.max(3000, Math.min(computed, config.maxCompressionInputChars))
+    const overhead = systemPrompt.length + 4700 + Math.max(previousLength, maxTokens * 4)
+    const chunkBudget = Math.max(MIN_CHUNK_CHARS, Math.min(totalBudget - overhead, plan.chunkBudget ?? Infinity))
+    const chunks = packCompressionFragments(fragments, chunkBudget)
+    if (chunks.length === 0) throw new Error('没有可送入压缩模型的新记录')
+    const diagnostic = {
+      targetTurn, targetSeq, reason: task.reason, attempts: attempt,
+      maxTokens, inputChars, chunkCount: chunks.length, level: plan.level,
+    }
+    try {
+      let workingMemory = previous?.summary ?? ''
+      let calls = 0
+      for (let index = 0; index < chunks.length; index += 1) {
+        if (signal.aborted) throw abortError(signal)
+        const messages = compressorMessages({
+          systemPrompt,
+          previousMemory: workingMemory,
+          records: chunks[index],
+          batchIndex: index + 1,
+          batchCount: chunks.length,
+        })
+        const stream = ctx.llm.stream({
+          provider: route.provider,
+          model: route.model,
+          messages,
+          maxTokens,
+          sessionId: session.id,
+          purpose: 'compaction',
+          signal,
+        })
+        calls += 1
+        workingMemory = cleanSummary(await collectStreamText(stream, signal))
+        if (workingMemory.length === 0) throw new Error('压缩模型没有返回文本记忆')
+        if (workingMemory.length > config.maxMemoryChars) {
+          throw new Error(`压缩记忆超过 ${config.maxMemoryChars} 字符上限，未提交本次结果`)
+        }
+      }
+      if (signal.aborted) throw abortError(signal)
+      const result = await ctl.mutate((state) => {
+        if (signal.aborted) throw abortError(signal)
+        const liveEvents = session.snapshotEvents()
+        const anchor = liveEvents[targetSeq]
+        if (anchor?.type !== 'turn/end' || anchor.data?.turn !== targetTurn || historyDigestFor(liveEvents, targetSeq) !== historyDigest) {
+          throw new Error('会话在压缩期间被回滚或截断；已丢弃过期压缩结果')
+        }
+        if ((state.memory?.coversThroughSeq ?? -1) >= targetSeq) return state
+        return {
+          ...state,
+          memory: {
+            coversThroughTurn: targetTurn,
+            coversThroughSeq: targetSeq,
+            summary: workingMemory,
+            historyDigest,
+            updatedAt: Date.now(),
+            generator: { provider: route.provider, model: route.model },
+          },
+          compression: {
+            last: {
+              ...diagnostic, status: 'committed', errorCode: null, updatedAt: Date.now(),
+              coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
+            },
+            retry: null,
+          },
+        }
+      })
+      if (result.changed) {
+        logger.info?.(`dsh-slim: compression committed through turn ${targetTurn} calls=${calls} attempts=${attempt} maxTokens=${maxTokens} inputChars=${inputChars}`)
+      }
+      return { calls, chunks: chunks.length, targetTurn, targetSeq, changed: result.changed }
+    } catch (error) {
+      if (signal.aborted || ctl.disposed) throw signal.aborted ? abortError(signal) : error
+      lastError = error
+      if (error?.code === 'MAX_TOKENS') {
+        const next = nextPlan({ ...plan, maxTokens }, chunks, config)
+        retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? plan }
+        plan = retry.plan
+      }
+      await recordFailure(ctl, diagnostic, error, retry)
+      logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} inputChars=${inputChars} chunks=${chunks.length}`)
+      if (retry?.exhausted || attempt === attempts) break
+      await abortableDelay(config.compressionRetryDelayMs * attempt, signal)
+    }
+  }
+  throw lastError
+}
+
+function memoryCovers(ctl, targetSeq) {
+  return (ctl.state.memory?.coversThroughSeq ?? -1) >= targetSeq
+}
+
+function enqueueTask(ctl, task) {
+  if (ctl.disposed || !Number.isInteger(task.targetSeq) || !Number.isInteger(task.targetTurn)) return false
+  if (memoryCovers(ctl, task.targetSeq)) return false
+  if (ctl.worker.current?.targetSeq === task.targetSeq) return false
+  if (ctl.worker.queue.some(item => item.targetSeq === task.targetSeq)) return false
+  ctl.worker.queue.push(task)
+  ctl.worker.queue.sort((left, right) => left.targetSeq - right.targetSeq)
+  return true
+}
+
+/** One normally completed turn owns one queued task, even while an earlier task is still running. */
+export function enqueueTurnCompression(ctl, turn, targetSeq) {
+  if (ctl.disposed) return null
+  enqueueTask(ctl, { targetTurn: turn, targetSeq, reason: 'turn' })
+  return startWorker(ctl)
+}
+
+/** One catch-up trigger gives one attempt at the oldest missing turn.
+ * Only a successful commit schedules the next missing turn. */
+export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
+  if (ctl.disposed || ctl.worker.current || ctl.worker.queue.length) return 0
+  const events = ctl.session.snapshotEvents()
+  const transcript = parseTranscript(events, ctl.config.programToolName)
+  const anchor = ctl.state.memory?.coversThroughSeq ?? -1
+  const oldest = transcript.closedRounds.find(round => round.endSeq > anchor)
+  if (!oldest || (throughSeq !== undefined && oldest.endSeq > throughSeq)) return 0
+  const retry = ctl.state.compression?.retry
+  if (reason !== 'manual' && retry?.exhausted &&
+    matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, events, oldest.endSeq))) return 0
+  return Number(enqueueTask(ctl, {
+    targetTurn: oldest.turn, targetSeq: oldest.endSeq, reason,
+    throughSeq: throughSeq ?? transcript.closedRounds.at(-1).endSeq,
+  }))
+}
+
+function startWorker(ctl) {
+  if (ctl.disposed) return null
+  if (ctl.worker.running) return ctl.worker.running
+  if (ctl.worker.queue.length === 0) return null
+  const promise = (async () => {
+    while (!ctl.disposed) {
+      const task = ctl.worker.queue.shift()
+      if (!task) break
+      if (memoryCovers(ctl, task.targetSeq)) continue
+      ctl.worker.current = task
+      const controller = new AbortController()
+      ctl.worker.abort = controller
+      let succeeded = false
+      try {
+        const result = await compressOnce(ctl, task, controller.signal)
+        succeeded = result.changed && !controller.signal.aborted && !ctl.disposed
+        if (succeeded) {
+          ctl.worker.lastError = null
+          ctl.worker.lastFailureAt = 0
+        }
+      } catch (error) {
+        if (ctl.disposed) break
+        if (controller.signal.aborted) {
+          ctl.logger.info?.(`dsh-slim: compression task for turn ${task.targetTurn} cancelled; queued turns remain pending`)
+        } else {
+          ctl.worker.lastError = error
+          ctl.worker.lastFailureAt = Date.now()
+          ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
+        }
+        // A failed round stays oldest. If a later task is already queued, it
+        // will retry only that failed round rather than merge or skip it.
+      } finally {
+        if (ctl.worker.abort === controller) ctl.worker.abort = null
+        ctl.worker.current = null
+      }
+      // Finish the backlog that existed when this task was requested. A new
+      // prompt cancelled during pre-step has no committed input to summarize.
+      const throughSeq = task.throughSeq ?? task.targetSeq
+      if (succeeded && !ctl.worker.queue.length && !memoryCovers(ctl, throughSeq)) {
+        enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
+      }
+    }
+  })().finally(() => {
+    if (ctl.worker.running === promise) ctl.worker.running = null
+    ctl.worker.current = null
+    if (ctl.disposed) return
+    // A task can be enqueued after the loop observed an empty queue but before
+    // this finally runs; drain it instead of leaving a pending task stranded.
+    if (ctl.worker.queue.length > 0) {
+      startWorker(ctl)
+      return
+    }
+  })
+  ctl.worker.running = promise
+  return promise
+}
+
+/** Start draining an existing queue (used by manual /compact). */
+export function startCompressionWorker(ctl) {
+  return startWorker(ctl)
+}
+
+/** Manual /compact clears an exhausted MAX_TOKENS plan so adaptation can restart. */
+export async function resetCompressionRetry(ctl) {
+  if (ctl.disposed) return
+  await ctl.mutate(state => {
+    if (state.compression?.retry?.exhausted !== true) return state
+    return { ...state, compression: { ...state.compression, retry: null } }
+  })
+}
+
+/** Abort only the current task; later queued turns are still processed. */
+export function cancelCurrentCompression(ctl) {
+  ctl.worker.abort?.abort(new Error('compression cancelled'))
+}
+
+/** Abort everything because the controller is being disposed. */
+export function abortCompression(ctl) {
+  ctl.worker.queue.length = 0
+  ctl.worker.abort?.abort(new Error('compression cancelled'))
+}
+
+export function latestClosedRound(session, config) {
+  const transcript = parseTranscript(session.snapshotEvents(), config.programToolName)
+  return transcript.closedRounds.at(-1) ?? null
+}
+
+export function memoryIsCurrent(ctl) {
+  const latest = latestClosedRound(ctl.session, ctl.config)
+  if (!latest) return true
+  return (ctl.state.memory?.coversThroughSeq ?? -1) >= latest.endSeq
+}
+
+/** Called on pre-step/attach: queue uncovered rounds only when useful and not throttled. */
+export function maybeStartCatchup(ctl, { ignoreThrottle = false } = {}) {
+  if (ctl.disposed) return null
+  if (ctl.worker.running) return ctl.worker.running
+  if (ctl.worker.queue.length > 0) return startWorker(ctl)
+  const now = Date.now()
+  if (!ignoreThrottle && now - ctl.worker.lastFailureAt < ctl.config.catchupBackoffMs) return null
+  const added = enqueueUncoveredRounds(ctl, 'catch-up')
+  if (added === 0) return null
+  return startWorker(ctl)
+}
+
+export { abortError }

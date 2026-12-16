@@ -1,0 +1,460 @@
+import os from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  abortCompression,
+  abortError,
+  cancelCurrentCompression,
+  enqueueTurnCompression,
+  enqueueUncoveredRounds,
+  latestClosedRound,
+  maybeStartCatchup,
+  memoryIsCurrent,
+  resetCompressionRetry,
+  startCompressionWorker,
+} from './compression.js'
+import { makeController, normalizeState } from './controller.js'
+import { parseTranscript } from './events.js'
+import { captureProjection, estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
+import { SLIM_POLICY_TEXT } from './prompts.js'
+import { SlimStore } from './store.js'
+import { registerSlimTools } from './tools.js'
+import { buildSlimMessages } from './context.js'
+
+export const name = 'dsh-slim'
+export const inject = ['llm', 'tools', 'systemPrompt']
+
+const CONFIG_DEFAULTS = {
+  programToolName: 'run_code',
+  storageDir: '',
+  thresholdRatio: 0.82,
+  safetyTokens: 1024,
+  reserveOutputTokens: undefined,
+  coldStartToolsReserveTokens: 6000,
+  summaryMaxTokens: 4096,
+  compressionMaxOutputTokens: 16384,
+  maxMemoryChars: 60000,
+  compressionRetries: 1,
+  compressionRetryDelayMs: 500,
+  catchupBackoffMs: 15000,
+  compressionWaitMs: 300000,
+  maxOverflowRetries: 2,
+  compressionInputChars: undefined,
+  maxCompressionInputChars: 1500000,
+  historyPageChars: 1_000_000,
+  minToolPageChars: 1000,
+  maxToolPageChars: 1_000_000,
+  summarizationProvider: '',
+  summarizationModel: '',
+}
+
+function integerOr(value, fallback, minimum = 0) {
+  return Number.isFinite(value) && Number.isInteger(value) && value >= minimum ? value : fallback
+}
+
+export function normalizeConfig(input = {}) {
+  const raw = input && typeof input === 'object' ? input : {}
+  const config = { ...CONFIG_DEFAULTS, ...raw }
+  config.programToolName = typeof config.programToolName === 'string' && config.programToolName.trim()
+    ? config.programToolName.trim()
+    : CONFIG_DEFAULTS.programToolName
+  config.storageDir = typeof config.storageDir === 'string' ? config.storageDir.trim() : ''
+  config.thresholdRatio = Number.isFinite(config.thresholdRatio) && config.thresholdRatio > 0 && config.thresholdRatio <= 1
+    ? config.thresholdRatio
+    : CONFIG_DEFAULTS.thresholdRatio
+  config.safetyTokens = integerOr(config.safetyTokens, CONFIG_DEFAULTS.safetyTokens, 0)
+  config.coldStartToolsReserveTokens = integerOr(config.coldStartToolsReserveTokens, CONFIG_DEFAULTS.coldStartToolsReserveTokens, 0)
+  config.summaryMaxTokens = integerOr(config.summaryMaxTokens, CONFIG_DEFAULTS.summaryMaxTokens, 256)
+  config.compressionMaxOutputTokens = Math.max(config.summaryMaxTokens,
+    integerOr(config.compressionMaxOutputTokens, CONFIG_DEFAULTS.compressionMaxOutputTokens, 256))
+  config.maxMemoryChars = integerOr(config.maxMemoryChars, CONFIG_DEFAULTS.maxMemoryChars, 4000)
+  config.compressionRetries = integerOr(config.compressionRetries, CONFIG_DEFAULTS.compressionRetries, 0)
+  config.compressionRetryDelayMs = integerOr(config.compressionRetryDelayMs, CONFIG_DEFAULTS.compressionRetryDelayMs, 0)
+  config.catchupBackoffMs = integerOr(config.catchupBackoffMs, CONFIG_DEFAULTS.catchupBackoffMs, 0)
+  config.compressionWaitMs = Math.min(2147483647, integerOr(config.compressionWaitMs, CONFIG_DEFAULTS.compressionWaitMs))
+  config.maxOverflowRetries = integerOr(config.maxOverflowRetries, CONFIG_DEFAULTS.maxOverflowRetries, 0)
+  config.maxCompressionInputChars = integerOr(config.maxCompressionInputChars, CONFIG_DEFAULTS.maxCompressionInputChars, 4000)
+  config.historyPageChars = integerOr(config.historyPageChars, CONFIG_DEFAULTS.historyPageChars, 1000)
+  config.minToolPageChars = Math.min(2000, integerOr(config.minToolPageChars, CONFIG_DEFAULTS.minToolPageChars, 100))
+  config.maxToolPageChars = Math.max(config.minToolPageChars + 100, integerOr(config.maxToolPageChars, CONFIG_DEFAULTS.maxToolPageChars, 1000))
+  config.historyPageChars = Math.min(config.maxToolPageChars, Math.max(config.minToolPageChars, config.historyPageChars))
+  if (config.reserveOutputTokens !== undefined && !(Number.isInteger(config.reserveOutputTokens) && config.reserveOutputTokens > 0)) {
+    config.reserveOutputTokens = undefined
+  }
+  if (config.compressionInputChars !== undefined && !(Number.isInteger(config.compressionInputChars) && config.compressionInputChars >= 1000)) {
+    config.compressionInputChars = undefined
+  }
+  const provider = typeof config.summarizationProvider === 'string' ? config.summarizationProvider.trim() : ''
+  const model = typeof config.summarizationModel === 'string' ? config.summarizationModel.trim() : ''
+  config.summarizationProvider = provider
+  config.summarizationModel = model
+  return config
+}
+
+function resolveStorageDir(ctx, config) {
+  if (config.storageDir) return resolve(config.storageDir)
+  const homeFn = ctx.get?.('dshHomePath')
+  if (typeof homeFn === 'function') {
+    try {
+      const path = homeFn('storages', 'dsh-slim', 'sessions')
+      if (typeof path === 'string' && path.length > 0) return path
+    } catch {
+      // fall through to environment/default home
+    }
+  }
+  const home = process.env.DSH_HOME && process.env.DSH_HOME.trim().length > 0
+    ? process.env.DSH_HOME
+    : join(os.homedir(), '.dsh')
+  return join(home, 'storages', 'dsh-slim', 'sessions')
+}
+
+async function waitWithAbort(promise, signal, timeoutMs) {
+  if (signal.aborted) throw abortError(signal)
+  let timer, onAbort
+  try {
+    const stop = new Promise((resolve, reject) => {
+      onAbort = () => reject(abortError(signal))
+      signal.addEventListener('abort', onAbort, { once: true })
+      if (timeoutMs !== undefined) timer = setTimeout(() => resolve(false), timeoutMs)
+    })
+    return await Promise.race([promise.then(() => true), stop])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+// DSH has claimed the input, but has not built the model request yet.
+// Only the caller waits. Cancelling the new turn must not cancel the previous one.
+async function waitForPreviousMemory(ctl, pending, signal, turn) {
+  const timeout = ctl.config.compressionWaitMs
+  if (!timeout || ctl.waitedWorker === pending || memoryIsCurrent(ctl)) return
+  const untilDetached = AbortSignal.any([signal, ctl.detached.signal])
+  const clearNotice = ctl.ctx.get?.('slimWaitStatus')?.begin(ctl.session.id, turn)
+  try {
+    const settled = await waitWithAbort(pending, untilDetached, timeout)
+    if (!settled) {
+      // A stalled adapter must not impose the same delay on every subsequent turn.
+      ctl.waitedWorker = pending
+      ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
+    }
+  } finally {
+    clearNotice?.()
+  }
+}
+
+export function apply(ctx, inputConfig = {}) {
+  const config = normalizeConfig(inputConfig)
+  const store = new SlimStore(resolveStorageDir(ctx, config))
+  const controllers = new Map()
+  const bySession = new WeakMap()
+
+  const getController = session => session ? bySession.get(session) ?? controllers.get(session.id) : undefined
+
+  async function rollbackOverflowTrial(ctl) {
+    const trial = ctl?.overflowTrial
+    if (!trial) return
+    ctl.overflowTrial = null
+    if (ctl.disposed) return
+    try {
+      await ctl.mutate((current) => {
+        if (current.archive === trial.baseArchive && current.spill === trial.baseSpill) return current
+        return { ...current, archive: trial.baseArchive, spill: trial.baseSpill }
+      })
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-slim: could not roll back tentative overflow reduction: ${String(error)}`)
+    }
+  }
+
+  function isSlimAgent(agent) {
+    const presets = ctx.get?.('agentPresets')
+    if (!presets) return true
+    let composed
+    try { composed = presets.composedPreset?.(agent.ctx) } catch { composed = undefined }
+    if (composed === undefined || composed === null) {
+      // A registry that reports live compositions is authoritative: an agent
+      // that is not bound to Slim must not get Slim's controller. Only older
+      // registries without composedPreset fall back to the recorded selection.
+      if (typeof presets.composedPreset === 'function') return false
+      try { composed = presets.presetForSession?.(agent.session) } catch { composed = undefined }
+    }
+    return composed === undefined || composed === null || composed === 'slim'
+  }
+
+  function agentForSession(session) {
+    try {
+      return ctx.get?.('agents')?.get?.(session.id) ?? bySession.get(session)?.agent
+    } catch {
+      return bySession.get(session)?.agent
+    }
+  }
+
+  /**
+   * Reconcile the live controller with the agent's current preset. Called on
+   * creation, on every committed selection (including switching away from
+   * Slim), and again before each step's request is derived.
+   */
+  function reconcileAgent(agent) {
+    if (!agent?.session) return
+    const ctl = bySession.get(agent.session)
+    if (isSlimAgent(agent)) {
+      if (!ctl || ctl.disposed) attachAgent(agent)
+    } else if (ctl) {
+      detachController(ctl)
+    }
+  }
+
+  function detachController(ctl) {
+    if (!ctl || ctl.disposed) return
+    ctl.disposed = true
+    ctl.detached.abort()
+    ctl.unpatchDeriveMessages()
+    abortCompression(ctl)
+    if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
+    bySession.delete(ctl.session)
+  }
+
+  function attachAgent(agent) {
+    if (!isSlimAgent(agent)) return
+    const session = agent.session
+    if (bySession.has(session)) return
+    const events = session.snapshotEvents()
+    const transcript = parseTranscript(events, config.programToolName)
+    let raw = store.load(session.id)
+    let adopted = false
+    if (!raw && session.header?.parentSession) {
+      raw = store.load(session.header.parentSession)
+      adopted = raw !== null
+    }
+    const state = normalizeState(raw, session.id, events, transcript.openRound)
+    const existing = controllers.get(session.id)
+    if (existing) detachController(existing)
+    const ctl = makeController({ agent, session, store, config, logger: ctx.logger, state })
+    ctl.ctx = ctx
+    ctl.detached = new AbortController()
+    ctl.overflowRetries = 0
+    ctl.overflowTrial = null
+    ctl.patchDeriveMessages()
+    controllers.set(session.id, ctl)
+    bySession.set(session, ctl)
+    if (adopted && (state.memory || state.archive)) {
+      void ctl.mutate(current => ({ ...current })).catch((error) => {
+        ctx.logger?.warn?.(`dsh-slim: adopted parent state could not be saved for ${session.id}: ${String(error)}`)
+      })
+    }
+    queueMicrotask(() => {
+      if (!ctl.disposed) void maybeStartCatchup(ctl, { ignoreThrottle: true })
+    })
+  }
+
+  ctx.systemPrompt.section({
+    name: 'dsh-slim:context-policy',
+    order: 6000,
+    text: SLIM_POLICY_TEXT,
+    interpolate: false,
+  })
+
+  registerSlimTools(ctx, config, getController)
+
+  ctx.inject(['commands'], (commandCtx) => {
+    commandCtx.commands.register({
+      name: 'compact',
+      description: '立即更新 Slim 压缩记忆（不删除或改写历史问答原文）',
+      recordInput: true,
+      async handler(invocation) {
+      if (invocation.rawInput.trim().length > 0) return { kind: 'error', text: '用法：/compact（不接受参数）' }
+      const ctl = getController(invocation.agent.session)
+      if (!ctl) return { kind: 'error', text: 'Slim 压缩命令只能用于 Slim 会话。' }
+      const signal = invocation.signal
+      const latest = latestClosedRound(ctl.session, config)
+      if (!latest) return { kind: 'success', text: '当前还没有已完成的轮次；无需更新压缩记忆。' }
+      const wasCurrentBefore = memoryIsCurrent(ctl)
+      try {
+        if (ctl.worker.running) await waitWithAbort(ctl.worker.running, signal)
+        if (!memoryIsCurrent(ctl)) {
+          if (signal.aborted) throw abortError(signal)
+          ctl.worker.lastFailureAt = 0
+          await resetCompressionRetry(ctl)
+          if (signal.aborted) throw abortError(signal)
+          enqueueUncoveredRounds(ctl, 'manual')
+          const pending = startCompressionWorker(ctl)
+          if (pending) await waitWithAbort(pending, signal)
+          if (signal.aborted) throw abortError(signal)
+        }
+        if (memoryIsCurrent(ctl)) {
+          const through = ctl.state.memory?.coversThroughTurn ?? latest.turn
+          return {
+            kind: 'success',
+            text: wasCurrentBefore
+              ? `Slim 压缩记忆已是最新（覆盖至第 ${through} 轮）；没有删除或改写历史问答原文。`
+              : `已更新 Slim 压缩记忆，覆盖至第 ${through} 轮；历史问答原文保持不变。`,
+          }
+        }
+        return {
+          kind: 'error',
+          text: `压缩未完成，已覆盖至第 ${ctl.state.memory?.coversThroughTurn ?? 0} 轮。历史问答原文保留，可以继续对话或稍后重试 /compact。`,
+        }
+      } catch {
+        if (signal.aborted) {
+          cancelCurrentCompression(ctl)
+          return { kind: 'error', text: '压缩已取消，已完成的记忆和历史问答原文均保留，可以继续对话。' }
+        }
+        return { kind: 'error', text: '压缩记忆更新失败，已完成的记忆和完整历史问答均保留，可以继续对话或稍后重试 /compact。' }
+      }
+      },
+    })
+  })
+
+  ctx.on('agent/created', ({ agent }) => {
+    try {
+      reconcileAgent(agent)
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-slim: could not attach to agent ${agent?.id ?? '?'}: ${String(error)}`)
+    }
+  })
+
+  ctx.on('agent/disposed', ({ agent }) => {
+    const ctl = bySession.get(agent.session)
+    if (ctl) detachController(ctl)
+  })
+
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status !== 'idle') return
+    const ctl = bySession.get(agent.session)
+    if (!ctl) return
+    ctl.overflowRetries = 0
+    if (ctl.overflowTrial) void rollbackOverflowTrial(ctl)
+  })
+
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'agent-preset/selected') {
+      // The registry rebinds the agent's scope before appending this event.
+      // Listen globally so a switch away from Slim still reaches this plugin,
+      // and a switch from another preset to Slim attaches before the turn.
+      try {
+        reconcileAgent(agentForSession(session))
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-slim: could not reconcile preset for session ${session?.id ?? '?'}: ${String(error)}`)
+      }
+      return
+    }
+    const ctl = bySession.get(session)
+    if (!ctl || ctl.disposed) return
+    if (event.type === 'assistant/message') {
+      ctl.overflowRetries = 0
+      ctl.overflowTrial = null
+    } else if (event.type === 'turn/end' && event.data?.reason?.kind === 'completed') {
+      ctl.overflowRetries = 0
+      void enqueueTurnCompression(ctl, event.data.turn, event.seq)
+    }
+  }, { global: true })
+
+  ctx.on('agent/pre-step', async ({ agent, signal, modelSelection, turn, step }, next) => {
+    try {
+      reconcileAgent(agent)
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-slim: could not reconcile preset before step for agent ${agent?.id ?? '?'}: ${String(error)}`)
+    }
+    const decision = await next()
+    const ctl = bySession.get(agent.session)
+    if (!ctl || ctl.disposed || decision.kind !== 'enter' || signal.aborted) return decision
+    const pending = maybeStartCatchup(ctl)
+    if (step === 1 && pending) {
+      await waitForPreviousMemory(ctl, pending, signal, turn)
+      if (signal.aborted) throw abortError(signal)
+      if (ctl.disposed) return decision
+    }
+    try {
+      const info = await ctx.llm.resolveModelInfo(modelSelection.provider, modelSelection.model, signal)
+      const header = agent.session.requestHeader()
+      const sameRoute = header?.config?.provider === modelSelection.provider
+        && header?.config?.model === modelSelection.model
+      const routeBudget = promptBudgetForRoute(info, config, sameRoute ? header?.config?.maxTokens : undefined)
+      if (!routeBudget) return decision
+      const toolsKnown = sameRoute && Array.isArray(header?.tools)
+      const toolsTokens = toolsKnown ? estimateToolsTokens(header.tools) : config.coldStartToolsReserveTokens
+      const extraTokens = estimateMessagesTokens(decision.messages) + toolsTokens
+      const projected = buildSlimMessages({
+        events: agent.session.snapshotEvents(),
+        state: ctl.state,
+        surfaceNodes: agent.session.surface.nodes,
+        projectedBySeq: captureProjection(agent.session, agent.session.deriveEventMessage).projectedBySeq,
+        sessionId: agent.session.id,
+        programToolName: config.programToolName,
+      })
+      const promptEstimate = estimateMessagesTokens(projected) + extraTokens
+      if (promptEstimate <= routeBudget.budget) return decision
+      const snapshot = captureProjection(agent.session, agent.session.deriveEventMessage)
+      const result = await reducePromptPressure(ctl, {
+        snapshot,
+        targetSlimTokens: routeBudget.budget - extraTokens,
+      })
+      if (result.changed) {
+        ctx.logger?.info?.(`dsh-slim: context pressure guard reduced projected prompt ${promptEstimate}→${result.tokensAfter + extraTokens} tokens (budget ${routeBudget.budget})`)
+      }
+    } catch (error) {
+      if (signal.aborted) throw abortError(signal)
+      ctx.logger?.warn?.(`dsh-slim: pressure guard skipped: ${String(error)}`)
+    }
+    return decision
+  })
+
+  ctx.on('agent/request-error', async ({ agent, failure, provider, signal }, next) => {
+    const ctl = bySession.get(agent.session)
+    if (!ctl || ctl.disposed) return next()
+    // The previous recovery was only a trial. If its retry did not produce an
+    // assistant message, undo its archive/spill before deciding anything else;
+    // a failed retry must never leave a permanent Q&A archive behind.
+    if (ctl.overflowTrial) {
+      await rollbackOverflowTrial(ctl)
+      return next()
+    }
+    if (failure?.code !== 'CONTEXT_WINDOW_EXCEEDED' || signal.aborted) return next()
+    if (ctl.overflowRetries >= config.maxOverflowRetries) return next()
+    try {
+      const header = agent.session.requestHeader()
+      const route = { provider: provider ?? header?.config?.provider, model: header?.config?.model ?? agent.options?.model }
+      let info
+      try { info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal) } catch { info = undefined }
+      const window = info?.context?.contextWindow ?? agent.session.requestContext?.()?.contextWindow
+      const reserve = header?.config?.maxTokens ?? info?.defaultMaxTokens ?? 4096
+      const toolsTokens = estimateToolsTokens(header?.tools) + (header?.tools ? 0 : config.coldStartToolsReserveTokens)
+      // A provider-confirmed overflow needs a retry that fits the actual
+      // window, not a more aggressive soft threshold. If the window is unknown
+      // there is no safe fit calculation, so do not guess or retry blindly.
+      const fullPromptTarget = Number.isFinite(window)
+        ? Math.max(0, Math.floor(window) - reserve - config.safetyTokens)
+        : 0
+      const snapshot = captureProjection(agent.session, agent.session.deriveEventMessage)
+      const before = ctl.state
+      const result = await reducePromptPressure(ctl, {
+        snapshot,
+        targetSlimTokens: fullPromptTarget - toolsTokens,
+        minimalCut: true,
+      })
+      // Retry only when the resulting estimated prompt actually fits the
+      // available window budget. If an irreducible item (often the single user
+      // message that caused the overflow) still exceeds it, a retry cannot help
+      // and any new permanent archive would only hide still-useful Q&A.
+      if (!result.changed || !result.fit) {
+        if (!result.fit) {
+          ctx.logger?.warn?.(`dsh-slim: context overflow cannot be resolved locally (estimated ${result.tokensAfter + toolsTokens} prompt tokens for a ${window ?? 'unknown'}-token window); leaving history and memory unchanged and not retrying`)
+        }
+        return next()
+      }
+      ctl.overflowTrial = { baseArchive: before.archive, baseSpill: before.spill }
+      ctl.overflowRetries += 1
+      ctx.logger?.warn?.(`dsh-slim: context overflow recovery applied a tentative local reduction (${ctl.overflowRetries}/${config.maxOverflowRetries}); retrying with ${result.tokensAfter + toolsTokens} estimated prompt tokens`)
+      return { kind: 'retry' }
+    } catch (error) {
+      if (signal.aborted) throw abortError(signal)
+      ctx.logger?.warn?.(`dsh-slim: overflow guard skipped: ${String(error)}`)
+      return next()
+    }
+  })
+
+  ctx.effect(() => () => {
+    for (const ctl of [...controllers.values()]) detachController(ctl)
+  }, 'dsh-slim.controllers')
+}
+
+export default { name, inject, apply, normalizeConfig }

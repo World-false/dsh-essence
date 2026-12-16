@@ -1,0 +1,45 @@
+{
+  "name": "dsh-slim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Slim preset for DeepSeek Harness: verbatim historical Q&A, per-turn compression memory, and a separate live work process.",
+  "type": "module",
+  "main": "./src/status.js",
+  "exports": {
+    ".": "./src/status.js",
+    "./runtime": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "scripts": {
+    "test": "node ./scripts/run-tests.mjs",
+    "test:integration": "node ./scripts/run-tests.mjs ./scripts/integration-sdk.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "slim",
+    "context",
+    "memory"
+  ]
+}
