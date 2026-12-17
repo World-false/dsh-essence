@@ -61,9 +61,11 @@ export class SlimStore {
       }
     })
     pendingStateWrites.set(target, run)
-    void run.finally(() => {
+    const release = () => {
       if (pendingStateWrites.get(target) === run) pendingStateWrites.delete(target)
-    })
+    }
+    // A discarded finally() would rethrow even when the caller handles the failure.
+    void run.then(release, release)
     return run
   }
 

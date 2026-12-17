@@ -276,12 +276,19 @@ function failureCode(error) {
     : 'COMPRESSION_FAILED'
 }
 
+function modelOutputLimit(info) {
+  const cap = info?.maxOutputTokens
+  return Number.isSafeInteger(cap) && cap > 0 ? cap : Infinity
+}
+
 // Only build smaller batches when needed. Halve the actual largest batch,
 // not the model's often much larger context window.
 function nextPlan(plan, chunks, outputLimit) {
   if (plan.level >= MAX_RECOVERY_LEVELS) return null
   const level = plan.level + 1
-  if (plan.maxTokens < outputLimit) {
+  // Leave room in the bounded recovery schedule for smaller input batches.
+  // A large context window does not imply a large completion limit.
+  if (plan.maxTokens < outputLimit && plan.level <= 2 && !plan.chunkBudget) {
     return { ...plan, level, maxTokens: Math.min(outputLimit, plan.maxTokens * 2) }
   }
   const largest = chunks.reduce((size, chunk) => Math.max(size, chunk.length), 0)
@@ -385,11 +392,8 @@ async function compressOnce(ctl, task, signal) {
   const previousTokens = Math.ceil(estimateTextTokens(escapeMaterial(previous?.summary ?? '')))
   const remaining = Math.max(1, room - previousTokens)
   const initial = preferred ?? config.compressionMaxOutputTokens
-  // Cap output budget even when contextWindow is unknown so MAX_TOKENS recovery
-  // cannot keep doubling maxTokens without bound.
-  const fallbackOutputCap = info?.maxOutputTokens ?? Math.max((initial ?? 4096) * 4, 16384)
-  const declaredOutputCap = config.compressionMaxOutputTokens ?? (knownWindow ? Infinity : fallbackOutputCap)
-  const outputLimit = Math.min(declaredOutputCap,
+  const outputLimit = Math.min(config.compressionMaxOutputTokens ?? Infinity,
+    modelOutputLimit(info),
     Math.max(Math.floor(remaining / 2), remaining - MIN_CHUNK_CHARS, 1))
   const hiddenThrough = Math.max(ctl.state.archive?.throughSeq ?? -1, compaction?.coversThroughSeq ?? -1)
   const historyLines = compressionHistory(view, targetSeq, hiddenThrough)
@@ -489,7 +493,7 @@ async function compressOnce(ctl, task, signal) {
             retry: null,
           },
         }
-      })
+      }, signal)
       assertCurrent()
       if (!matchesDigest(ctl.digests(), targetSeq, result.state.memory?.historyDigest ?? result.state.compaction?.historyDigest)) {
         if (coverageAnchor(result.state) < targetSeq) throw historyChangedError()
@@ -508,7 +512,7 @@ async function compressOnce(ctl, task, signal) {
       const observedChunks = [...sentChunks, ...packCompressionFragments(remainingQueue, lastBatchLimit)]
       diagnostic.chunkCount = observedChunks.length || diagnostic.chunkCount
       if (error?.code === 'MAX_TOKENS') {
-        const used = maxTokens ?? Math.min(outputLimit, error.outputTokens || reserve)
+        const used = maxTokens ?? Math.min(outputLimit, Math.max(error.outputTokens || 0, reserve))
         const current = { ...plan, maxTokens: used }
         const next = nextPlan(current, observedChunks, outputLimit)
         retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? current }
@@ -617,7 +621,8 @@ export async function runActiveCompaction(ctl, signal) {
     const inputChars = userPrompt.length
     const header = session.requestHeader?.()?.config
     const sameRoute = header?.provider === route.provider && header?.model === route.model
-    const maxTokens = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
+    const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
+    const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
     const window = info?.context?.contextWindow
     const knownWindow = Number.isFinite(window) && window > 0
 
@@ -681,7 +686,7 @@ export async function runActiveCompaction(ctl, signal) {
               : null,
           },
         }
-      })
+      }, combinedSignal)
       assertCurrent()
       ctl.worker.queue = ctl.worker.queue.filter(item => item.targetSeq > targetSeq)
       ctl.worker.lastError = null
@@ -755,7 +760,8 @@ function noteWorkerFailure(ctl, error, cancelled) {
   try {
     const round = oldestUncoveredRound(ctl)
     if (!round) return
-    if (cancelled) ctl.history.cancel(round.turn, round.endSeq, '压缩已取消')
+    if (cancelled) ctl.history.cancel(round.turn, round.endSeq,
+      error?.code === 'ACTIVE_COMPACTION' ? '已由主动压缩接管' : '压缩已取消')
     else ctl.history.failTask(round.turn, round.endSeq, error)
   } catch (recordError) {
     ctl.logger?.warn?.(`dsh-slim: could not record failed compression: ${String(recordError)}`)
@@ -817,7 +823,8 @@ function startWorker(ctl) {
         invalidated = controller.signal.reason?.code === 'HISTORY_CHANGED' || error?.code === 'HISTORY_CHANGED'
         const supersededByActive = controller.signal.reason?.code === 'ACTIVE_COMPACTION'
         if (supersededByActive) {
-          // Active /compact is taking over; do not log a false failure.
+          // Close the interrupted auto record without raising a failure notice.
+          noteWorkerFailure(ctl, error, true)
           break
         } else if (invalidated) {
           // Benign native edit, not a failed compression. Drop old progress

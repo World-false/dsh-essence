@@ -404,7 +404,8 @@ test('conversation dock FailureNotice shows once on final auto-compression failu
 
   await settle()
   assert.match(textOf(tree), /第 2 轮自动压缩失败/)
-  assert.match(textOf(tree), /prompt exceeds compressor window/)
+  assert.match(textOf(tree), /上下文过长，可尝试 \/compact/)
+  assert.match(textOf(tree), /原文已保留/)
   assert.match(textOf(tree), /覆盖至第 1 轮/)
 
   const dismissBtn = nodes().find(node => node.props?.['aria-label'] === '知道了')

@@ -215,18 +215,34 @@ test('active /compact succeeds over exhausted MAX_TOKENS auto-compression and cl
   assert.equal(store.load(sessionId).compression.retry, null)
 })
 
-test('MAX_TOKENS on an unknown-window model is capped and stops cleanly with exhaustion', async () => {
+test('MAX_TOKENS without a declared window or output limit defers to the adapter and stops cleanly', async () => {
   const { appendTurn, calls, restart } = recoveryFixture({
-    compressionRetries: 10,
-    contextWindow: undefined,
-    defaultMaxTokens: 4096,
+    compressionRetries: 10, summaryMaxTokens: undefined, compressionMaxOutputTokens: undefined,
   })
   appendTurn(1)
   const ctl = restart(() => 'max-tokens')
+  ctl.ctx.llm.resolveModelInfo = async () => ({})
   await maybeStartCatchup(ctl)
-  assert.deepEqual(calls.map(o => o.maxTokens), [4096, 8192, 16384])
+  assert.deepEqual(calls.map(o => o.maxTokens), [undefined, 8192, 16384])
   assert.equal(ctl.state.compression.retry.exhausted, true)
   assert.equal(maybeStartCatchup(ctl, { ignoreThrottle: true }), null)
+})
+
+test('large windows respect model output caps and leave recovery attempts for smaller inputs', async () => {
+  for (const cap of [8192, undefined]) {
+    const { appendTurn, calls, restart } = recoveryFixture({
+      compressionRetries: 5, summaryMaxTokens: undefined, compressionMaxOutputTokens: undefined,
+    })
+    appendTurn(1, 'A'.repeat(24000))
+    const ctl = restart(o => promptText(o).length > 18000 ? 'max-tokens' : 'stop')
+    ctl.ctx.llm.resolveModelInfo = async () => ({
+      context: { contextWindow: 1000000 }, defaultMaxTokens: 4096, maxOutputTokens: cap,
+    })
+    await maybeStartCatchup(ctl)
+    assert.equal(ctl.state.memory?.coversThroughTurn, 1)
+    assert.ok(calls.some(o => promptText(o).length < 18000))
+    assert.equal(Math.max(...calls.map(o => o.maxTokens)), cap ?? 16384)
+  }
 })
 
 test('after a wait timeout, fast turns still get independent serial compression in the background', async t => {

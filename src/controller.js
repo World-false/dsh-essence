@@ -209,7 +209,7 @@ export function makeController({ agent, session, store, config, logger, state, r
       return ctl.state
     },
 
-    async mutate(fn) {
+    async mutate(fn, signal) {
       const run = ctl.lock.catch(() => {}).then(async () => {
         const skipped = () => ({ changed: false, state: ctl.state, skipped: 'disposed' })
         if (ctl.disposed) return skipped()
@@ -220,8 +220,9 @@ export function makeController({ agent, session, store, config, logger, state, r
           // save(false) means the atomic write was fenced immediately before
           // rename; an invalid input must never be made visible in memory.
           const published = await store.save(session.id, current,
-            () => !ctl.disposed && validState(current, ctl.digests()) === current)
+            () => !ctl.disposed && !signal?.aborted && validState(current, ctl.digests()) === current)
           if (ctl.disposed) return skipped()
+          if (published === false) signal?.throwIfAborted()
           const checked = ctl.rebase(current, ctl.digests())
           if (checked === current) {
             if (published === false) throw historyChangedError()

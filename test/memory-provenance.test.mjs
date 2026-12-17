@@ -6,7 +6,7 @@ import { CompressionHistoryRecorder, SlimHistoryService, SlimHistoryStore } from
 import { makeController } from '../src/controller.js'
 import { buildSlimMessages } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
-import { maybeStartCatchup } from '../src/compression.js'
+import { maybeStartCatchup, runActiveCompaction } from '../src/compression.js'
 import { normalizeConfig } from '../src/index.js'
 import { effectiveDigests, emptyState, SlimStore } from '../src/store.js'
 import { appendOnlySession } from './helpers/memory-fixture.mjs'
@@ -41,6 +41,65 @@ function harness(session, store, onStream, cfg = {}) {
     } }}
   return ctl
 }
+
+test('active takeover closes the old automatic row and includes every uncovered turn once', async t => {
+  const session = appendOnlySession(turns('ONE_USER','TWO_USER'))
+  const started = Promise.withResolvers()
+  let input
+  const ctl = harness(session, {save: async () => true}, async opts => {
+    if (opts.messages[1].source.kind === 'slim-active-compaction') {
+      input = opts.messages[1].content[0].text
+      return '## 历史摘要\n两轮'
+    }
+    started.resolve()
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, {once:true}))
+    return 'cancelled output'
+  })
+  ctl.detached = new AbortController()
+  const storage = new SlimHistoryStore(tempDir(t, 'slim-takeover-'))
+  const rec = ctl.history = new CompressionHistoryRecorder(storage,session.id,{},
+    () => ctl.state.memory, () => ctl.digests(), () => ctl.state.compaction)
+  t.after(() => rec.dispose())
+  const pending = maybeStartCatchup(ctl)
+  await started.promise
+  await runActiveCompaction(ctl)
+  await pending
+  await rec.chain
+  assert.doesNotMatch(input, /<previous-memory>|cancelled output/)
+  for (const line of ['ONE_USER','TWO_USER','reply 1','reply 2']) assert.equal(input.split(line).length, 2)
+  assert.equal(ctl.state.compaction.coversThroughTurn, 2)
+  assert.equal(ctl.state.memory, null)
+  const rows = storage.load(session.id).records
+  assert.equal(rows.find(row => row.kind === 'auto').status, 'cancelled')
+  assert.equal(rows.find(row => row.kind === 'active').status, 'success')
+})
+
+test('cancelling active compaction during save keeps the last committed automatic memory', async () => {
+  const session = appendOnlySession(turns('question'))
+  const abort = new AbortController()
+  let persisted
+  const ctl = harness(session, {async save(_, state, canPublish) {
+    if (state.compaction) abort.abort()
+    if (!canPublish()) return false
+    persisted = state
+    return true
+  }}, () => 'summary')
+  ctl.detached = new AbortController()
+  await maybeStartCatchup(ctl)
+  const before = persisted
+  assert.equal(before.memory.coversThroughTurn, 1)
+  await assert.rejects(runActiveCompaction(ctl, abort.signal), { name:'AbortError' })
+  assert.equal(persisted, before)
+  assert.equal(ctl.state, before)
+})
+
+test('failed state publication releases its queue without an unhandled rejection', async t => {
+  const store = new SlimStore(tempDir(t,'slim-write-error-'))
+  const state = emptyState('test-write')
+  await assert.rejects(store.save(state.sessionId, state, () => { throw Error('publish failed') }), /publish failed/)
+  await store.save(state.sessionId, state)
+  assert.deepEqual(store.load(state.sessionId), state)
+})
 
 test('an empty memory checkpoint counts as covered without injecting placeholder text in either request', async () => {
   const events = turns('你好','开始工作')

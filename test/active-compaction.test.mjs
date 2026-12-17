@@ -65,6 +65,10 @@ test('active /compact: first compaction, continuing turns with read-only backgro
 
   // Independent prompts: active compaction uses its own system prompt and omits main system policy/rules/runtime
   assert.match(activeCalls[0].sys, /主动上下文压缩/)
+  assert.match(activeCalls[0].sys, /重要结论只出现在问答原文/)
+  assert.match(activeCalls[0].sys, /选项与编号的对应关系/)
+  assert.match(activeCalls[0].sys, /授权的范围和条件/)
+  assert.doesNotMatch(activeCalls[0].sys, /4096|16384|尽可能精简|尽可能详细/)
   assert.notEqual(activeCalls[0].sys, autoCalls[0].sys)
   assert.doesNotMatch(activeCalls[0].user, /Slim context policy/)
   // Natural order: Q&A (turns 1–2) followed by auto-memory below it
@@ -93,6 +97,8 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   // Auto-compression after Turn 3 starts fresh and sees historical summary as read-only background
   await host.waitMemory(sessionId, 3)
   assert.equal(autoCalls.length, 3)
+  assert.match(autoCalls[2].sys, /不要重写历史摘要/)
+  assert.match(autoCalls[2].sys, /哪项旧信息已被什么取代/)
   assert.match(autoCalls[2].user, /<history-summary>\n## 历史摘要\nACTIVE-SUMMARY-1/)
   assert.match(autoCalls[2].user, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
   // Fixed historical summary was NOT modified by auto-compression
@@ -194,6 +200,9 @@ test('active /compact after auto-compression failure preserves valid memory and 
   assert.match(activeInput, /<previous-memory>\n## 记忆\nAUTO-MEMORY-TURN-1\n<\/previous-memory>/)
   assert.match(activeInput, /<uncovered-records>[\s\S]*第二轮问题-USER-T2。[\s\S]*正在检查第 2 轮工具进度-INTERIM-T2[\s\S]*echo:T2-TOOL-DATA[\s\S]*第二轮最终回复-FINAL-T2。[\s\S]*<\/uncovered-records>/)
   assert.equal(activeInput.split('第二轮问题-USER-T2。').length - 1, 1, 'uncovered turn must appear exactly once')
+  assert.ok(activeInput.indexOf('AUTO-MEMORY-TURN-1') < activeInput.indexOf('第二轮问题-USER-T2。'))
+  assert.equal(activeInput.split('第二轮最终回复-FINAL-T2。').length - 1, 1)
+  assert.match(activeInput, /覆盖至第 2 轮的完整历史摘要/)
 
   // Failure & retry state for Turn 2 is cleared
   const saved = store.load(sessionId)

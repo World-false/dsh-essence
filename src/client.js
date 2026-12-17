@@ -153,8 +153,10 @@ window.__ModuleLoader__.load({
       'record.failedImpactWithMemory': '这一轮压缩未完成，暂无本轮完整记忆。当前有效记忆仍覆盖至第 {turn} 轮，原始对话记录已完整保留，不影响继续正常对话。',
       'record.failedImpactEmpty': '这一轮压缩未完成，当前尚无已提交的有效记忆。原始对话记录已完整保留，不影响继续正常对话。',
       'record.activeFailedImpact': '本次主动压缩未完成，原有历史摘要、自动记忆与原始对话记录均已保留，不影响继续正常对话。',
-      'notice.autoFailedWithMemory': '第 {turn} 轮自动压缩失败（{reason}）；有效记忆仍覆盖至第 {covered} 轮，原文已保留，不影响对话。可在「压缩」页查看详情。',
-      'notice.autoFailedEmpty': '第 {turn} 轮自动压缩失败（{reason}）；尚无已提交记忆，原文已保留，不影响对话。可在「压缩」页查看详情。',
+      'notice.autoFailedWithMemory': '第 {turn} 轮自动压缩失败（{reason}）。记忆覆盖至第 {covered} 轮，原文已保留。',
+      'notice.autoFailedEmpty': '第 {turn} 轮自动压缩失败（{reason}）。尚无可用记忆，原文已保留。',
+      'notice.contextLimit': '上下文过长，可尝试 /compact',
+      'notice.outputLimit': '模型输出被截断',
       'notice.dismiss': '知道了',
       'live.now': '实时',
       'live.saved': '已保存',
@@ -240,6 +242,8 @@ window.__ModuleLoader__.load({
       'record.activeFailedImpact': 'Active compaction did not complete. Existing historical summary, automatic memory, and verbatim history remain intact.',
       'notice.autoFailedWithMemory': 'Turn {turn} auto-compression failed ({reason}). Valid memory still covers through turn {covered}; raw history is intact. See the Compression tab for details.',
       'notice.autoFailedEmpty': 'Turn {turn} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
+      'notice.contextLimit': 'context too long, try /compact',
+      'notice.outputLimit': 'model output was truncated',
       'notice.dismiss': 'Dismiss',
       'live.now': 'Live',
       'live.saved': 'Saved',
@@ -497,9 +501,11 @@ window.__ModuleLoader__.load({
           void ctx.connection.rpc.call('/dsh-slim', 'dismissCompressionNotice', { sessionId, id }).catch(() => {})
         }
 
-        const text = notice.coveredThroughTurn
-          ? t('notice.autoFailedWithMemory', { turn: notice.turn, reason: notice.errorMessage || notice.errorCode, covered: notice.coveredThroughTurn })
-          : t('notice.autoFailedEmpty', { turn: notice.turn, reason: notice.errorMessage || notice.errorCode })
+        const reason = notice.errorCode === 'CONTEXT_WINDOW_EXCEEDED' ? t('notice.contextLimit')
+          : notice.errorCode === 'MAX_TOKENS' ? t('notice.outputLimit')
+            : notice.errorMessage || notice.errorCode
+        const text = t(notice.coveredThroughTurn ? 'notice.autoFailedWithMemory' : 'notice.autoFailedEmpty',
+          { turn: notice.turn, reason, covered: notice.coveredThroughTurn })
 
         return h('span', {
           role: 'alert',
