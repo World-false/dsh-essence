@@ -65,6 +65,9 @@ test('active /compact: first compaction, continuing turns with read-only backgro
 
   // Independent prompts: active compaction uses its own system prompt and omits main system policy/rules/runtime
   assert.match(activeCalls[0].sys, /主动上下文压缩/)
+  assert.match(activeCalls[0].sys, /按主题整理/)
+  assert.match(activeCalls[0].sys, /不要按轮次逐条复述问答/)
+  assert.match(activeCalls[0].sys, /用户最新的明确纠正/)
   assert.match(activeCalls[0].sys, /重要结论只出现在问答原文/)
   assert.match(activeCalls[0].sys, /选项与编号的对应关系/)
   assert.match(activeCalls[0].sys, /授权的范围和条件/)
@@ -72,6 +75,8 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.notEqual(activeCalls[0].sys, autoCalls[0].sys)
   assert.doesNotMatch(activeCalls[0].user, /Slim context policy/)
   // Natural order: Q&A (turns 1–2) followed by auto-memory below it
+  assert.match(activeCalls[0].user, /\[第 1 轮 · 用户\]\n第一轮问题-Q1。/)
+  assert.match(activeCalls[0].user, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\n第一轮完成回答-A1。/)
   const q1Pos = activeCalls[0].user.indexOf('第一轮问题-Q1。')
   const q2Pos = activeCalls[0].user.indexOf('第二轮问题-Q2。')
   const memPos = activeCalls[0].user.indexOf('AUTO-MEMORY-2')
@@ -87,11 +92,11 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   host.followup(handle.agent, '第三轮问题-Q3。')
   await handle.agent.whenIdle()
   const turn3Main = contentsOf(mainCalls(host).at(-1))
-  assert.match(turn3Main, /\[Slim 历史摘要 · 已覆盖至第 2 轮\]/)
+  assert.match(turn3Main, /\[Slim 历史摘要 · 已替代第 1–2 轮原始问答\]/)
   assert.match(turn3Main, /ACTIVE-SUMMARY-1/)
   assert.doesNotMatch(turn3Main, /第一轮问题-Q1。/)
   assert.doesNotMatch(turn3Main, /第二轮问题-Q2。/)
-  assert.doesNotMatch(turn3Main, /\[Slim 压缩记忆/)
+  assert.doesNotMatch(turn3Main, /\[Slim 补充记忆/)
   assert.match(turn3Main, /第三轮问题-Q3。/)
 
   // Auto-compression after Turn 3 starts fresh and sees historical summary as read-only background
@@ -111,7 +116,7 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   await handle.agent.whenIdle()
   const turn4Main = contentsOf(mainCalls(host).at(-1))
   const sumIdx = turn4Main.indexOf('ACTIVE-SUMMARY-1')
-  const q3Idx = turn4Main.indexOf('[第 3 轮 · 用户]\n第三轮问题-Q3。')
+  const q3Idx = turn4Main.indexOf('[第 3 轮 · 工具调用 0 次]\n第三轮问题-Q3。')
   const autoIdx = turn4Main.indexOf('AUTO-MEMORY-3')
   const q4Idx = turn4Main.indexOf('第四轮问题-Q4。')
   assert.ok(sumIdx >= 0 && q3Idx > sumIdx && autoIdx > q3Idx && q4Idx > autoIdx,
@@ -124,6 +129,8 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.match(secondCompact.result.text, /已覆盖至第 4 轮/)
   assert.equal(activeCalls.length, 2)
   const secondInput = activeCalls[1].user
+  assert.match(secondInput, /\[已有历史摘要 · 截至第 2 轮\]/)
+  assert.match(secondInput, /\[补充记忆 · 更新至第 4 轮\]/)
   const prevSumIdx = secondInput.indexOf('ACTIVE-SUMMARY-1')
   const s3Idx = secondInput.indexOf('第三轮问题-Q3。')
   const s4Idx = secondInput.indexOf('第四轮问题-Q4。')
@@ -202,7 +209,7 @@ test('active /compact after auto-compression failure preserves valid memory and 
   assert.equal(activeInput.split('第二轮问题-USER-T2。').length - 1, 1, 'uncovered turn must appear exactly once')
   assert.ok(activeInput.indexOf('AUTO-MEMORY-TURN-1') < activeInput.indexOf('第二轮问题-USER-T2。'))
   assert.equal(activeInput.split('第二轮最终回复-FINAL-T2。').length - 1, 1)
-  assert.match(activeInput, /覆盖至第 2 轮的完整历史摘要/)
+  assert.match(activeInput, /截至第 2 轮的历史按主题整合/)
 
   // Failure & retry state for Turn 2 is cleared
   const saved = store.load(sessionId)
@@ -300,7 +307,7 @@ test('active /compact persists across restart and invalidates on native retracti
   host2.followup(h2.agent, '重启后问题。')
   await h2.agent.whenIdle()
   const afterRestart = contentsOf(mainCalls(host2).at(-1))
-  assert.match(afterRestart, /\[Slim 历史摘要 · 已覆盖至第 2 轮\]/)
+  assert.match(afterRestart, /\[Slim 历史摘要 · 已替代第 1–2 轮原始问答\]/)
   assert.match(afterRestart, /PERSISTED-SUMMARY-1-2/)
   assert.doesNotMatch(afterRestart, /第一轮问题。/)
 
@@ -399,7 +406,7 @@ test('active /compact follows DSH runMaintenance: rejects while busy, queues mes
   assert.equal(turn3Calls.length, 2, 'Turn 3 should have step 1 (tool call) and step 2 (final reply)')
   for (const call of turn3Calls) {
     const body = contentsOf(call)
-    assert.match(body, /\[Slim 历史摘要 · 已覆盖至第 2 轮\]/)
+    assert.match(body, /\[Slim 历史摘要 · 已替代第 1–2 轮原始问答\]/)
     assert.match(body, /MAINT-SUMMARY-1-2/)
     assert.doesNotMatch(body, /第一轮提问。/)
   }

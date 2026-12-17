@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import { createHost, tempDir } from './helpers/host.mjs'
+import { createHost, loadPackage, tempDir } from './helpers/host.mjs'
 
 const sleep = ms => new Promise(resolveApp => setTimeout(resolveApp, ms))
 async function waitFor(predicate, { timeout = 5000, interval = 10 } = {}) {
@@ -77,9 +77,9 @@ test('compression failure preserves old memory and Q&A; the next normal round re
   const main = mainCalls(host)
   assert.equal(main.length, 2)
   const afterFailure = contentsOf(main[1])
-  assert.equal(afterFailure.includes('[Slim 压缩记忆'), false)
-  assert.match(afterFailure, /\[第 1 轮 · 用户\]\n第一轮问题保留。/)
-  assert.match(afterFailure, /\[第 1 轮 · 助手最终回复\]\n第一轮回答保留。/)
+  assert.equal(afterFailure.includes('[Slim 补充记忆'), false)
+  assert.match(afterFailure, /\[第 1 轮 · 工具调用 0 次\]\n第一轮问题保留。/)
+  assert.equal(textOf(main[1].messages.find(m => m.role === 'assistant')), '第一轮回答保留。')
   assert.equal(afterFailure.includes('第一轮回答保留。\n第一轮回答保留。'), false)
 
   await host.waitMemory('session-fail-1', memory => memory?.coversThroughTurn === 2)
@@ -101,10 +101,10 @@ test('compression failure preserves old memory and Q&A; the next normal round re
   await handle.agent.whenIdle()
   await waitFor(() => compressionCalls.length === 4)
   const thirdRequest = contentsOf(mainCalls(host)[2])
-  assert.match(thirdRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]/)
+  assert.match(thirdRequest, /\[Slim 补充记忆 · 更新至第 2 轮\]/)
   assert.match(thirdRequest, /MEMORY-3/)
-  assert.match(thirdRequest, /\[第 1 轮 · 用户\]\n第一轮问题保留。/)
-  assert.match(thirdRequest, /\[第 2 轮 · 用户\]\n第二轮问题。/)
+  assert.match(thirdRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一轮问题保留。/)
+  assert.match(thirdRequest, /\[第 2 轮 · 工具调用 0 次\]\n第二轮问题。/)
 })
 
 test('/compact in Slim creates a fixed historical summary without mutating surface nodes; a second call is a no-op', async t => {
@@ -146,8 +146,8 @@ test('/compact in Slim creates a fixed historical summary without mutating surfa
   await handle.agent.whenIdle()
   const nextRequest = contentsOf(mainCalls(host)[1])
   assert.match(nextRequest, /COMMAND-SUMMARY-2/)
-  assert.match(nextRequest, /\[Slim 历史摘要 · 已覆盖至第 1 轮\]/)
-  assert.doesNotMatch(nextRequest, /\[第 1 轮 · 用户\]\n手动压缩前的问题。/)
+  assert.match(nextRequest, /\[Slim 历史摘要 · 已替代第 1 轮原始问答\]/)
+  assert.doesNotMatch(nextRequest, /手动压缩前的问题。/)
   assert.match(nextRequest, /手动压缩后的问题。/)
 })
 
@@ -186,9 +186,9 @@ test('the next message is accepted while compression runs, but its first request
   assert.equal(await waiting('session-race-1', 2), false)
   assert.equal(mainCalls(host).length, 2)
   const secondTurnRequest = contentsOf(mainCalls(host).at(-1))
-  assert.match(secondTurnRequest, /\[第 1 轮 · 用户\]\n第一轮问题。/)
-  assert.match(secondTurnRequest, /\[第 1 轮 · 助手最终回复\]\n第一轮回答。/)
-  assert.match(secondTurnRequest, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(secondTurnRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一轮问题。/)
+  assert.equal(textOf(mainCalls(host).at(-1).messages.find(m => m.role === 'assistant')), '第一轮回答。')
+  assert.match(secondTurnRequest, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(secondTurnRequest, /MEMORY-FIRST/)
   assert.doesNotMatch(secondTurnRequest, /正在压缩上一轮记忆/)
   assert.match(secondTurnRequest, /第二轮问题。/)
@@ -203,10 +203,10 @@ test('the next message is accepted while compression runs, but its first request
   host.followup(handle.agent, '第三轮问题。')
   await handle.agent.whenIdle()
   const thirdTurnRequest = contentsOf(mainCalls(host).at(-1))
-  assert.match(thirdTurnRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]/)
+  assert.match(thirdTurnRequest, /\[Slim 补充记忆 · 更新至第 2 轮\]/)
   assert.match(thirdTurnRequest, /MEMORY-SECOND/)
   assert.equal(thirdTurnRequest.includes('MEMORY-FIRST'), false)
-  assert.match(thirdTurnRequest, /\[第 2 轮 · 用户\]\n第二轮问题。/)
+  assert.match(thirdTurnRequest, /\[第 2 轮 · 工具调用 0 次\]\n第二轮问题。/)
 })
 
 test('a timed out wait uses prior memory, leaves compression running and does not wait at each tool step', async t => {
@@ -273,8 +273,8 @@ test('cancelling a waiting prompt clears the notice without cancelling earlier c
   await host.waitMemory(sessionId, 1)
 })
 
-test('the composer dock displays only an active Slim wait and rejects stale session updates', async () => {
-  let bundle, view, effect, visible, check, signal, registeredView
+test('Cordis mounts the compression tab and notices, and the dock shows only the current Slim wait', async t => {
+  let bundle, view, effect, visible, check, signal, registeredView, failureNotice
   const mockReact = {
     useEffect(fn) { effect = fn },
     useState() { return [visible, value => { visible = value }] },
@@ -287,12 +287,15 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
   })
   assert.equal(bundle.id, 'dsh-slim')
   const client = bundle.factory(name => { assert.equal(name, 'react'); return mockReact })
-  client.apply({
-    effect(fn) { return fn() },
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const services = {
     locale: {
       register(namespace, dictionaries) {
         assert.equal(namespace, 'slim')
         assert.ok(dictionaries.zh && dictionaries.en)
+        return () => {}
       },
       bind() { return key => key },
     },
@@ -303,7 +306,7 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
       },
       register(options, component) {
         if (options.name === 'conversation.composer.dock' && options.id === 'slim-wait') view = component
-        else if (options.name === 'conversation.composer.dock') return
+        else if (options.name === 'conversation.composer.dock' && options.id === 'slim-failure-notice') failureNotice = component
         else registeredView = { options, component }
       },
     },
@@ -315,7 +318,22 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
       signal = abort
       return { ok: true, value: true }
     } } },
+  }
+  // Services from sibling plugins require explicit injection. Root services
+  // and directly calling client.apply() would bypass Cordis's access checks.
+  const provider = ctx.plugin({
+    name: 'test-dsh-client-services',
+    apply(scope) {
+      for (const [name, value] of Object.entries(services)) scope.provide(name, value)
+    },
   })
+  await provider.await()
+  await ctx.plugin(client).await()
+  assert.equal(typeof failureNotice, 'function')
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  for (const name of ['connection', 'locale', 'ui-conversation']) {
+    assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-' + name), name)
+  }
   assert.equal(registeredView.options.id, 'compression')
   assert.equal(registeredView.options.locale, 'slim')
   assert.equal(typeof registeredView.options.label(), 'string')
@@ -364,7 +382,7 @@ test('a sent unanswered turn keeps its real question and error, compresses immed
   await waitFor(() => compressionCalls.length === 2)
   await host.waitMemory('session-interrupted-1', memory => memory?.coversThroughTurn === 2)
   const secondTurnRequest = contentsOf(mainCalls(host)[1])
-  assert.match(secondTurnRequest, /\[第 1 轮 · 用户\]\n第一问：中断的问题。/)
+  assert.match(secondTurnRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一问：中断的问题。/)
   assert.match(secondTurnRequest, /\[Slim 第 1 轮状态\]\n本轮未正常完成（模型或工具执行出错（NETWORK））。没有保存到最终助手回复；不要假设用户的要求已经完成。/)
   assert.match(secondTurnRequest, /read_chat_turn\(\{turn:1\}\)/)
   assert.equal(secondTurnRequest.includes('[第 1 轮 · 助手最终回复'), false)
@@ -433,7 +451,7 @@ test('a very long live round spills old tool-result bulk to pointers, then read_
 
   // The next round asks for the exact original by the pointer printed above.
   host.adapter.pending.push(
-    { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001', limit: 50000 }, id: 'retrieve-huge' }] },
+    { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001' }, id: 'retrieve-huge' }] },
     { kind: 'text', text: '已逐字取回大结果。' },
   )
   host.followup(handle.agent, '请把刚才被移出上下文的大结果逐字取回。')
@@ -500,7 +518,7 @@ test('provider context overflow archives old verbatim Q&A locally and retries wi
 
   // Archived history remains queryable by the ordinary history tool after overflow.
   host.adapter.pending.push(
-    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1, limit: 5000 }, id: 'archived-history-call' }] },
+    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1 }, id: 'archived-history-call' }] },
     { kind: 'text', text: '归档的第一轮仍然可以查到。' },
   )
   host.followup(handle.agent, '回查归档的第一轮。')
@@ -547,8 +565,8 @@ test('cancelling /compact aborts active compaction, preserves existing memory an
   host.followup(handle.agent, '取消后的问题。')
   await handle.agent.whenIdle()
   const requestAfterCancel = contentsOf(mainCalls(host)[1])
-  assert.match(requestAfterCancel, /\[第 1 轮 · 用户\]\n取消前的问题。/)
-  assert.match(requestAfterCancel, /\[第 1 轮 · 助手最终回复\]\n取消前的回答。/)
+  assert.match(requestAfterCancel, /\[第 1 轮 · 工具调用 0 次\]\n取消前的问题。/)
+  assert.equal(textOf(mainCalls(host)[1].messages.find(m => m.role === 'assistant')), '取消前的回答。')
   assert.match(requestAfterCancel, /MEMORY-KEPT-AFTER-CANCEL/)
   assert.doesNotMatch(requestAfterCancel, /\[Slim 历史摘要/)
 
@@ -558,9 +576,9 @@ test('cancelling /compact aborts active compaction, preserves existing memory an
   await handle.agent.whenIdle()
   const nextRequest = contentsOf(mainCalls(host)[2])
   assert.match(nextRequest, /MEMORY-KEPT-AFTER-CANCEL/)
-  assert.match(nextRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]/)
-  assert.match(nextRequest, /\[第 1 轮 · 用户\]\n取消前的问题。/)
-  assert.match(nextRequest, /\[第 2 轮 · 用户\]\n取消后的问题。/)
+  assert.match(nextRequest, /\[Slim 补充记忆 · 更新至第 2 轮\]/)
+  assert.match(nextRequest, /\[第 1 轮 · 工具调用 0 次\]\n取消前的问题。/)
+  assert.match(nextRequest, /\[第 2 轮 · 工具调用 0 次\]\n取消后的问题。/)
 })
 
 test('pre-step protection refuses a futile irreversible archive when a huge current user input alone exceeds the budget', async t => {
@@ -592,8 +610,8 @@ test('pre-step protection refuses a futile irreversible archive when a huge curr
   await handle.agent.whenIdle()
   await waitFor(() => compressions === 2)
   const secondRequest = contentsOf(mainCalls(host)[1])
-  assert.match(secondRequest, /\[第 1 轮 · 用户\]\n第一轮问题。/)
-  assert.match(secondRequest, /\[第 1 轮 · 助手最终回复\]\n第一轮最终回复。/)
+  assert.match(secondRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一轮问题。/)
+  assert.equal(textOf(mainCalls(host)[1].messages.find(m => m.role === 'assistant')), '第一轮最终回复。')
   assert.match(secondRequest, /GUARD-MEMORY-1/)
   assert.equal(secondRequest.includes('[Slim 历史归档]'), false, 'pointless archive must not be persisted when non-cuttable input alone exceeds budget')
   assert.equal(secondRequest.includes('Slim 上下文保护'), false, 'there are no current-turn tool results to cut in this test')

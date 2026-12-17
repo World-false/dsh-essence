@@ -238,5 +238,5 @@ function derivedMemoryTurn(ctx, sessionId) {
     .flatMap(message => message.content ?? [])
     .map(block => block.text ?? '')
     .join('\n')
-  return Number(/\[Slim 压缩记忆 · 已覆盖至第 (\d+) 轮\]/.exec(text)?.[1])
+  return Number(/\[Slim 补充记忆 · 更新至第 (\d+) 轮\]/.exec(text)?.[1])
 }

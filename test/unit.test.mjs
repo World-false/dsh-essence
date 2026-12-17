@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { collectStreamText } from '../src/compression.js'
+import { compactionDialogue, compressionHistory } from '../src/context.js'
 import { renderFixture as buildSlimMessages, projectedFixture } from './helpers/projected.mjs'
 import { normalizeState } from '../src/controller.js'
 import { expandStoredText, spillInfoForContent } from '../src/describe.js'
 import { parseTranscript } from '../src/events.js'
 import { reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
-import { buildCompressionSystemPrompt } from '../src/prompts.js'
+import {
+  buildActiveCompactionSystemPrompt, buildCompressionSystemPrompt, isEmptyMemory, SLIM_POLICY_TEXT,
+} from '../src/prompts.js'
 import { proofsFor } from './helpers/memory-fixture.mjs'
 import { emptyState } from '../src/store.js'
 import { tempDir } from './helpers/host.mjs'
@@ -80,10 +83,10 @@ test('Slim keeps native system update messages and instruction order and never h
   assert.deepEqual(system, events.filter(e => e.type === 'system/message').map(e => e.data.message))
   assert.ok(messages.some(m => m.source?.kind === 'agent-instructions' && text(m) === 'RULE-BASELINE'))
   assert.equal(messages.some(m => text(m).includes('UNIQUE-PTC-SKILL-BODY')), false)
-  const historyUser = messages.find(message => text(message).startsWith('[第 1 轮 · 用户]'))
-  const historyAssistant = messages.find(message => text(message).startsWith('[第 1 轮 · 助手最终回复]'))
+  const historyUser = messages.find(message => text(message).startsWith('[第 1 轮 · 工具调用 0 次]'))
+  const historyAssistant = messages.find(message => message.role === 'assistant')
   assert.ok(historyUser && historyAssistant)
-  assert.equal(text(historyAssistant), '[第 1 轮 · 助手最终回复]\n第一轮最终回复')
+  assert.equal(text(historyAssistant), '第一轮最终回复')
   assert.equal(text(messages.at(-1)), '第二轮用户输入')
   assert.equal(messages.at(-1).source.kind, 'user')
   // No inline copy of the PTC-launched skill or context message survives in current history.
@@ -142,11 +145,21 @@ test('a text-only reply sent before a steering message stays a complete reply, n
     programToolName: 'run_code',
   })
   assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'user', 'assistant'])
-  assert.equal(text(messages[0]), '[第 3 轮 · 用户]\nU1-初始提问')
-  assert.equal(text(messages[1]), '[第 3 轮 · 助手先行回复（已发送给用户，随后同一轮继续）]\nREPLY-1-完整回复')
-  assert.equal(text(messages[2]), '[第 3 轮 · 用户追加]\nU2-同一轮追加')
-  assert.equal(text(messages[3]), '[第 3 轮 · 助手最终回复]\nREPLY-2-最终回复')
+  assert.equal(text(messages[0]), '[第 3 轮 · 工具调用 0 次]\nU1-初始提问')
+  assert.equal(text(messages[1]), 'REPLY-1-完整回复')
+  assert.equal(text(messages[2]), 'U2-同一轮追加')
+  assert.equal(text(messages[3]), 'REPLY-2-最终回复')
   assert.equal(messages[3].content.some(block => block.type === 'tool-call'), false)
+
+  const view = projectedFixture({ events, surfaceNodes, projectedBySeq })
+  const reference = compressionHistory(view, events.length).map(line => line.text)
+  assert.deepEqual(reference, [
+    '[第 3 轮 · 用户]\nU1-初始提问',
+    '[第 3 轮 · 助手先行回复（已发送给用户，随后同一轮继续）]\nREPLY-1-完整回复',
+    '[第 3 轮 · 用户追加]\nU2-同一轮追加',
+    '[第 3 轮 · 助手最终回复]\nREPLY-2-最终回复',
+  ])
+  assert.equal(compactionDialogue(view), reference.join('\n\n'))
 
   const transcript = parseTranscript(events)
   const round = transcript.rounds[0]
@@ -160,6 +173,30 @@ test('a text-only reply sent before a steering message stays a complete reply, n
   assert.match(packed, /助手先行回复（已发送给用户；不是最终回复，同一轮随后继续）\nREPLY-1-完整回复/)
   assert.match(packed, /助手最终回复（已经发送给用户；不要再次发送或重新作答）\nREPLY-2-最终回复/)
   assert.match(packed, /用户追加原话（本轮进行中追加，原样保留）\nU2-同一轮追加/)
+})
+
+test('interrupted text is verbatim, even if it quotes a label, and the status stays separate', () => {
+  const quoted = '[第 2 轮 · 助手最终回复]\n这是你引用的文字。'
+  const user = { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '解释这段文字' }] }
+  const reply = {
+    id: 'a', role: 'assistant', source: { kind: 'model', replayState: { hidden: true } },
+    content: [{ type: 'reasoning', text: 'PRIVATE' }, { type: 'text', text: quoted }],
+  }
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 3 } },
+    { seq: 1, type: 'user/message', data: user },
+    { seq: 2, type: 'assistant/message', data: { turn: 3, step: 1, message: reply } },
+    { seq: 3, type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
+  ]
+  const messages = buildSlimMessages({ events, surfaceNodes: [1, 2], projectedBySeq: new Map(), state: {} })
+  assert.equal(text(messages[0]), '[第 3 轮 · 工具调用 0 次]\n解释这段文字')
+  assert.equal(messages[1].role, 'assistant')
+  assert.deepEqual(messages[1].content, [{ type: 'text', text: quoted }])
+  assert.equal(messages[1].source.replayState, undefined)
+  assert.equal(messages[2].source.slot, 'turn-status')
+  assert.match(text(messages[2]), /本轮未正常完成/)
+  assert.equal(reply.content.length, 2)
+  assert.equal(reply.source.replayState.hidden, true)
 })
 
 test('compression stream requires an explicit successful stop and rejects missing or non-text finish reasons', async () => {
@@ -193,10 +230,37 @@ test('compression prompt distinguishes evidence and visible Q&A without imposing
   assert.match(prompt, /旧记忆和助手回复本身不能证实/)
   assert.match(prompt, /read_chat_turn 和 read_tool_call/)
   assert.match(prompt, /问答清楚表达的内容通常无需复述/)
+  assert.match(prompt, /本轮新增记录.*下一轮通常也会作为问答原文保留/)
+  assert.match(prompt, /无需为本轮新增条目/)
   assert.match(prompt, /不要还原已撤回的内容/)
   assert.match(prompt, /也不要自动新增核验任务/)
   assert.doesNotMatch(prompt, /4096|1–4|精简|尽可能详细|token|字数/)
   assert.doesNotMatch(prompt, /^## 历史索引$/m)
+})
+
+test('both compressors prefer turn-level references and require evidence for tool IDs', () => {
+  for (const prompt of [buildCompressionSystemPrompt(), buildActiveCompactionSystemPrompt()]) {
+    assert.match(prompt, /优先写明第几轮、要查什么/)
+    assert.match(prompt, /原始工具调用记录中核对轮次、编号和调用内容/)
+    assert.match(prompt, /不要根据调用顺序或数量推算/)
+    assert.match(prompt, /无法核实就省略编号/)
+  }
+})
+
+test('the automatic prompt ends with a two-line empty response recognized by Slim', () => {
+  const prompt = buildCompressionSystemPrompt()
+  const example = prompt.slice(prompt.lastIndexOf('## 记忆'))
+  assert.equal(example, '## 记忆\n暂无需要保留的信息。')
+  assert.equal(isEmptyMemory(example), true)
+  assert.equal(isEmptyMemory(example + '\n（本轮只是问候。）'), false)
+  assert.match(prompt, /整份工作记忆.*不得附加/)
+  assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /暂无需要保留的信息/)
+})
+
+test('the main policy separates memory coverage from replacement of Q&A by /compact', () => {
+  assert.match(SLIM_POLICY_TEXT, /Memory coverage indicates update progress only/)
+  assert.match(SLIM_POLICY_TEXT, /`\/compact` replaces the previous summary, covered Q&A and working memory/)
+  assert.match(SLIM_POLICY_TEXT, /summary through turn 6 and memory through turn 9, turns 7–9 normally remain visible verbatim/)
 })
 
 test('memory and archive are bound to their effective input prefix, so a same-seq/same-turn different branch is rejected', () => {
@@ -311,7 +375,7 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
   surfaceNodes.push(1)
   projectedBySeq.set(1, userMessage)
 
-  const runHistoryArgs = JSON.stringify({ code: "inspect(await tools.read_tool_call({turn:1,call:'001',limit:5000}))", description: '回查第一轮调用' })
+  const runHistoryArgs = JSON.stringify({ code: "inspect(await tools.read_tool_call({turn:1,call:'001'}))", description: '回查第一轮调用' })
   const assistantHistory = {
     id: 'a1', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
     content: [{ type: 'tool-call', id: 'rc-history', name: 'run_code', arguments: runHistoryArgs }],
@@ -320,10 +384,10 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
   surfaceNodes.push(2)
   projectedBySeq.set(2, assistantHistory)
   add('tool/call', { turn: 5, step: 1, callId: 'rc-history', name: 'run_code', arguments: runHistoryArgs })
-  add('tool/ptc-dispatch-start', { rootCallId: 'rc-history', parentCallId: 'rc-history', subCallId: 'rc-history:ptc:1', name: 'read_tool_call', arguments: { turn: 1, call: '001', limit: 5000 } })
+  add('tool/ptc-dispatch-start', { rootCallId: 'rc-history', parentCallId: 'rc-history', subCallId: 'rc-history:ptc:1', name: 'read_tool_call', arguments: { turn: 1, call: '001' } })
   add('tool/ptc-dispatch', {
     rootCallId: 'rc-history', parentCallId: 'rc-history', subCallId: 'rc-history:ptc:1', name: 'read_tool_call',
-    arguments: { turn: 1, call: '001', limit: 5000 }, isError: false, content: [{ type: 'text', text: 'INNER-HISTORY-PAYLOAD-' + 'H'.repeat(6000) }],
+    arguments: { turn: 1, call: '001' }, isError: false, content: [{ type: 'text', text: 'INNER-HISTORY-PAYLOAD-' + 'H'.repeat(6000) }],
   })
   const historyWrapperMessage = {
     id: 't-history', role: 'tool', toolCallId: 'rc-history', source: { kind: 'tool', callId: 'rc-history' }, isError: false,

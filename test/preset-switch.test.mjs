@@ -146,7 +146,7 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
           .flatMap(message => message.content ?? [])
           .map(block => block.text ?? '')
           .join('\n')
-        return new RegExp(`\\[Slim 压缩记忆 · 已覆盖至第 ${turn} 轮\\]`).test(derived ?? '')
+        return new RegExp(`\\[Slim 补充记忆 · 更新至第 ${turn} 轮\\]`).test(derived ?? '')
       })
     },
     async dispose() {
@@ -202,8 +202,8 @@ test('blank session created as PTC then switched to Slim through the real regist
 
   adapter.mainQueue.push(
     { calls: [
-      { name: 'read_chat_turn', args: { turn: 1, limit: 5000 }, id: 'slim-history-turn' },
-      { name: 'read_tool_call', args: { turn: 1, call: '001', limit: 5000 }, id: 'slim-history-call' },
+      { name: 'read_chat_turn', args: { turn: 1 }, id: 'slim-history-turn' },
+      { name: 'read_tool_call', args: { turn: 1, call: '001' }, id: 'slim-history-call' },
     ] },
     { text: 'SLIM-REPLY-ONE' }, { text: 'SLIM-REPLY-TWO' }, { text: 'SLIM-REPLY-THREE' },
   )
@@ -238,7 +238,7 @@ test('blank session created as PTC then switched to Slim through the real regist
   assert.ok(turnResult && callResult, 'the real adapter must receive both the turn overview and the call detail')
   // Both calls are issued in the same assistant step, so the first tool's
   // live snapshot may legitimately see only itself while the second starts.
-  assert.match(turnResult, /^第 1 轮\n共 \d 次工具调用\n状态：进行中/)
+  assert.match(turnResult, /^第 1 轮\n\d 次工具调用\n状态：进行中/)
   assert.match(turnResult, /\[001\] 读取第 1 轮对话（已开始，结果未记录）/)
   assert.match(turnResult, /当前轮尚未结束；如需查看已有调用详情：read_tool_call\(\{ turn: 1, call: "001" \}\)/)
   // While the step is still live, its result has not been saved yet. The
@@ -249,9 +249,9 @@ test('blank session created as PTC then switched to Slim through the real regist
 
   const second = main[2]
   const secondText = contentsOf(second)
-  assert.match(secondText, /\[第 1 轮 · 用户\]\nSLIM-QUESTION-ONE/)
-  assert.match(secondText, /\[第 1 轮 · 助手最终回复（本轮共 2 次工具调用）\]\nSLIM-REPLY-ONE/)
-  assert.match(secondText, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(secondText, /\[第 1 轮 · 工具调用 2 次\]\nSLIM-QUESTION-ONE/)
+  assert.equal(textOf(second.messages.find(m => m.role === 'assistant')), 'SLIM-REPLY-ONE')
+  assert.match(secondText, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(secondText, /PRESET-MEMORY-1/)
   assert.equal(second.messages.filter(message => message.source?.kind === 'slim-memory').length, 1)
   assert.equal(textOf(second.messages.at(-1)), 'SLIM-QUESTION-TWO')
@@ -273,17 +273,17 @@ test('blank session created as PTC then switched to Slim through the real regist
   assert.equal(historyTool.presentCall({ turn: 1, call: 'P1' }).title, '读取第 1 轮程序入口 P1')
   assert.equal(historyTool.presentCall({ turn: 1, call: 'run-call-1' }).title, '读取第 1 轮调用 run-call-1')
   const exec = { agent, signal: new AbortController().signal }
-  const overview = await historyTurn.execute({ turn: 1, limit: 5000 }, exec)
+  const overview = await historyTurn.execute({ turn: 1 }, exec)
   assert.match(overview.text, /^第 1 轮\n/m)
   assert.match(overview.text, /SLIM-QUESTION-ONE/)
   assert.match(overview.text, /SLIM-REPLY-ONE/)
   assert.match(overview.text, /read_tool_call\(\{ turn: 1, call: "001" \}\)/)
   assert.equal(overview.text.includes('history_tool('), false)
-  const callDetail = await historyTool.execute({ turn: 1, call: '001', limit: 5000 }, exec)
+  const callDetail = await historyTool.execute({ turn: 1, call: '001' }, exec)
   assert.match(callDetail.text, /^第 1 轮 · 调用 \[001\]\n工具：read_chat_turn/)
   assert.match(callDetail.text, /调用类型：模型直接调用/)
   assert.match(callDetail.text, /状态：成功/)
-  const secondDetail = await historyTool.execute({ turn: 1, call: '2', limit: 5000 }, exec)
+  const secondDetail = await historyTool.execute({ turn: 1, call: '2' }, exec)
   assert.match(secondDetail.text, /^第 1 轮 · 调用 \[002\]\n工具：read_tool_call/)
   assert.match(secondDetail.text, /状态：成功/)
   assert.equal(historyTurn.presentCall({ turn: 1 }).rawInput, '第 1 轮')
@@ -357,7 +357,7 @@ test('switching away before the first turn really removes Slim from the next req
   for (const call of [reverse, ptcOnly]) {
     assert.deepEqual(call.tools.map(tool => tool.name), ['probe_marker'])
     assert.equal(textOf(call.messages[0]).includes('Slim context policy'), false)
-    assert.equal(contentsOf(call).includes('Slim 压缩记忆'), false)
+    assert.equal(contentsOf(call).includes('Slim 补充记忆'), false)
     assert.deepEqual(call.messages.map(message => message.role), ['system', 'user'])
   }
   assert.equal(textOf(reverse.messages.at(-1)), 'PTC-AFTER-REVERSE-QUESTION')
@@ -411,9 +411,9 @@ test('after a live switch to Slim, restart with real persistence restores the re
   const requestText = contentsOf(request)
   assert.match(textOf(request.messages[0]), /Slim context policy/)
   assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
-  assert.match(requestText, /\[第 1 轮 · 用户\]\nRESTART-SLIM-QUESTION-ONE/)
-  assert.match(requestText, /\[第 1 轮 · 助手最终回复\]\nRESTART-SLIM-REPLY-ONE/)
-  assert.match(requestText, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(requestText, /\[第 1 轮 · 工具调用 0 次\]\nRESTART-SLIM-QUESTION-ONE/)
+  assert.equal(textOf(request.messages.find(m => m.role === 'assistant')), 'RESTART-SLIM-REPLY-ONE')
+  assert.match(requestText, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(requestText, /PRESET-MEMORY-1/)
   assert.equal(textOf(request.messages.at(-1)), 'RESTART-SLIM-QUESTION-TWO')
   const compression = host.compressionCalls()[0]

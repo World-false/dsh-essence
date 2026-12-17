@@ -118,8 +118,8 @@ test('native rule and catalog updates stay in place; only valid historical skill
   const runtime = find('RUNTIME-NEW-V2')
   const catalog = find('CATALOG-NEW-V2')
   const skill = find('UNIQUE-SKILL-BODY-ALPHA')
-  const historyUser = find('[第 1 轮 · 用户]\n第一轮问题。')
-  const historyAssistant = find('[第 1 轮 · 助手最终回复')
+  const historyUser = find('[第 1 轮 · 工具调用 1 次]\n第一轮问题。')
+  const historyAssistant = second.findIndex(item => item.role === 'assistant' && textOf(item) === '第一轮最终回答。')
   const memory = find('LAYER-MEMORY')
   const currentUser = second.findLastIndex(item => item.source?.kind === 'user')
   for (const [name, index] of Object.entries({ rule1, rule2, runtime, catalog, skill, historyUser, historyAssistant, memory, currentUser })) {

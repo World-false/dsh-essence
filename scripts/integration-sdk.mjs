@@ -82,11 +82,11 @@ const fakeIndex = [
   '      return',
   '    }',
   '    if (this.main === 3) {',
-  "      yield* toolChunks('slim-history-turn', { code: \"const r = await tools.read_chat_turn({ turn: 1, limit: 5000 }); inspect(r);\", description: 'Inspect round one history' })",
+  "      yield* toolChunks('slim-history-turn', { code: \"const r = await tools.read_chat_turn({ turn: 1 }); inspect(r);\", description: 'Inspect round one history' })",
   '      return',
   '    }',
   '    if (this.main === 4) {',
-  "      yield* toolChunks('slim-history-tool', { code: \"const r = await tools.read_tool_call({ turn: 1, call: '001', limit: 5000 }); inspect(r);\", description: 'Inspect call 001 details' })",
+  "      yield* toolChunks('slim-history-tool', { code: \"const r = await tools.read_tool_call({ turn: 1, call: '001' }); inspect(r);\", description: 'Inspect call 001 details' })",
   '      return',
   '    }',
   '    if (this.main === 5) {',
@@ -410,9 +410,9 @@ function assertSlimCapture(records) {
   // context, and the current prompt, but no completed turn's tool process.
   const second = main[2]
   const secondText = second.messages.map(messageText).join('\n')
-  assert.match(secondText, /\[第 1 轮 · 用户\]\n请完成第一轮：先调用工具，然后给出最终答复。/)
-  assert.match(secondText, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\nSDK-SLIM-FIRST-FINAL/)
-  assert.match(secondText, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(secondText, /\[第 1 轮 · 工具调用 1 次\]\n请完成第一轮：先调用工具，然后给出最终答复。/)
+  assert.equal(messageText(second.messages.find(m => m.role === 'assistant')), 'SDK-SLIM-FIRST-FINAL')
+  assert.match(secondText, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(secondText, /SDK-MEMORY-1/)
   assert.ok(second.messages.some(message => message.source?.kind === 'slim-memory'))
   const currentUser = second.messages.findLast(message => message.source?.kind === 'user')
@@ -423,7 +423,7 @@ function assertSlimCapture(records) {
 
   // The two ordinary history tools worked through the real PTC program runtime.
   const overview = messageText(main[3].messages.at(-1))
-  assert.match(overview, /^第 1 轮\n共 1 次工具调用\n状态：正常完成/m)
+  assert.match(overview, /^第 1 轮\n程序入口 1 个 · 工具调用 1 次\n状态：正常完成/m)
   assert.match(overview, /\[P1\] 运行程序：Call probe_echo inside Slim PTC/)
   assert.match(overview, /\[001\] 调用 probe_echo：\{"text":"hello-sdk-slim"\}/)
   assert.match(overview, /助手最终回复：\nSDK-SLIM-FIRST-FINAL/)
@@ -443,8 +443,8 @@ function assertSlimCapture(records) {
   assert.doesNotMatch(savedResult, /调用参数|const r = await tools\.probe_echo|原始调用标识/)
   const list = messageText(main[7].messages.at(-1))
   assert.match(list, /当前会话共 2 轮/)
-  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜1 次工具调用｜正常完成/)
-  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜\d+ 次工具调用｜进行中/)
+  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜程序入口 1 个 · 工具调用 1 次｜正常完成/)
+  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜程序入口 \d+ 个 · 工具调用 \d+ 次｜进行中/)
   assert.doesNotMatch(list, /SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
 
   // Both real compression requests know that the final reply is already sent and see the previous memory.
@@ -462,7 +462,7 @@ function assertSlimCapture(records) {
   assert.match(firstInput, /echo:hello-sdk-slim/)
   const secondInput = messageText(compressions[1].messages[1])
   const reference = secondInput.split('<conversation-history>')[1].split('</conversation-history>')[0]
-  assert.match(reference, /请完成第一轮[\s\S]*SDK-SLIM-FIRST-FINAL/)
+  assert.match(reference, /\[第 1 轮 · 用户\]\n请完成第一轮[\s\S]*\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\nSDK-SLIM-FIRST-FINAL/)
   assert.doesNotMatch(reference, /请找回第一轮|echo:hello-sdk-slim|Slim context policy|SDK-MEMORY/)
   assert.match(secondInput, /<previous-memory>\n## 记忆\nSDK-MEMORY-1\n<\/previous-memory>/)
   assert.match(secondInput, /## 第 2 轮/)
@@ -478,8 +478,8 @@ function assertPtcCapture(records) {
   assert.equal(messageText(main[0].messages[0]).includes('Slim context policy'), false)
   assert.ok(main[0].messages.some(message => message.source?.kind === 'time-context'), 'ordinary PTC still gets native time')
   const all = main.map(call => call.messages.map(messageText).join('\n')).join('\n')
-  assert.equal(all.includes('[Slim 压缩记忆'), false)
-  assert.equal(all.includes('[第 1 轮 · 用户]'), false)
+  assert.equal(all.includes('[Slim 补充记忆'), false)
+  assert.equal(all.includes('[第 1 轮 · '), false)
   assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-ptc')))
   assert.match(messageText(main[1].messages[0]), /run_code/)
 }

@@ -320,7 +320,7 @@ try {
     contains(afterFirst.compaction.summary,'ACTIVE_SUMMARY:','COMPACT_T1_M1','COMPACT_T2_M2')
     await run(id,'COMPAT:KEEP COMPACT_T3_M3'); await state(id,4)
     const turn4 = main(id,4)
-    contains(body(turn4),'[Slim 历史摘要 · 已覆盖至第 2 轮]','ACTIVE_SUMMARY:','COMPACT_T3_M3')
+    contains(body(turn4),'[Slim 历史摘要 · 已替代第 1–2 轮原始问答]','ACTIVE_SUMMARY:','COMPACT_T3_M3')
     excludes(body(turn4),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T2_M2')
     const turn4Auto = reqs(id,'compaction').find(r=>body(r).includes('## 第 4 轮'))
     assert.ok(turn4Auto,'missing turn 4 auto-compression request')
@@ -340,7 +340,7 @@ try {
       if(['native-edit','native-derived'].includes(id)) excludes(panelAt(id,turn),...RETIRED)
       if(id==='native-race') {excludes(body(r),'RACE_OLD_AQ5','RACE_REPLY_ZZ');excludes(s.memory.summary,'RACE_OLD_AQ5','RACE_REPLY_ZZ');excludes(panelAt(id,turn),'RACE_OLD_AQ5','RACE_REPLY_ZZ')}
       if(id==='native-projection') assert.ok(!r.messages.flatMap(m=>m.content).some(b=>b.type==='image'&&!b.offloaded),'original image revived after cold resume')
-      if(id==='native-active-compact') {contains(body(r),'[Slim 历史摘要 · 已覆盖至第 4 轮]','ACTIVE_SUMMARY:');excludes(body(r),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T3_M3');assert.equal(s.compaction?.coversThroughTurn,4)}
+      if(id==='native-active-compact') {contains(body(r),'[Slim 历史摘要 · 已替代第 1–4 轮原始问答]','ACTIVE_SUMMARY:');excludes(body(r),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T3_M3');assert.equal(s.compaction?.coversThroughTurn,4)}
     }
   })
   if(failures.length) throw new AggregateError(failures.map(([,e])=>e),failures.length+' SDK groups failed')

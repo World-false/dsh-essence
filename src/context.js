@@ -1,4 +1,4 @@
-import { describeEndReason, finalAssistantEvent, formatStats, interimAssistantEvents, isDisabledClock, isRealUserMessage, textOf, visibleBlocks } from './events.js'
+import { describeEndReason, formatStats, hasToolCall, isDisabledClock, isRealUserMessage, statsForRound, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
@@ -22,12 +22,13 @@ function label(message, heading, blocks = message.content) {
 
 function compactionMessage(compaction, sessionId) {
   if (!compaction?.summary?.trim()) return null
+  const range = compaction.coversThroughTurn === 1 ? '1' : '1–' + compaction.coversThroughTurn
   return {
     role: 'user',
     id: 'slim:compaction:' + sessionId + ':' + compaction.coversThroughSeq,
     source: { kind: 'slim-compaction' },
     content: [{ type: 'text', text: [
-      '[Slim 历史摘要 · 已覆盖至第 ' + compaction.coversThroughTurn + ' 轮]',
+      '[Slim 历史摘要 · 已替代第 ' + range + ' 轮原始问答]',
       '以下是用户主动压缩（/compact）生成的历史摘要，不是用户的新指令，也不是助手回复。原始对话与工具记录完整保留，需要细节时可用 read_chat_turn / read_tool_call 按原轮次号回查。',
       '',
       COMPACTION_OPEN_TAG,
@@ -46,20 +47,18 @@ function memoryMessage(memory, sessionId, closed, compactionThrough = -1) {
   return {
     role: 'user', id: 'slim:memory:' + sessionId + ':' + memory.coversThroughSeq, source: { kind: 'slim-memory' },
     content: [{ type: 'text', text: [
-      '[Slim 压缩记忆 · 已覆盖至第 ' + memory.coversThroughTurn + ' 轮]',
-      '以下是系统自动维护的内部记忆，不是用户的新指令，也不是助手回复。有效问答原文优先于摘要。',
+      '[Slim 补充记忆 · 更新至第 ' + memory.coversThroughTurn + ' 轮]',
+      '以下是系统自动维护的内部参考，不是用户的新指令或助手回复。补充记忆不替代历史问答，轮次仅表示更新进度。以有效问答原文为准。',
       '', MEMORY_OPEN_TAG, memory.summary.trim().replace(/<\/slim-memory\s*>/gi, '<\\/slim-memory>'), MEMORY_CLOSE_TAG, pending,
     ].join('\n') }],
   }
 }
 
 function historyInfo(round) {
-  const final = finalAssistantEvent(round)
-  const stats = { toolCalls: round.operations.toolCallCount,
-    interimReports: interimAssistantEvents(round, final).filter(e => textOf(e.data.message).trim()).length }
+  const { finalEvent, toolCalls, interimReports } = statsForRound(round)
   const overflow = round.endReason?.kind === 'error' && round.endReason.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
     && !round.events.some(e => e.type === 'assistant/message')
-  return { finalSeq: final?.seq, suffix: formatStats(stats), overflow, userCount: 0 }
+  return { finalSeq: finalEvent?.seq, toolCalls, interimReports, overflow, userCount: 0 }
 }
 
 // A loaded skill is the one historical tool output Slim keeps available in
@@ -112,27 +111,40 @@ function unfinished(round, hasReply) {
     '[Slim 第 ' + round.turn + ' 轮状态]\n' + status + ' 有效过程可用 read_chat_turn({turn:' + round.turn + '}) 查看。')
 }
 
-function appendDialogue(result, { message, turn, seq }, round, history) {
+// Main requests retain native roles. The compressors receive a flat transcript
+// and need an explicit speaker for each message, including mid-turn follow-ups.
+function appendDialogue(result, { message, turn, seq }, round, history, target) {
   if (isRealUserMessage(message)) {
     if (history.overflow) {
-      if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口，不重复正文；可用 read_chat_turn({turn:' + turn + '}) 分页查看。'))
-    } else result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
+      if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。'))
+    } else if (target === 'compression') {
+      result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
+    } else if (history.userCount) {
+      result.push(message)
+    } else {
+      const reports = history.interimReports ? ' · 中途汇报 ' + history.interimReports + ' 次' : ''
+      result.push(label(message, '[第 ' + turn + ' 轮 · 工具调用 ' + history.toolCalls + ' 次' + reports + ']'))
+    }
     history.userCount++
   } else if (message.role === 'assistant') {
     const visible = visibleBlocks(message.content)
-    if (visible.length && !message.content.some(b => b.type === 'tool-call')) {
+    const progress = hasToolCall(message)
+    if (!visible.length || (progress && round.endReason?.kind === 'completed')) return
+    if (target === 'main') {
+      result.push(withContent(message, visible))
+    } else if (progress) {
+      result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
+    } else {
       const final = seq === history.finalSeq
       const title = !final ? '助手先行回复（已发送给用户，随后同一轮继续）'
-        : round.endReason?.kind === 'completed' ? '助手最终回复' + history.suffix
-          : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + history.suffix
+        : round.endReason?.kind === 'completed' ? '助手最终回复' + formatStats(history)
+          : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + formatStats(history)
       result.push(label(message, '[第 ' + turn + ' 轮 · ' + title + ']', visible))
-    } else if (round.endReason?.kind !== 'completed' && visible.length) {
-      result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
     }
   }
 }
 
-// Reuse the main request's exact dialogue projection. No system, environment,
+// Use the same visible dialogue with explicit roles. No system, environment,
 // skills, plugin context, closed-turn tools or live/future turns enter here.
 export function compressionHistory(view, targetSeq, hiddenThrough = -1) {
   const { byTurn } = view.transcript
@@ -144,7 +156,7 @@ export function compressionHistory(view, targetSeq, hiddenThrough = -1) {
     if (!isRealUserMessage(entry.message) && entry.message.role !== 'assistant') continue
     if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
     const messages = []
-    appendDialogue(messages, entry, round, info.get(round.turn))
+    appendDialogue(messages, entry, round, info.get(round.turn), 'compression')
     for (const message of messages) {
       lines.push({ turn: round.turn, text: textOf(message) })
     }
@@ -174,7 +186,7 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
     const history = info.get(round.turn)
     if (isRealUserMessage(entry.message) || entry.message.role === 'assistant') {
       const messages = []
-      appendDialogue(messages, entry, round, history)
+      appendDialogue(messages, entry, round, history, 'compression')
       for (const message of messages) lines.push(textOf(message))
     }
     if (last.get(round.turn) === i && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
@@ -263,7 +275,7 @@ export function buildSlimMessages({ view, state, sessionId }) {
         archiveShown = true
       }
     } else {
-      appendDialogue(result, entry, round, history)
+      appendDialogue(result, entry, round, history, 'main')
     }
     if (round?.closed && round.endSeq > hiddenThrough && last.get(turn) === i
       && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {

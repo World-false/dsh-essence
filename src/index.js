@@ -37,9 +37,6 @@ const CONFIG_DEFAULTS = {
   maxOverflowRetries: 2,
   compressionInputChars: undefined,
   maxCompressionInputChars: 1500000,
-  historyPageChars: 1_000_000,
-  minToolPageChars: 1000,
-  maxToolPageChars: 1_000_000,
   summarizationProvider: '',
   summarizationModel: '',
 }
@@ -72,10 +69,6 @@ export function normalizeConfig(input = {}) {
   config.compressionWaitMs = Math.min(2147483647, integerOr(config.compressionWaitMs, CONFIG_DEFAULTS.compressionWaitMs))
   config.maxOverflowRetries = integerOr(config.maxOverflowRetries, CONFIG_DEFAULTS.maxOverflowRetries, 0)
   config.maxCompressionInputChars = integerOr(config.maxCompressionInputChars, CONFIG_DEFAULTS.maxCompressionInputChars, 4000)
-  config.historyPageChars = integerOr(config.historyPageChars, CONFIG_DEFAULTS.historyPageChars, 1000)
-  config.minToolPageChars = Math.min(2000, integerOr(config.minToolPageChars, CONFIG_DEFAULTS.minToolPageChars, 100))
-  config.maxToolPageChars = Math.max(config.minToolPageChars + 100, integerOr(config.maxToolPageChars, CONFIG_DEFAULTS.maxToolPageChars, 1000))
-  config.historyPageChars = Math.min(config.maxToolPageChars, Math.max(config.minToolPageChars, config.historyPageChars))
   if (config.reserveOutputTokens !== undefined && !(Number.isInteger(config.reserveOutputTokens) && config.reserveOutputTokens > 0)) {
     config.reserveOutputTokens = undefined
   }

@@ -55,6 +55,14 @@ function renderOperationLine(record) {
   return `${indent}[${record.displayId}] ${summarizeInvocation(record)}${wrapperNote}${statusHint(record)}`
 }
 
+function operationStats({ records, toolCallCount }) {
+  const entries = records.filter(record => record.isWrapper)
+  if (!entries.length) return `${toolCallCount} 次工具调用`
+  const standalone = entries.filter(record => record.counted).length
+  const note = standalone ? `（含 ${standalone} 个无子调用的入口）` : ''
+  return `程序入口 ${entries.length} 个 · 工具调用 ${toolCallCount} 次${note}`
+}
+
 /** One short preview per native turn, including archived and in-progress turns. */
 export function formatTurnList(rounds) {
   const lines = [`当前会话共 ${rounds.length} 轮`]
@@ -62,7 +70,7 @@ export function formatTurnList(rounds) {
     const user = round.events.find(event => event.type === 'user/message' && isRealUserMessage(event.data))
     const preview = user ? singleLine(textOf(user.data), 60) || '[无文本内容]' : '[无用户消息]'
     const status = round.closed ? singleLine(describeEndReason(round.endReason)) : '进行中'
-    lines.push(`第 ${round.turn} 轮｜${preview}｜${round.operations.toolCallCount} 次工具调用｜${status}`)
+    lines.push(`第 ${round.turn} 轮｜${preview}｜${operationStats(round.operations)}｜${status}`)
   }
   return lines.join('\n') + '\n'
 }
@@ -79,18 +87,17 @@ function lookupHintForRound(round, resultOnly = false) {
   return `${instruction}：read_tool_call({ ${args} })（P1 等程序入口同样可查）。`
 }
 
-/** Plain-text full work-process overview for one round, before paging. */
+/** Plain-text full work-process overview for one round. */
 export function formatTurnOverview(round) {
   const { items, closed } = timelineForRound(round)
   const interim = items.filter(item => item.kind === 'interim').length
-  const toolCalls = round.operations.toolCallCount
   const lines = [`第 ${round.turn} 轮`]
   const statsParts = []
-  if (toolCalls > 0) statsParts.push(`${toolCalls} 次工具调用`)
+  if (round.operations.toolCallCount > 0) statsParts.push(operationStats(round.operations))
   if (interim > 0) statsParts.push(`${interim} 次中途汇报`)
-  if (statsParts.length > 0) lines.push(`共 ${statsParts.join('，')}`)
+  if (statsParts.length > 0) lines.push(statsParts.join(' · '))
   lines.push(`状态：${closed ? describeEndReason(round.endReason) : '进行中（当前轮尚未结束）'}`)
-  lines.push('说明：[NNN] 是真实工具操作编号；[P1] 是程序入口编号，P1 的子调用仍各自占 [NNN] 且可单独查询。')
+  if (round.operations.records.length) lines.push('说明：[NNN] 是工具调用编号，[P编号] 是程序入口。有子调用的入口不重复计入工具调用次数。')
   lines.push('')
 
   for (const item of items) {
@@ -127,14 +134,14 @@ export function formatTurnOverview(round) {
 
 /** A separate view for finding call ids without pulling dialogue or results into the model. */
 export function formatTurnToolCatalog(round) {
-  const { records, toolCallCount } = round.operations
+  const { records } = round.operations
   const lines = [
     `第 ${round.turn} 轮`,
-    `共 ${toolCallCount} 次工具调用`,
+    operationStats(round.operations),
     `状态：${round.closed ? describeEndReason(round.endReason) : '进行中（当前轮尚未结束）'}`,
   ]
   if (records.length > 0) {
-    lines.push('工具调用目录（[P编号] 是程序入口，其内部调用可单独查询）：')
+    lines.push('工具调用目录（[P编号] 是程序入口，有子调用的入口不重复计数。子调用可单独查询）：')
     for (const record of records) {
       const indent = '  '.repeat(record.depth)
       const summary = singleLine(summarizeInvocation(record), 120)
@@ -218,44 +225,6 @@ function trimSurrogatePair(text, end, total) {
   const code = text.charCodeAt(end - 1)
   if (code >= 0xD800 && code <= 0xDBFF) return end - 1
   return end
-}
-
-/**
- * Slice one long tool result by UTF-16 character offsets. Never silently drops
- * the tail: always return totalChars, and nextOffset if more content exists.
- */
-export function pageText(fullText, { offset = 0, limit = 1_000_000, min = 1000, max = 1_000_000 } = {}) {
-  const total = fullText.length
-  const requested = Math.max(0, Number.isInteger(offset) ? offset : 0)
-  const start = Math.min(requested, total)
-  if (start === total) {
-    const text = requested > total
-      ? `[分页：offset=${requested} 已越界；当前视图内容总长度为 ${total} 个字符。]`
-      : `[分页：已到内容末尾，当前视图共 ${total} 个字符。]`
-    return { text, offset: start, totalChars: total }
-  }
-  const clampedLimit = Math.min(max, Math.max(min, Number.isInteger(limit) ? limit : max))
-  const end = trimSurrogatePair(fullText, Math.min(total, start + clampedLimit), total)
-  const slice = fullText.slice(start, end)
-  const hasMore = end < total
-  const text = hasMore
-    ? `${slice}\n\n[分页：本页展示第 ${start}–${end - 1} 个字符，共 ${total} 个字符。还有 ${total - end} 个字符未显示；请以 offset=${end}（nextOffset=${end}）继续查询，不要假设本页就是完整内容。]`
-    : slice
-  return {
-    text,
-    offset: start,
-    totalChars: total,
-    ...(hasMore ? { nextOffset: end } : {}),
-  }
-}
-
-/** For downstream tests/diagnostics: the page hint is part of the returned text. */
-export function pageOpened(round, record, page) {
-  return {
-    turn: round.turn,
-    call: record.displayId,
-    ...page,
-  }
 }
 
 function compressionArgs(record) {

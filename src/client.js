@@ -922,6 +922,6 @@ window.__ModuleLoader__.load({
       }, CompressionView))
     }
 
-    return { name: 'dsh-slim-client', apply }
+    return { name: 'dsh-slim-client', inject: ['locale', 'slots', 'connection'], apply }
   },
 })

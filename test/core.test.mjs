@@ -92,6 +92,10 @@ test('plain multi-round chat: verbatim Q&A, one memory, one compression per norm
     const history = prompt.split('<conversation-history>\n')[1].split('\n</conversation-history>')[0]
     assert.doesNotMatch(history, /Slim context policy|MEMORY-|工具调用 \[/)
     for (let turn = 1; turn <= 4; turn++) {
+      if (turn <= i) {
+        assert.ok(history.includes(`[第 ${turn} 轮 · 用户]\n问题 ${turn} 原话`))
+        assert.ok(history.includes(`[第 ${turn} 轮 · 助手最终回复]\n回答 ${turn} 原文`))
+      }
       for (const line of ['问题 ' + turn + ' 原话', '回答 ' + turn + ' 原文']) {
         assert.equal(history.includes(line), turn <= i)
         assert.equal(prompt.split(line).length - 1, Number(turn <= i + 1))
@@ -114,12 +118,12 @@ test('plain multi-round chat: verbatim Q&A, one memory, one compression per norm
   for (let turn = 1; turn <= 3; turn += 1) {
     const user = fourth.messages[(turn - 1) * 2 + 1]
     const assistant = fourth.messages[(turn - 1) * 2 + 2]
-    assert.equal(textOf(user), `[第 ${turn} 轮 · 用户]\n问题 ${turn} 原话`)
-    assert.equal(textOf(assistant), `[第 ${turn} 轮 · 助手最终回复]\n回答 ${turn} 原文`)
+    assert.equal(textOf(user), `[第 ${turn} 轮 · 工具调用 0 次]\n问题 ${turn} 原话`)
+    assert.equal(textOf(assistant), `回答 ${turn} 原文`)
     assert.deepEqual(assistant.content.filter(block => block.type === 'tool-call'), [])
   }
   const memory = fourth.messages[7]
-  assert.match(textOf(memory), /^\[Slim 压缩记忆 · 已覆盖至第 3 轮\]/)
+  assert.match(textOf(memory), /^\[Slim 补充记忆 · 更新至第 3 轮\]/)
   assert.match(textOf(memory), /MEMORY-3/)
   assert.ok(textOf(memory).includes('<slim-memory>'))
   assert.ok(textOf(memory).includes('</slim-memory>'))
@@ -181,15 +185,15 @@ test('tool-heavy round: live process is native, completed history keeps only Q&A
   assert.ok(!comp.includes('SECRET_REASONING_1'))
   assert.ok(!comp.includes('SECRET_REASONING_2'))
 
-  // Next turn sees the previous round as verbatim Q&A only, with activity stats attached to the final reply.
+  // Activity counts belong to the turn header. Assistant text stays verbatim.
   host.adapter.pending.push({ kind: 'text', text: '第二轮答复。' })
   host.followup(handle.agent, '第二轮问题。')
   await handle.agent.whenIdle()
   await waitFor(() => compressionCalls.length === 2)
   const secondTurnRequest = host.adapter.calls.filter(call => call.purpose !== 'compaction').at(-1)
   const contents = contentsOf(secondTurnRequest)
-  assert.match(contents, /\[第 1 轮 · 用户\]\n请检查这些文件为什么无法正常运行。/)
-  assert.match(contents, /\[第 1 轮 · 助手最终回复（本轮共 3 次工具调用，2 次中途汇报）\]\n最终结论：全部完成，原始最终回复。/)
+  assert.equal(textOf(secondTurnRequest.messages[1]), '[第 1 轮 · 工具调用 3 次 · 中途汇报 2 次]\n请检查这些文件为什么无法正常运行。')
+  assert.equal(textOf(secondTurnRequest.messages[2]), '最终结论：全部完成，原始最终回复。')
   assert.equal(secondTurnRequest.messages.some(message => message.role === 'tool'), false)
   assert.equal(secondTurnRequest.messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' || block.type === 'reasoning')), false)
   for (const absent of ['SECRET_REASONING', '正在检查文件', '已经定位', 'echo:alpha', 'lines of src/a.ts', 'echo:beta']) {

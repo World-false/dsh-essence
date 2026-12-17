@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { buildOperations, normalizeCallToken } from '../src/events.js'
-import { formatCallDetail, formatTurnOverview, pageText } from '../src/history.js'
+import { formatCallDetail, formatTurnOverview } from '../src/history.js'
 import { normalizeConfig } from '../src/index.js'
 import { registerSlimTools } from '../src/tools.js'
 import { createHost, tempDir } from './helpers/host.mjs'
@@ -82,8 +82,8 @@ test('after three compressions the model recalls an early round by read_chat_tur
   assert.equal(host.adapter.calls.filter(call => call.purpose !== 'compaction').length, 5)
 
   host.adapter.pending.push(
-    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1, limit: 5000 }, id: 'history-turn-call' }] },
-    { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001', limit: 5000 }, id: 'history-tool-call' }] },
+    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1 }, id: 'history-turn-call' }] },
+    { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001' }, id: 'history-tool-call' }] },
     { kind: 'text', text: '第 1 轮记录已经核对。' },
   )
   host.followup(handle.agent, '现在不要凭记忆，找回第 1 轮究竟调用了什么、返回了什么。')
@@ -97,10 +97,11 @@ test('after three compressions the model recalls an early round by read_chat_tur
   assert.equal(beforeContents.includes('MEMORY-1'), false)
   assert.equal(beforeContents.includes('MEMORY-2'), false)
   assert.equal(recallCalls[0].messages.filter(message => message.source?.kind === 'slim-memory').length, 1)
-  assert.match(beforeContents, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\n第一轮最终：已定位早期问题 EARLY_FINAL_TEXT。/)
+  assert.match(beforeContents, /\[第 1 轮 · 工具调用 1 次\]\n请找回第一轮的执行记录。/)
+  assert.equal(textOf(recallCalls[0].messages.find(m => m.role === 'assistant')), '第一轮最终：已定位早期问题 EARLY_FINAL_TEXT。')
   const overview = textOf(recallCalls[1].messages.at(-1))
   assert.equal(recallCalls[1].messages.at(-1).role, 'tool')
-  assert.match(overview, /^第 1 轮\n共 1 次工具调用/m)
+  assert.match(overview, /^第 1 轮\n1 次工具调用/m)
   assert.match(overview, /用户：\n请找回第一轮的执行记录。/)
   assert.match(overview, /\[001\] 调用 echo：\{"text":"retrieve-early-marker-XYZ"\}/)
   assert.match(overview, /状态：正常完成/)
@@ -124,8 +125,8 @@ test('after three compressions the model recalls an early round by read_chat_tur
   assert.ok(detail.includes(JSON.stringify(JSON.parse(rawCall.data.arguments), null, 2)))
 })
 
-test('read_tool_call pages a very large saved result using nextOffset until the original tail is reached', async t => {
-  const dir = tempDir(t, 'dsh-slim-paging-')
+test('read_tool_call returns the entire saved result in a single request', async t => {
+  const dir = tempDir(t, 'dsh-slim-complete-')
   const bigTail = 'SAME-ORIGINAL-TAIL-END'
   const bigBody = `${'B'.repeat(5000)}-${bigTail}`
   const host = await createHost({
@@ -141,7 +142,7 @@ test('read_tool_call pages a very large saved result using nextOffset until the 
   t.after(async () => { await host.dispose() })
   let compressions = 0
   host.adapter.compressionHandler = async () => { compressions += 1; return { kind: 'text', text: `## 记忆\nBIG-MEMORY-${compressions}` } }
-  const handle = await host.ctx.agents.create({ sessionId: 'session-paging-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  const handle = await host.ctx.agents.create({ sessionId: 'session-complete-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(async () => { await handle.dispose() })
 
   host.adapter.pending.push(
@@ -153,40 +154,20 @@ test('read_tool_call pages a very large saved result using nextOffset until the 
   await waitFor(() => compressions === 1)
   await sleep(25)
 
-  const pages = []
+  const results = []
   host.adapter.handler = async (options) => {
     const last = options.messages.at(-1)
     if (last.role === 'tool') {
-      const pageTextValue = textOf(last)
-      pages.push(pageTextValue)
-      const match = /nextOffset=(\d+)/.exec(pageTextValue)
-      if (match) {
-        return { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001', offset: Number(match[1]), limit: 1000 }, id: `page-${pages.length}` }] }
-      }
+      results.push(textOf(last))
       return { kind: 'text', text: '已读取到原始结果末尾。' }
     }
-    return { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001', offset: 0, limit: 1000 }, id: 'first-page' }] }
+    return { kind: 'tool-call', calls: [{ name: 'read_tool_call', args: { turn: 1, call: '001' }, id: 'single-read' }] }
   }
-  host.followup(handle.agent, '请分段完整读取第 1 轮那次调用的结果。')
+  host.followup(handle.agent, '请完整读取第 1 轮那次调用的结果。')
   await handle.agent.whenIdle()
-  assert.ok(pages.length >= 3, `expected several pages, got ${pages.length}`)
-  for (let index = 0; index < pages.length - 1; index += 1) {
-    assert.match(pages[index], /\[分页：本页展示第 \d+–\d+ 个字符/)
-    assert.match(pages[index], /nextOffset=\d+/)
-  }
-  assert.doesNotMatch(pages[0], new RegExp(bigTail))
-  assert.match(pages.at(-1), new RegExp(bigTail))
-  assert.doesNotMatch(pages.at(-1), /\[分页：/)
-  assert.ok(pages.join('\n').includes('B'.repeat(1000)), 'middle pages contain thousands of original bytes')
-
-  const unit = pageText('abcdefghij'.repeat(300), { offset: 0, limit: 1000 })
-  assert.equal(unit.offset, 0)
-  assert.equal(unit.nextOffset, 1000)
-  assert.equal(unit.totalChars, 3000)
-  assert.match(unit.text, /nextOffset=1000/)
-  const end = pageText('abcdefghij'.repeat(300), { offset: 1000, limit: 5000 })
-  assert.equal(end.nextOffset, undefined)
-  assert.equal(end.text.length, 2000)
+  assert.equal(results.length, 1)
+  assert.ok(results[0].includes(bigBody))
+  assert.doesNotMatch(results[0], /分页|nextOffset/)
 })
 
 function fabricatePtcRound() {
@@ -227,8 +208,9 @@ function historyToolsFor(round) {
   if (round.closed) events.push({
     type: 'turn/end', seq: events.at(-1).seq + 1, data: { turn: round.turn, reason: round.endReason },
   })
-  const { chat, call } = sessionHistoryTools(events)
+  const { chat, call, chatTool, callTool } = sessionHistoryTools(events)
   return {
+    chatTool, callTool,
     chat: args => chat({ turn: round.turn, ...args }),
     call: args => call({ turn: round.turn, ...args }),
   }
@@ -257,6 +239,7 @@ function sessionHistoryTools(events, state = {}) {
   const chatTool = tools.get('read_chat_turn')
   return {
     chatTool,
+    callTool: tools.get('read_tool_call'),
     chat: args => chatTool.execute(args, exec),
     call: args => tools.get('read_tool_call').execute(args, exec),
   }
@@ -285,7 +268,7 @@ test('list mode finds archived, interrupted and live turns without leaking other
   assert.equal(result.turn, undefined)
   assert.equal(result.text, [
     '当前会话共 3 轮',
-    '第 8 轮｜请检查依赖。｜4 次工具调用｜正常完成',
+    '第 8 轮｜请检查依赖。｜程序入口 1 个 · 工具调用 4 次｜正常完成',
     '第 9 轮｜核对 构建结果。｜0 次工具调用｜用户中断',
     '第 10 轮｜[无用户消息]｜0 次工具调用｜进行中',
     '',
@@ -300,7 +283,7 @@ test('list mode finds archived, interrupted and live turns without leaking other
   assert.equal((await query({ mode: 'list' })).text, '当前会话共 0 轮\n')
 })
 
-test('list mode uses short previews, handles attachments and paginates by the directory length', async () => {
+test('list mode returns all short previews and handles attachments', async () => {
   const events = []
   const add = (type, data) => events.push({ type, seq: events.length, data })
   for (let turn = 1; turn <= 25; turn++) {
@@ -311,17 +294,14 @@ test('list mode uses short previews, handles attachments and paginates by the di
     add('turn/end', { turn, reason: { kind: 'completed' } })
   }
   const { chat } = sessionHistoryTools(events)
-  const list = args => chat({ mode: 'list', ...args })
-  const all = await list()
+  const all = await chat({ mode: 'list' })
   assert.match(all.text, /第 1 轮｜\[无文本内容\]/)
   assert.match(all.text, /第 2 轮｜问{59}…｜/)
   assert.doesNotMatch(all.text, /private-image|PRIVATE_TAIL/)
-  const first = await list({ limit: 1000 })
-  assert.equal(first.nextOffset, 1000)
-  const rest = await list({ offset: first.nextOffset })
-  assert.equal(rest.totalTurns, 25)
-  assert.equal(first.text.slice(0, first.nextOffset) + rest.text, all.text)
-  assert.match((await list({ offset: all.totalChars + 1 })).text, /越界/)
+  assert.equal(all.totalTurns, 25)
+  assert.equal(all.totalChars, all.text.length)
+  assert.match(all.text, /第 25 轮｜/)
+  assert.deepEqual(Object.keys(all).sort(), ['text', 'totalChars', 'totalTurns'])
 })
 
 test('tools mode lists statuses and explicit nested PTC relationships without conversation or result text', async () => {
@@ -339,7 +319,7 @@ test('tools mode lists statuses and explicit nested PTC relationships without co
 
   const { chat, call } = historyToolsFor(round)
   const result = await chat({ mode: 'tools' })
-  assert.match(result.text, /^第 8 轮\n共 4 次工具调用\n状态：正常完成/)
+  assert.match(result.text, /^第 8 轮\n程序入口 2 个 · 工具调用 4 次\n状态：正常完成/)
   assert.match(result.text, /^\[P1\] 运行程序：检查依赖.*成功/m)
   assert.match(result.text, /^  \[001\] 读取 AGENTS\.md.*成功.*父调用 \[P1\]/m)
   assert.match(result.text, /^  \[002\].*失败：EXIT_1.*父调用 \[P1\]/m)
@@ -423,50 +403,36 @@ test('both overview modes omit unusable lookup hints and show a real P1 for a pr
   for (const mode of ['full', 'tools']) {
     const result = await chat({ mode })
     assert.match(result.text, /read_tool_call\(\{ turn: 8, call: "P1"/)
+    assert.match(result.text, /程序入口 1 个 · 工具调用 1 次（含 1 个无子调用的入口）/)
     assert.doesNotMatch(result.text, /001/)
   }
   assert.equal((await call({ call: 'P1', mode: 'result' })).call, 'P1')
 })
 
-test('all history views report the selected view length for out-of-range offsets and distinguish EOF', async () => {
-  const { chat, call } = historyToolsFor(fabricatePtcRound())
-  const queries = [
-    args => chat(args),
-    args => chat({ mode: 'tools', ...args }),
-    args => call({ call: 'P1', ...args }),
-    args => call({ call: 'P1', mode: 'result', ...args }),
-  ]
-  for (const query of queries) {
-    const { totalChars } = await query({})
-    const requested = totalChars + 7
-    const beyond = await query({ offset: requested })
-    assert.equal(beyond.totalChars, totalChars)
-    assert.equal(beyond.offset, totalChars, 'retain the existing clamped offset field')
-    assert.equal(beyond.nextOffset, undefined)
-    assert.match(beyond.text, new RegExp(`offset=${requested}.*越界.*${totalChars} 个字符`))
-    const eof = await query({ offset: totalChars })
-    assert.match(eof.text, new RegExp(`已到内容末尾.*${totalChars} 个字符`))
-    assert.equal(eof.nextOffset, undefined)
-    await assert.rejects(query({ offset: -1 }), /非负整数/)
+test('history schemas and all five views expose complete text and length without pagination', async () => {
+  const { chat, call, chatTool, callTool } = historyToolsFor(fabricatePtcRound())
+  for (const tool of [chatTool, callTool]) {
+    assert.doesNotMatch(JSON.stringify([tool.parameters, tool.output.schema, tool.description]), /limit|offset|nextOffset|分页/)
+    assert.ok(tool.output.schema.required.includes('totalChars'))
+  }
+  for (const result of [await chat({}), await chat({ mode: 'list' }), await chat({ mode: 'tools' }),
+    await call({ call: 'P1' }), await call({ call: 'P1', mode: 'result' })]) {
+    assert.equal(result.totalChars, result.text.length)
+    assert.equal('offset' in result, false)
+    assert.equal('nextOffset' in result, false)
   }
 })
 
-test('result mode pages unchanged stored text and keeps the default and maximum at one million characters', async () => {
+test('history reads beyond one million characters preserve all text including the tail', async () => {
   const fixture = fabricatePtcRound()
-  const stored = 'α'.repeat(1_000_123) + 'SAVED-TAIL'
+  const stored = 'α'.repeat(1_000_123) + '💡SAVED-TAIL'
   fixture.events.find(event => event.type === 'tool/result').data.message.content = [{ type: 'text', text: stored }]
-  const { call } = historyToolsFor(fixture)
-  for (const mode of ['full', 'result']) {
-    const first = await call({ call: 'P1', mode })
-    assert.equal(first.nextOffset, 1_000_000)
-    assert.deepEqual(await call({ call: 'P1', mode, limit: 2_000_000 }), first)
-    assert.doesNotMatch(first.text, /SAVED-TAIL/)
-    const last = await call({ call: 'P1', mode, offset: first.nextOffset })
-    assert.equal(last.nextOffset, undefined)
-    assert.match(last.text, /SAVED-TAIL/)
-    const body = first.text.split('\n\n[分页：')[0] + last.text
-    assert.equal(body.length, last.totalChars)
-    assert.ok(body.includes(stored))
+  fixture.events.find(event => event.type === 'user/message').data.content = [{ type: 'text', text: stored }]
+  const { chat, call } = historyToolsFor(fixture)
+  for (const result of [await chat({}), await call({ call: 'P1' }), await call({ call: 'P1', mode: 'result' })]) {
+    assert.equal(result.totalChars, result.text.length)
+    assert.ok(result.text.includes(stored))
+    assert.doesNotMatch(result.text, /分页|nextOffset/)
   }
 })
 
@@ -486,7 +452,7 @@ test('PTC reconstruction lists real inner calls without double-counting run_code
   assert.equal(normalizeCallToken('p1'), 'P1')
 
   const overview = formatTurnOverview(round)
-  assert.match(overview, /^第 8 轮\n共 4 次工具调用，1 次中途汇报\n状态：正常完成/m)
+  assert.match(overview, /^第 8 轮\n程序入口 1 个 · 工具调用 4 次 · 1 次中途汇报\n状态：正常完成/m)
   assert.match(overview, /\[P1\] 运行程序：检查依赖（程序入口，内部 4 次调用；入口不重复计入统计）/)
   assert.match(overview, /  \[001\] 读取 AGENTS\.md，第 1–159 行/)
   assert.match(overview, /  \[002\] 执行命令：执行构建（失败：EXIT_1）/)
@@ -571,10 +537,10 @@ test('existing raw logs keep their old history tool names and remain queryable t
   })
   t.after(async () => { await legacy.dispose() })
 
-  const turn = await host.ctx.tools.get('read_chat_turn').execute({ turn: 1, limit: 5000 }, { agent: legacy.agent })
+  const turn = await host.ctx.tools.get('read_chat_turn').execute({ turn: 1 }, { agent: legacy.agent })
   assert.match(turn.text, /\[001\] 读取第 1 轮第 1 次工具调用/)
   assert.match(turn.text, /旧会话问题。/)
-  const detail = await host.ctx.tools.get('read_tool_call').execute({ turn: 1, call: '001', limit: 5000 }, { agent: legacy.agent })
+  const detail = await host.ctx.tools.get('read_tool_call').execute({ turn: 1, call: '001' }, { agent: legacy.agent })
   assert.match(detail.text, /工具：history_tool/)
   assert.match(detail.text, /"turn": 1/)
   assert.match(detail.text, /"call": "001"/)

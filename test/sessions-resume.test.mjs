@@ -98,8 +98,8 @@ test('two Slim sessions and a non-Slim session run concurrently without crossing
   assert.deepEqual(plainCalls[1].messages.map(message => message.role), ['system', 'user', 'assistant', 'user'])
   const nativeContents = contentsOf(plainCalls[1])
   assert.equal(nativeContents.includes('Slim context policy'), false)
-  assert.equal(nativeContents.includes('Slim 压缩记忆'), false)
-  assert.equal(nativeContents.includes('[第 1 轮 · 用户]'), false)
+  assert.equal(nativeContents.includes('Slim 补充记忆'), false)
+  assert.equal(nativeContents.includes('[第 1 轮 · '), false)
   assert.equal(textOf(plainCalls[1].messages[1]), 'P-问题一')
   assert.equal(textOf(plainCalls[1].messages[2]), 'NATIVE-P-问题一')
   assert.equal(plainCalls[1].tools.some(tool => tool.name === 'read_chat_turn'), false)
@@ -157,7 +157,7 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   await sleep(40) // let any queueMicrotask catch-up check settle; memory was already current
   assert.equal(compressions, 0)
   host.adapter.pending.push(
-    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1, limit: 5000 }, id: 'post-restart-history' }] },
+    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1 }, id: 'post-restart-history' }] },
     { kind: 'text', text: '重启后已查回第一轮。' },
   )
   host.followup(handle.agent, '重启后的问题。')
@@ -166,9 +166,9 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   const main = host.adapter.calls.filter(call => call.purpose !== 'compaction')
   assert.equal(main.length, 2)
   const resumedRequest = contentsOf(main[0])
-  assert.match(resumedRequest, /\[第 1 轮 · 用户\]\n重启前的问题。/)
-  assert.match(resumedRequest, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\n重启前的最终回复。/)
-  assert.match(resumedRequest, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(resumedRequest, /\[第 1 轮 · 工具调用 1 次\]\n重启前的问题。/)
+  assert.equal(textOf(main[0].messages.find(m => m.role === 'assistant')), '重启前的最终回复。')
+  assert.match(resumedRequest, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(resumedRequest, /RESTART-MEMORY/)
   assert.match(resumedRequest, /RESTART-NATIVE-RUNTIME/)
   assert.doesNotMatch(resumedRequest, /RESTART-LEGACY-CLOCK/)
@@ -222,10 +222,10 @@ test('restart during an aborted in-flight compression recovers by catch-up compr
   await handle.agent.whenIdle()
   await waitFor(() => recoveredCalls === 2)
   const request = contentsOf(host.adapter.calls.filter(call => call.purpose !== 'compaction')[0])
-  assert.match(request, /\[第 1 轮 · 用户\]\n压缩被中断前的问题。/)
-  assert.match(request, /\[第 1 轮 · 助手最终回复\]\n压缩被中断前的回答。/)
+  assert.match(request, /\[第 1 轮 · 工具调用 0 次\]\n压缩被中断前的问题。/)
+  assert.match(request, /^压缩被中断前的回答。$/m)
   assert.match(request, /CRASH-RECOVERED-MEMORY/)
-  assert.match(request, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
+  assert.match(request, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
 })
 
 test('local rewind/truncation invalidates future-anchored memory/archive and removes future turns from lookup', () => {
@@ -301,8 +301,8 @@ test('restart catches up three uncovered rounds as three serial per-round tasks 
   await resumed.agent.whenIdle()
   await sleep(30)
   const request = host.adapter.calls.filter(call => call.purpose !== 'compaction').at(-1).messages.map(textOf).join('\n')
-  assert.match(request, /\[Slim 压缩记忆 · 已覆盖至第 3 轮\]/)
+  assert.match(request, /\[Slim 补充记忆 · 更新至第 3 轮\]/)
   assert.match(request, /RECOVERED-ROUND-3/)
-  assert.match(request, /\[第 1 轮 · 用户\]\nBEFORE-RESTART-QUESTION-1/)
-  assert.match(request, /\[第 3 轮 · 用户\]\nBEFORE-RESTART-QUESTION-3/)
+  assert.match(request, /\[第 1 轮 · 工具调用 0 次\]\nBEFORE-RESTART-QUESTION-1/)
+  assert.match(request, /\[第 3 轮 · 工具调用 0 次\]\nBEFORE-RESTART-QUESTION-3/)
 })
