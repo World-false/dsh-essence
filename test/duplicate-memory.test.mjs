@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { collapseDuplicatedSummary, cleanSummary } from '../src/compression.js'
 import { normalizeState } from '../src/controller.js'
-import { buildSlimMessages } from '../src/context.js'
-import { historyDigestFor } from '../src/store.js'
+import { renderFixture as buildSlimMessages } from './helpers/projected.mjs'
+import { proofsFor } from './helpers/memory-fixture.mjs'
 import { SlimStore } from '../src/store.js'
 import { createHost, tempDir } from './helpers/host.mjs'
 
@@ -91,7 +91,7 @@ test('exact duplicated whole summaries collapse on read and on commit; ordinary 
 
 test('an already duplicated sidecar is collapsed at read time without rewriting the file; the next request sees one copy', async t => {
   const events = fixtureEvents()
-  const digest = historyDigestFor(events, 3)
+  const digest = proofsFor(events).get(3)
   const rawState = {
     schema: 1,
     sessionId: 'dup-read',
@@ -103,13 +103,13 @@ test('an already duplicated sidecar is collapsed at read time without rewriting 
     archive: null,
     spill: null,
   }
-  const normalized = normalizeState(rawState, 'dup-read', events, null)
+  const normalized = normalizeState(rawState, 'dup-read', events, null, proofsFor(events))
   assert.equal(normalized.memory.summary, SUMMARY)
   assert.equal(normalized.memory.coversThroughSeq, 3)
   const singleWithWhitespace = normalizeState({
     ...rawState,
     memory: { ...rawState.memory, summary: `  ${SUMMARY}\n` },
-  }, 'dup-read', events, null)
+  }, 'dup-read', events, null, proofsFor(events))
   assert.equal(singleWithWhitespace.memory.summary, `  ${SUMMARY}\n`, 'read normalization must not trim a single valid memory')
 
   // Build a real persisted Slim session, then replace its sidecar with the
@@ -220,10 +220,10 @@ test('Slim memory rendering with the real duplicated shape contains one copy of 
     memory: {
       coversThroughTurn: 1, coversThroughSeq: 3,
       summary: `${SUMMARY}\n${SUMMARY}`,
-      historyDigest: historyDigestFor(events, 3), updatedAt: 1, generator: { provider: 'fake', model: 'fake-1' },
+      historyDigest: proofsFor(events).get(3), updatedAt: 1, generator: { provider: 'fake', model: 'fake-1' },
     },
     archive: null, spill: null,
-  }, 'dup-render', events, null)
+  }, 'dup-render', events, null, proofsFor(events))
   const projectedBySeq = new Map(events.filter(event => event.type === 'user/message' || event.type === 'assistant/message').map(event => [event.seq, event.data.message ?? event.data]))
   const messages = buildSlimMessages({
     events, state,

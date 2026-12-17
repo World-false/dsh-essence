@@ -1,6 +1,6 @@
-import { buildSlimMessages } from './context.js'
+import { captureEffective } from './effective.js'
 import { collapseDuplicatedSummary, MAX_RECOVERY_LEVELS } from './compression.js'
-import { emptyState, historyDigestFor } from './store.js'
+import { emptyState, effectiveDigests, historyChangedError, matchesDigest } from './store.js'
 
 function isTurnEndFor(events, seq, turn) {
   if (!Number.isInteger(seq) || seq < 0 || seq >= events.length) return false
@@ -25,7 +25,7 @@ function errorCodeOrNull(value) {
  * from the raw sidecar. A retry hint is useful only while its anchor still
  * exists after the committed memory.
  */
-function normalizeCompression(raw, events, state) {
+function normalizeCompression(raw, events, state, digests) {
   const result = { last: null, retry: null }
   if (!raw || typeof raw !== 'object') return result
   const coveredSeq = state.memory?.coversThroughSeq ?? -1
@@ -34,7 +34,7 @@ function normalizeCompression(raw, events, state) {
     && Number.isInteger(retry.targetSeq) && Number.isInteger(retry.targetTurn)
     && isTurnEndFor(events, retry.targetSeq, retry.targetTurn)
     && retry.targetSeq > coveredSeq
-    && retry.historyDigest === historyDigestFor(events, retry.targetSeq)
+    && matchesDigest(digests, retry.targetSeq, retry.historyDigest)
     && typeof retry.provider === 'string' && retry.provider.length > 0
     && typeof retry.model === 'string' && retry.model.length > 0
     && Number.isInteger(retry.plan?.level) && retry.plan.level >= 1 && retry.plan.level <= MAX_RECOVERY_LEVELS
@@ -54,9 +54,9 @@ function normalizeCompression(raw, events, state) {
   if (last && typeof last === 'object'
     && Number.isInteger(last.targetSeq) && Number.isInteger(last.targetTurn)
     && isTurnEndFor(events, last.targetSeq, last.targetTurn)
-    && COMPRESSION_STATUSES.has(last.status)) {
+    && COMPRESSION_STATUSES.has(last.status) && matchesDigest(digests, last.targetSeq, last.historyDigest)) {
     result.last = {
-      targetTurn: last.targetTurn,
+      targetTurn: last.targetTurn, historyDigest: last.historyDigest,
       targetSeq: last.targetSeq,
       reason: COMPRESSION_REASONS.has(last.reason) ? last.reason : null,
       status: last.status,
@@ -75,11 +75,10 @@ function normalizeCompression(raw, events, state) {
 }
 
 /**
- * Keep only sidecar fields whose anchor still exists in the current raw log.
- * This is what makes local rewind and stale files safe: a memory anchored past
- * the current log (or on a different event) is ignored rather than replayed.
+ * Only a trusted effective input prefix may carry content across restore,
+ * rewind or fork. A v1 raw-event digest cannot prove native visibility.
  */
-export function normalizeState(raw, sessionId, events, openRound = null) {
+export function normalizeState(raw, sessionId, events, openRound = null, digests) {
   const state = emptyState(sessionId)
   if (!raw || typeof raw !== 'object' || raw.schema !== 1) return state
 
@@ -88,7 +87,7 @@ export function normalizeState(raw, sessionId, events, openRound = null) {
     && typeof memory.summary === 'string' && memory.summary.trim().length > 0
     && Number.isInteger(memory.coversThroughSeq) && Number.isInteger(memory.coversThroughTurn)
     && typeof memory.historyDigest === 'string'
-    && memory.historyDigest === historyDigestFor(events, memory.coversThroughSeq)
+    && matchesDigest(digests, memory.coversThroughSeq, memory.historyDigest)
     && isTurnEndFor(events, memory.coversThroughSeq, memory.coversThroughTurn)) {
     state.memory = {
       coversThroughTurn: memory.coversThroughTurn,
@@ -106,7 +105,7 @@ export function normalizeState(raw, sessionId, events, openRound = null) {
   if (archive && typeof archive === 'object'
     && Number.isInteger(archive.throughSeq) && Number.isInteger(archive.throughTurn)
     && typeof archive.historyDigest === 'string'
-    && archive.historyDigest === historyDigestFor(events, archive.throughSeq)
+    && matchesDigest(digests, archive.throughSeq, archive.historyDigest)
     && isTurnEndFor(events, archive.throughSeq, archive.throughTurn)) {
     state.archive = { throughTurn: archive.throughTurn, throughSeq: archive.throughSeq, historyDigest: archive.historyDigest }
   }
@@ -123,90 +122,92 @@ export function normalizeState(raw, sessionId, events, openRound = null) {
       state.spill = { turn: openRound.turn, resultSeqs, reasoningSeqs }
     }
   }
-  state.compression = normalizeCompression(raw.compression, events, state)
+  state.compression = normalizeCompression(raw.compression, events, state, digests)
   return state
 }
 
-export function makeController({ agent, session, store, config, logger, state }) {
+// Preserve object identity when possible: a mutation can be fenced before
+// publishing the temporary file AND checked after the asynchronous rename.
+function validState(state, digests) {
+  const valid = (item, seq) => !item || matchesDigest(digests, seq, item.historyDigest)
+  const memory = valid(state.memory, state.memory?.coversThroughSeq) ? state.memory : null
+  const archive = valid(state.archive, state.archive?.throughSeq) ? state.archive : null
+  const last = valid(state.compression.last, state.compression.last?.targetSeq) ? state.compression.last : null
+  const retry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
+  if (memory === state.memory && archive === state.archive &&
+      last === state.compression.last && retry === state.compression.retry) return state
+  return { ...state, memory, archive, compression: { last, retry } }
+}
+
+export function makeController({ agent, session, store, config, logger, state, rejectedMemorySeq }) {
   const ctl = {
-    agent,
-    session,
-    store,
-    config,
-    logger,
-    state,
+    agent, session, store, config, logger, state,
     disposed: false,
     lock: Promise.resolve(),
-    originalDerive: null,
-    hadOwnDerive: false,
-    originalOwnDerive: undefined,
-    patchedDerive: null,
     worker: {
-      running: null,
-      queue: [],
-      current: null,
-      abort: null,
-      lastError: null,
-      lastFailureAt: 0,
+      running: null, queue: [], current: null, input: null, abort: null,
+      lastError: null, lastFailureAt: 0,
     },
+    view() { return captureEffective(session, config.programToolName) },
+    digests(view = ctl.view()) { return effectiveDigests(view) },
+
+    rebase(candidate, digests, coldThrough) {
+      const checked = validState(candidate, digests)
+      const through = candidate.memory?.coversThroughSeq ?? coldThrough
+      if (checked.memory || !Number.isSafeInteger(through)) return checked
+      const checkpoint = ctl.history?.checkpoint(digests, through)
+      return checkpoint ? { ...checked, memory: checkpoint } : checked
+    },
+
+    // Revoke synchronously. Disk cleanup is serialized after any outstanding
+    // write; neither model readers nor the compression tab wait for the disk.
+    refresh(view = ctl.view()) {
+      const digests = ctl.digests(view)
+      const input = ctl.worker.input
+      if (input && !matchesDigest(digests, input.targetSeq, input.historyDigest)) {
+        ctl.worker.abort?.abort(historyChangedError())
+      }
+      ctl.history?.reconcile(digests)
+      const next = ctl.rebase(ctl.state, digests, rejectedMemorySeq)
+      if (ctl.history) rejectedMemorySeq = undefined
+      if (next !== ctl.state) {
+        ctl.state = next
+        ctl.worker.lastError = null
+        ctl.worker.lastFailureAt = 0
+        void ctl.mutate(current => ({ ...current })).catch(error => {
+          ctl.logger.warn?.('dsh-slim: could not persist invalidated memory: ' + String(error?.code ?? 'WRITE_FAILED'))
+        })
+      }
+      return ctl.state
+    },
+
     async mutate(fn) {
       const run = ctl.lock.catch(() => {}).then(async () => {
-        if (ctl.disposed) return { changed: false, state: ctl.state, skipped: 'disposed' }
+        const skipped = () => ({ changed: false, state: ctl.state, skipped: 'disposed' })
+        if (ctl.disposed) return skipped()
         const proposed = await fn(ctl.state)
         if (proposed === ctl.state) return { changed: false, state: ctl.state }
-        await store.save(session.id, proposed)
-        ctl.state = proposed
-        return { changed: true, state: proposed }
+        let current = ctl.rebase(proposed, ctl.digests())
+        for (;;) {
+          // save(false) means the atomic write was fenced immediately before
+          // rename; an invalid input must never be made visible in memory.
+          const published = await store.save(session.id, current,
+            () => !ctl.disposed && validState(current, ctl.digests()) === current)
+          if (ctl.disposed) return skipped()
+          const checked = ctl.rebase(current, ctl.digests())
+          if (checked === current) {
+            if (published === false) throw historyChangedError()
+            ctl.state = checked
+            return { changed: true, state: checked }
+          }
+          // Effective history changed across I/O. Remove invalid fields and
+          // persist the clean value before releasing the writer lock. Each pass
+          // only drops fields, so this cannot cycle.
+          current = checked
+        }
       })
       ctl.lock = run.catch(() => {})
       return run
-    },
-    patchDeriveMessages() {
-      ctl.hadOwnDerive = Object.hasOwn(session, 'deriveMessages')
-      ctl.originalOwnDerive = ctl.hadOwnDerive ? Object.getOwnPropertyDescriptor(session, 'deriveMessages') : undefined
-      ctl.originalDerive = session.deriveMessages.bind(session)
-      ctl.patchedDerive = function slimDeriveMessages() {
-        // Another plugin may have wrapped this method after us. If it kept a
-        // reference to the Slim wrapper, a later preset switch must still make
-        // that stale reference fall back to the native derivation.
-        if (ctl.disposed) return ctl.originalDerive()
-        try {
-          const events = session.snapshotEvents()
-          const projectedBySeq = new Map()
-          for (const seq of session.surface.nodes) {
-            const event = events[seq]
-            if (!event) continue
-            if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'tool/result') continue
-            const message = session.deriveEventMessage(event)
-            if (message) projectedBySeq.set(seq, message)
-          }
-          return buildSlimMessages({
-            events,
-            state: ctl.state,
-            surfaceNodes: session.surface.nodes,
-            projectedBySeq,
-            sessionId: session.id,
-            programToolName: config.programToolName,
-          })
-        } catch (error) {
-          ctl.logger.warn(`dsh-slim: context derivation failed for ${session.id}; using native context for this request: ${String(error)}`)
-          return ctl.originalDerive().filter(message => message.source?.kind !== 'time-context')
-        }
-      }
-      Object.defineProperty(session, 'deriveMessages', {
-        configurable: true,
-        writable: true,
-        value: ctl.patchedDerive,
-      })
-    },
-    unpatchDeriveMessages() {
-      if (session.deriveMessages === ctl.patchedDerive) {
-        if (ctl.hadOwnDerive && ctl.originalOwnDerive) {
-          Object.defineProperty(session, 'deriveMessages', ctl.originalOwnDerive)
-        } else {
-          delete session.deriveMessages
-        }
-      }
     },
   }
   return ctl

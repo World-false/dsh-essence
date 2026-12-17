@@ -15,7 +15,7 @@ function textOf(message) {
   return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-test('rules, catalog and loaded skill precede history and memory; runtime stays native and legacy time is hidden', async t => {
+test('native rule and catalog updates stay in place; only valid historical skills persist, and legacy time stays hidden', async t => {
   const dir = tempDir(t, 'dsh-slim-layers-')
   const host = await createHost({
     slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1 },
@@ -88,23 +88,22 @@ test('rules, catalog and loaded skill precede history and memory; runtime stays 
   const main = host.adapter.calls.filter(call => call.purpose !== 'compaction')
   assert.equal(main.length, 3)
 
-  // First step of the first turn: the base context is already at the top and
-  // the current user input is native.
+  // The plugin appended its rule and catalog after the native user/runtime pair.
   const first = main[0].messages
   assert.deepEqual(first.map(item => item.role), ['system', 'user', 'user', 'user', 'user'])
-  assert.ok(textOf(first[1]).includes('RULE-BASELINE-V1'))
-  assert.ok(textOf(first[2]).includes('CATALOG-OLD-V1'))
-  assert.equal(textOf(first[3]), '第一轮问题。')
-  assert.equal(first[3].source.kind, 'user')
-  assert.match(textOf(first[4]), /RUNTIME-OLD-V1/)
-  assert.equal(first[4].source.kind, 'runtime-context')
+  assert.equal(first[1].source.kind, 'user')
+  assert.equal(textOf(first[1]), '第一轮问题。')
+  assert.equal(first[2].source.kind, 'runtime-context')
+  assert.match(textOf(first[2]), /RUNTIME-OLD-V1/)
+  assert.deepEqual(first.slice(3).map(m => m.source.kind), ['agent-instructions', 'skill-catalog'])
+  assert.match(textOf(first[3]), /RULE-BASELINE-V1/)
+  assert.match(textOf(first[4]), /CATALOG-OLD-V1/)
 
   // The live turn after loading the skill keeps the native tool call/result.
   const liveAfterSkill = main[1].messages
   assert.ok(liveAfterSkill.some(item => item.role === 'tool' && textOf(item).includes('UNIQUE-SKILL-BODY-ALPHA')))
 
-  // Second turn: the previous snapshot stays at the boundary, and the host's
-  // fresh snapshot is appended after the current input, where it supersedes it.
+  // Second turn: the previous snapshot stays at its native position; the new one follows the current input.
   const second = main[2].messages
   const texts = second.map(textOf)
   const find = needle => second.findIndex((item, index) => item.role !== 'system' && texts[index].includes(needle))
@@ -126,9 +125,12 @@ test('rules, catalog and loaded skill precede history and memory; runtime stays 
   for (const [name, index] of Object.entries({ rule1, rule2, runtime, catalog, skill, historyUser, historyAssistant, memory, currentUser })) {
     assert.ok(index > 0, `${name} missing`)
   }
-  assert.ok(rule1 < rule2 && rule2 < catalog && catalog < skill && skill < historyUser && historyUser < historyAssistant && historyAssistant < memory)
-  assert.deepEqual([priorRuntime, currentUser, runtime], [memory + 1, memory + 2, memory + 3])
-  assert.deepEqual(second[priorRuntime], first[4], 'the carried snapshot retains original text and identity')
+  const oldCatalog = find('CATALOG-OLD-V1')
+  assert.deepEqual(
+    [historyUser, priorRuntime, rule1, oldCatalog, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog],
+    [historyUser, priorRuntime, rule1, oldCatalog, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog].toSorted((a,b) => a-b),
+    'native messages stay on their original side of each other, including injected updates')
+  assert.deepEqual(second[priorRuntime], first[2], 'the carried snapshot retains original content and identity')
   assert.equal(second[runtime].source.kind, 'runtime-context')
   assert.match(texts[runtime], /replaces earlier versions/)
   assert.equal(second.filter(item => item.source?.kind === 'slim-memory').length, 1)
@@ -136,7 +138,7 @@ test('rules, catalog and loaded skill precede history and memory; runtime stays 
   assert.equal(second[currentUser].source.kind, 'user')
 
   // Time messages from the older plugin stay in the event log, not in any
-  // request (including compaction). Skill and catalog behavior is unchanged.
+  // request (including compaction). Native catalog update order is unchanged.
   const oldTimeEvents = handle.agent.session.snapshotEvents()
     .filter(event => event.type === 'user/message' && event.data.source?.kind === 'time-context')
   assert.deepEqual(oldTimeEvents.map(event => textOf(event.data)), ['LEGACY-CLOCK-OLD-V1', 'LEGACY-CLOCK-NEW-V2'])
@@ -144,12 +146,12 @@ test('rules, catalog and loaded skill precede history and memory; runtime stays 
     assert.ok(messages.every(message => message.source?.kind !== 'time-context'))
     assert.doesNotMatch(messages.map(textOf).join('\n'), /LEGACY-CLOCK-(?:OLD-V1|NEW-V2)/)
   }
-  assert.equal(texts.some(text => text.includes('CATALOG-OLD-V1')), false)
-  assert.equal(texts.filter(text => text.includes('UNIQUE-SKILL-BODY-ALPHA')).length, 1, 'loaded skill appears once, at the top, not again in history or current')
+  assert.ok(oldCatalog >= 0 && oldCatalog < catalog, 'Slim does not guess that arbitrary plugin catalogs can overwrite one another')
+  assert.equal(texts.filter(text => text.includes('UNIQUE-SKILL-BODY-ALPHA')).length, 1, 'projected skill body appears once at the original result position')
   assert.equal(texts.filter(text => text.includes('RULE-BASELINE-V1')).length, 1)
   assert.equal(texts.filter(text => text.includes('RULE-UPDATE-V2')).length, 1)
   assert.equal(texts.filter(text => text.includes('第一轮问题。')).length, 1, 'historical user text appears only in historical Q&A')
-  assert.equal(second.filter(item => item.source?.kind === 'agent-instructions' || item.source?.kind === 'skill-catalog').length, 0)
+  assert.equal(second.filter(item => item.source?.kind === 'agent-instructions' || item.source?.kind === 'skill-catalog').length, 4)
   assert.equal(second.some(item => item.role === 'tool'), false, 'historical skill load tool result/args not retained as tool protocol')
 })
 

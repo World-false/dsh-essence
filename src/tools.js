@@ -1,4 +1,5 @@
-import { normalizeCallToken, parseTranscript } from './events.js'
+import { normalizeCallToken } from './events.js'
+import { effectiveTranscript, ORIGINAL_BASIS } from './effective.js'
 import { formatCallDetail, formatTurnList, formatTurnOverview, formatTurnToolCatalog, pageText } from './history.js'
 
 const pageOutputSchema = {
@@ -6,6 +7,7 @@ const pageOutputSchema = {
   additionalProperties: false,
   properties: {
     turn: { type: 'integer' },
+    historyBasis: { type: 'string' },
     call: { type: 'string' },
     text: { type: 'string' },
     offset: { type: 'integer' },
@@ -13,6 +15,15 @@ const pageOutputSchema = {
     nextOffset: { type: 'integer' },
   },
   required: ['turn', 'text', 'offset', 'totalChars'],
+}
+
+// PTC sees the same canonical page. Durable presentation metadata lets
+// Slim retire only obsolete lookup copies, without modifying the raw log.
+function stamp(transcript) {
+  return transcript.lookupBasis === ORIGINAL_BASIS ? {} : {historyBasis:transcript.lookupBasis}
+}
+function presentationMeta(_args, value) {
+  return {slimHistoryBasis:value.historyBasis ?? ORIGINAL_BASIS}
 }
 
 function renderPage(_args, value) {
@@ -42,7 +53,7 @@ function sessionTranscript(exec, config, getController) {
   const session = exec.agent?.session
   const ctl = getController(session)
   if (!session || !ctl) throw new Error('历史查询工具只能在已启用的 Slim 会话中使用。')
-  return parseTranscript(session.snapshotEvents(), config.programToolName)
+  return effectiveTranscript(session, config.programToolName)
 }
 
 function resolveRound(exec, args, config, getController) {
@@ -104,7 +115,7 @@ export function registerSlimTools(ctx, config, getController) {
         properties: { ...pageOutputSchema.properties, totalTurns: { type: 'integer' } },
         required: ['text', 'offset', 'totalChars'],
       },
-      render: renderPage,
+      render: renderPage, presentationMeta,
     },
     host: 'independent',
     isConcurrencySafe: () => true,
@@ -114,14 +125,14 @@ export function registerSlimTools(ctx, config, getController) {
     },
     async execute(args, exec) {
       if (args.mode === 'list') {
-        const { rounds } = sessionTranscript(exec, config, getController)
-        return { totalTurns: rounds.length, ...pageText(formatTurnList(rounds), pageOptions(args, config)) }
+        const transcript = sessionTranscript(exec, config, getController)
+        return { totalTurns: transcript.rounds.length, ...pageText(formatTurnList(transcript.rounds), pageOptions(args, config)), ...stamp(transcript) }
       }
-      const { round } = resolveRound(exec, args, config, getController)
+      const { round, transcript } = resolveRound(exec, args, config, getController)
       const toolsOnly = useCompactMode(args, 'tools')
       const options = pageOptions(args, config)
       const page = pageText(toolsOnly ? formatTurnToolCatalog(round) : formatTurnOverview(round), options)
-      return { turn: round.turn, ...page }
+      return { turn: round.turn, ...page, ...stamp(transcript) }
     },
   })
 
@@ -146,14 +157,14 @@ export function registerSlimTools(ctx, config, getController) {
       },
       required: ['turn', 'call'],
     },
-    output: { schema: pageOutputSchema, render: renderPage },
+    output: { schema: pageOutputSchema, render: renderPage, presentationMeta },
     host: 'independent',
     isConcurrencySafe: () => true,
     presentCall(args) {
       return { card: 'generic', title: callDisplayTitle(args.turn, args.call), kind: 'read', rawInput: `第 ${args.turn} 轮 ${args.call}` }
     },
     async execute(args, exec) {
-      const { round } = resolveRound(exec, args, config, getController)
+      const { round, transcript } = resolveRound(exec, args, config, getController)
       if (typeof args.call !== 'string' || args.call.trim().length === 0) {
         throw new Error('call 必须是非空字符串，请使用该轮实际列出的调用标识。')
       }
@@ -172,7 +183,7 @@ export function registerSlimTools(ctx, config, getController) {
       const resultOnly = useCompactMode(args, 'result')
       const options = pageOptions(args, config)
       const page = pageText(formatCallDetail(round, record, { resultOnly }), options)
-      return { turn: round.turn, call: record.displayId, ...page }
+      return { turn: round.turn, call: record.displayId, ...page, ...stamp(transcript) }
     },
   })
 }

@@ -114,7 +114,7 @@ test('after three compressions the model recalls an early round by read_chat_tur
   assert.match(detail, /^第 1 轮 · 调用 \[001\]\n工具：echo\n状态：成功/m)
   assert.match(detail, /调用参数（完整）：\n\{\n  "text": "retrieve-early-marker-XYZ"\n\}/)
   assert.match(detail, /返回结果（会话记录实际保存的完整内容）：\necho:retrieve-early-marker-XYZ/)
-  assert.match(detail, /取回边界：以上返回内容严格取自当前会话实际保存的事件/)
+  assert.match(detail, /取回边界：以上返回内容限于当前会话实际保存且原生有效的记录/)
 
   // Exact identity with the raw event, not just with a pretty summary.
   const rawCall = handle.agent.session.snapshotEvents().find(event => event.type === 'tool/call' && event.data.name === 'echo')
@@ -212,10 +212,10 @@ function fabricatePtcRound() {
   push('tool/ptc-dispatch', { rootCallId: 'run-call-1', parentCallId: 'run-call-1', subCallId: 'run-call-1:ptc:2', name: 'pwsh', arguments: { description: '执行构建', command: 'npm test' }, isError: true, error: { name: 'ExecError', code: 'EXIT_1' }, content: [{ type: 'text', text: '构建失败详情 body' }] })
   push('tool/ptc-dispatch-start', { rootCallId: 'run-call-1', parentCallId: 'run-call-1', subCallId: 'run-call-1:ptc:3', name: 'mystery_tool', arguments: { custom_key: 'abc' } })
   push('tool/ptc-dispatch', { rootCallId: 'run-call-1', parentCallId: 'run-call-1', subCallId: 'run-call-1:ptc:3', name: 'mystery_tool', arguments: { custom_key: 'abc' }, isError: false, content: [{ type: 'text', text: 'custom result body - opaque' }] })
-  push('tool/result', { turn: 8, step: 1, message: { id: 'r1', role: 'tool', toolCallId: 'run-call-1', source: { kind: 'tool', callId: 'run-call-1' }, isError: false, content: [{ type: 'text', text: 'Program completed. Program output here' }] } })
-  events.at(-1).surfaceOp = 'append'
   // One started sub-call without a settlement must not be counted as successful or hidden.
   push('tool/ptc-dispatch-start', { rootCallId: 'run-call-1', parentCallId: 'run-call-1', subCallId: 'run-call-1:ptc:4', name: 'write', arguments: { file_path: 'x.txt', content: 'x' } })
+  push('tool/result', { turn: 8, step: 1, message: { id: 'r1', role: 'tool', toolCallId: 'run-call-1', source: { kind: 'tool', callId: 'run-call-1' }, isError: false, content: [{ type: 'text', text: 'Program completed. Program output here' }] } })
+  events.at(-1).surfaceOp = 'append'
   push('assistant/message', { turn: 8, step: 2, message: { id: 'a2', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'text', text: '最终回复原文。' }] } })
   const round = { turn: 8, startSeq: 0, endSeq: seq, closed: true, endReason: { kind: 'completed' }, events }
   round.operations = buildOperations(round)
@@ -235,7 +235,21 @@ function historyToolsFor(round) {
 }
 
 function sessionHistoryTools(events, state = {}) {
-  const session = { snapshotEvents: () => events }
+  // Formatting fixtures still exercise the rc.3 surface contract: append
+  // order is NOT a substitute for membership or projected content.
+  for (const e of events) if (['user/message','assistant/message','tool/result'].includes(e.type)) e.surfaceOp ??= 'append'
+  const session = { snapshotEvents: () => events, surface: { get nodes() {
+    const ids=[]
+    for (const e of events) {
+      if (e.surfaceOp === 'append') ids.push(e.seq)
+      else if (e.surfaceOp?.op === 'replace') {
+        const a=ids.indexOf(e.surfaceOp.startSeq), b=ids.indexOf(e.surfaceOp.endSeq)
+        assert.ok(a>=0 && b>=a)
+        ids.splice(a,b-a+1,e.seq)
+      }
+    }
+    return ids
+  } }, deriveEventMessage: e => e.type === 'user/message' ? e.data : (e.data.message ?? null) }
   const tools = new Map()
   registerSlimTools({ tools: { register: tool => tools.set(tool.name, tool) } }, normalizeConfig(),
     current => (current === session ? { state } : undefined))
@@ -312,13 +326,16 @@ test('list mode uses short previews, handles attachments and paginates by the di
 
 test('tools mode lists statuses and explicit nested PTC relationships without conversation or result text', async () => {
   const round = fabricatePtcRound()
-  round.events.push({
-    type: 'tool/ptc-dispatch-start', seq: round.events.at(-1).seq + 1,
+  // The fixture's nested call starts while its direct parent still runs.
+  const parentEnd = round.events.findIndex(e => e.type === 'tool/ptc-dispatch' && e.data.subCallId === 'run-call-1:ptc:3')
+  round.events.splice(parentEnd, 0, {
+    type: 'tool/ptc-dispatch-start',
     data: {
       rootCallId: 'run-call-1', parentCallId: 'run-call-1:ptc:3',
       subCallId: 'nested-5', name: 'read', arguments: { file_path: 'nested.txt' },
     },
   })
+  round.events.forEach((event,i) => { event.seq = i + 1 })
 
   const { chat, call } = historyToolsFor(round)
   const result = await chat({ mode: 'tools' })
@@ -327,7 +344,7 @@ test('tools mode lists statuses and explicit nested PTC relationships without co
   assert.match(result.text, /^  \[001\] 读取 AGENTS\.md.*成功.*父调用 \[P1\]/m)
   assert.match(result.text, /^  \[002\].*失败：EXIT_1.*父调用 \[P1\]/m)
   assert.match(result.text, /^  \[P2\].*程序入口.*父调用 \[P1\]/m)
-  assert.match(result.text, /^    \[004\] 读取 nested\.txt.*结果未记录.*父调用 \[P2\]/m)
+  assert.match(result.text, /^    \[003\] 读取 nested\.txt.*结果未记录.*父调用 \[P2\]/m)
   assert.doesNotMatch(result.text, /请检查依赖|已定位依赖异常|最终回复原文|AGENTS content|构建失败详情|console\.log/)
   assert.equal((await call({ call: 'P2', mode: 'result' })).call, 'P2')
   assert.equal((await call({ call: '[004]', mode: 'result' })).call, '004')
@@ -337,16 +354,17 @@ test('tools mode lists statuses and explicit nested PTC relationships without co
   assert.ok(result.totalChars < full.totalChars)
 })
 
-test('result mode returns the original saved program output without arguments, code, or event metadata', async () => {
+test('result mode uses the current native replacement; original bytes remain in the log but cannot be read', async () => {
   const round = fabricatePtcRound()
   const start = round.events.find(event => event.type === 'tool/call')
   start.data.arguments = JSON.stringify({ description: 'a big program', code: 'PROGRAM_INPUT_ONLY ' + 'x'.repeat(8000) })
+  round.events.find(e => e.type === 'assistant/message').data.message.content.find(b => b.type === 'tool-call').arguments = start.data.arguments
   const original = round.events.find(event => event.type === 'tool/result')
   const saved = '  SAVED-FIRST-LINE\nSAVED-LAST-LINE  \n'
   original.data.message.content = [{ type: 'text', text: saved }]
   round.events.push({
-    ...original, seq: round.events.at(-1).seq + 1, surfaceOp: 'replace',
-    data: { ...original.data, message: { ...original.data.message, content: [{ type: 'text', text: 'LATER_REPLACEMENT' }] } },
+    ...original, seq: round.events.at(-1).seq + 1, surfaceOp: {op:'replace',startSeq:original.seq,endSeq:original.seq}, sourceEventSeqs:[original.seq],
+    data: { ...original.data, message: { ...original.data.message, content: [{ type: 'text', text: '  LATER_REPLACEMENT  ' }] } },
   })
 
   const { call } = historyToolsFor(round)
@@ -354,12 +372,13 @@ test('result mode returns the original saved program output without arguments, c
   assert.deepEqual(originalId, await call({ call: 'P1', mode: 'result' }))
   assert.equal(originalId.call, 'P1')
   assert.match(originalId.text, /^第 8 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
-  assert.ok(originalId.text.includes(saved), 'the stored output retains leading/trailing whitespace')
-  assert.doesNotMatch(originalId.text, /PROGRAM_INPUT_ONLY|调用参数|原始调用标识|事件 seq|LATER_REPLACEMENT/)
+  assert.ok(originalId.text.includes('  LATER_REPLACEMENT  '), 'the effective output retains leading/trailing whitespace')
+  assert.equal(original.data.message.content[0].text,saved)
+  assert.doesNotMatch(originalId.text, /PROGRAM_INPUT_ONLY|调用参数|原始调用标识|事件 seq|SAVED-FIRST-LINE/)
   const full = await call({ call: 'P1' })
   assert.deepEqual(await call({ call: 'P1', mode: 'full' }), full)
   assert.match(full.text, /PROGRAM_INPUT_ONLY/)
-  assert.match(full.text, /展示原始 append 版本/)
+  assert.doesNotMatch(full.text, /SAVED-FIRST-LINE|展示原始 append 版本/)
   assert.ok(originalId.totalChars < full.totalChars / 4)
 })
 

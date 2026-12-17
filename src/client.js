@@ -375,6 +375,10 @@ window.__ModuleLoader__.load({
         }, WAIT_LABEL)
       }
 
+      // A row sequence can be reused after withdrawal and regeneration.
+      // A numeric presentation revision alone is not a content identity.
+      const recordVersion = row => row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision
+
       function CompressionView({ sessionId, useSession, useProjection, t }) {
         const preset = useProjection('agentPreset')
         const nonSlim = typeof preset === 'string' && preset.length > 0 && preset !== 'slim'
@@ -416,18 +420,31 @@ window.__ModuleLoader__.load({
               if (!overviewResult?.ok) throw new Error(overviewResult?.error?.message || t('error.unknown'))
               const overview = overviewResult.value
               active = overview.active === true
+              const historyChanged = lastHistory !== overview.revision
+              const memoryChanged = lastCurrent !== overview.currentRevision
+              // Don't keep displaying a retired value while its replacement
+              // RPC is pending or failing. Only discard the changed section.
+              if ((lastHistory !== -1 && historyChanged) || (lastCurrent !== -1 && memoryChanged)) {
+                setState(previous => previous.sessionId !== sessionId ? previous : {
+                  ...previous, ...(historyChanged ? { records: [] } : {}),
+                  ...(memoryChanged ? { current: null } : {}),
+                })
+              }
               let records
               let nextHistory = lastHistory
-              if (lastHistory < 0 || overview.revision !== lastHistory) {
+              if (historyChanged) {
                 const recordsResult = await call('compressionRecords', { sessionId })
                 if (stopped) return
                 if (!recordsResult?.ok) throw new Error(recordsResult?.error?.message || t('error.unknown'))
                 records = recordsResult.value.records
                 nextHistory = recordsResult.value.revision
+                const wanted = new Map(records.filter(row => row.status === 'success').map(row => [String(row.seq), recordVersion(row)]))
+                setSummaries(previous => Object.fromEntries(Object.entries(previous)
+                  .filter(([seq, cache]) => wanted.get(seq) === cache.revision)))
               }
               let current
               let nextCurrent = lastCurrent
-              if (lastCurrent < 0 || overview.currentRevision !== lastCurrent) {
+              if (memoryChanged) {
                 const currentResult = await call('compressionCurrent', { sessionId })
                 if (stopped) return
                 if (!currentResult?.ok) throw new Error(currentResult?.error?.message || t('error.unknown'))
@@ -485,7 +502,7 @@ window.__ModuleLoader__.load({
           if (!signal || signal.aborted) return
           setSummaries(previous => ({
             ...previous,
-            [record.seq]: { status: 'loading', revision: record.revision },
+            [record.seq]: { status: 'loading', revision: recordVersion(record) },
           }))
           try {
             const result = await ctx.connection.rpc.call(
@@ -495,18 +512,18 @@ window.__ModuleLoader__.load({
             if (!result?.ok) throw new Error(result?.error?.message || t('record.memoryError'))
             const text = result.value?.summary
             setSummaries(previous => {
-              if (previous[record.seq]?.revision !== record.revision) return previous
+              if (previous[record.seq]?.revision !== recordVersion(record)) return previous
               return {
                 ...previous,
                 [record.seq]: text == null
-                  ? { status: 'missing', revision: record.revision }
-                  : { status: 'ready', revision: record.revision, text },
+                  ? { status: 'missing', revision: recordVersion(record) }
+                  : { status: 'ready', revision: recordVersion(record), text },
               }
             })
           } catch (error) {
             if (signal.aborted) return
-            setSummaries(previous => previous[record.seq]?.revision === record.revision
-              ? { ...previous, [record.seq]: { status: 'error', revision: record.revision, message: errorText(error) } }
+            setSummaries(previous => previous[record.seq]?.revision === recordVersion(record)
+              ? { ...previous, [record.seq]: { status: 'error', revision: recordVersion(record), message: errorText(error) } }
               : previous)
           }
         }
@@ -517,7 +534,7 @@ window.__ModuleLoader__.load({
             const record = records.find(item => item.seq === seq)
             if (!record || record.status !== 'success') continue
             const cached = summaries[seq]
-            if (cached && cached.revision === record.revision) continue
+            if (cached && cached.revision === recordVersion(record)) continue
             void loadSummary(record)
           }
         }, [expanded, records, summaries, ready, sessionId])
@@ -547,9 +564,9 @@ window.__ModuleLoader__.load({
           let memory = null
           if (record.status === 'success') {
             const cached = summaries[record.seq]
-            if (!cached || (cached.status === 'loading' && cached.revision !== record.revision)) {
+            if (!cached || (cached.status === 'loading' && cached.revision !== recordVersion(record))) {
               memory = h(LoadingLine, { label: t('record.memoryLoading') })
-            } else if (cached.revision !== record.revision) {
+            } else if (cached.revision !== recordVersion(record)) {
               memory = h(LoadingLine, { label: t('record.memoryLoading') })
             } else if (cached.status === 'ready') {
               memory = h('div', { className: 'slim-cv-memory-box' },
@@ -585,7 +602,7 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('div', { className: 'slim-cv-memory-head' },
                 h('h3', { className: 'slim-cv-memory-title' }, t('record.memoryTitle', { turn: record.turn })),
-                record.status === 'success' && summaries[record.seq]?.status === 'ready'
+                record.status === 'success' && summaries[record.seq]?.status === 'ready' && summaries[record.seq].revision === recordVersion(record)
                   ? h(CopyButton, { text: summaries[record.seq].text, t })
                   : null,
               ),

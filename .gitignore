@@ -2,3 +2,4 @@ node_modules/
 _research/
 test/*.tmp.mjs
 test/*.log
+.native-sdk-*/

@@ -1,3 +1,4 @@
+import { buildCompressionMaterial } from './history.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
@@ -31,7 +32,7 @@ export class SlimStore {
     return null
   }
 
-  async save(sessionId, state) {
+  async save(sessionId, state, canPublish) {
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     const target = this.pathFor(sessionId)
     const temporary = join(this.directory, `.${randomUUID()}.tmp`)
@@ -40,6 +41,10 @@ export class SlimStore {
       await handle.writeFile(`${JSON.stringify(state)}\n`, 'utf8')
       await handle.sync()
       await handle.close()
+      if (canPublish && !canPublish()) {
+        await rm(temporary, { force: true })
+        return false
+      }
       await rename(temporary, target)
     } catch (error) {
       await handle.close().catch(() => {})
@@ -50,18 +55,36 @@ export class SlimStore {
 }
 
 /**
- * Fingerprint the exact raw-history prefix through one anchor event. DSH forks
- * and rewind children copy their inherited prefix verbatim, so a sidecar from
- * the parent remains valid through that prefix. Same seq/turn numbers on a
- * different branch no longer match and the stale memory is ignored.
+ * Cumulative provenance of the *effective* inputs, not the raw log prefix.
+ * A replacement appended tomorrow can change turn 1. Hashing each turn's
+ * ordered, actual compressor material also invalidates every dependent later
+ * summary. Unrelated new messages, process restarts and forks with identical
+ * inherited inputs leave earlier signatures alone. Never accept a v1 raw hash.
  */
-export function historyDigestFor(events, throughSeq) {
-  const hash = createHash('sha256')
-  for (let index = 0; index <= throughSeq; index += 1) {
-    hash.update(JSON.stringify(events[index] ?? null))
-    hash.update('\n')
+const byEffectiveView = new WeakMap()
+export function effectiveDigests(view) {
+  const transcript = view?.transcript ?? view
+  const cached = byEffectiveView.get(transcript)
+  if (cached) return cached
+  const digests = new Map()
+  const hash = createHash('sha256').update('dsh-slim/native-material/v1\n')
+  for (const round of transcript.closedRounds) {
+    hash.update(JSON.stringify([round.turn, round.startSeq, round.endSeq])).update('\n')
+    for (const fragment of buildCompressionMaterial([round])) {
+      hash.update(JSON.stringify(fragment)).update('\n')
+    }
+    digests.set(round.endSeq, 'effective-v1:' + hash.copy().digest('hex'))
   }
-  return hash.digest('hex')
+  byEffectiveView.set(transcript, digests)
+  return digests
+}
+
+export function matchesDigest(digests, seq, digest) {
+  return typeof digest === 'string' && digest.startsWith('effective-v1:') && digests?.get(seq) === digest
+}
+
+export function historyChangedError() {
+  return Object.assign(new Error('有效历史已变化；过期的压缩结果不会发布'), { code: 'HISTORY_CHANGED' })
 }
 
 export function emptyState(sessionId) {

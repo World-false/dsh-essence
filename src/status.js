@@ -2,6 +2,8 @@
 export const name = 'dsh-slim-status'
 import { SlimHistoryService } from './compression-history.js'
 import { resolveStorageDir } from './storage-dir.js'
+import { captureEffective } from './effective.js'
+import { effectiveDigests } from './store.js'
 
 export function apply(ctx) {
   const waiting = new Map()
@@ -15,7 +17,12 @@ export function apply(ctx) {
     },
   })
 
-  const history = new SlimHistoryService(resolveStorageDir(ctx, {}))
+  const history = new SlimHistoryService(resolveStorageDir(ctx, {}), sessionId => {
+    const session = ctx.get?.('sessions')?.get?.(sessionId)
+    // An unopened session has no authoritative projection. Don't display an
+    // unchecked sidecar merely because a file exists for this id.
+    return session ? effectiveDigests(captureEffective(session, undefined, session.deriveMessages()).transcript) : undefined
+  })
   ctx.provide('slimHistory', history)
 
   // Headless SDK profiles have no web channel.

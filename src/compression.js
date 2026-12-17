@@ -1,7 +1,7 @@
-import { parseTranscript } from './events.js'
+import { captureEffective } from './effective.js'
 import { buildCompressionMaterial, packCompressionFragments } from './history.js'
 import { buildCompressionSystemPrompt, buildCompressionUserPrompt } from './prompts.js'
-import { historyDigestFor } from './store.js'
+import { matchesDigest, historyChangedError } from './store.js'
 
 function routeFrom(value) {
   if (!value || typeof value.provider !== 'string' || typeof value.model !== 'string') return undefined
@@ -10,19 +10,23 @@ function routeFrom(value) {
 }
 
 /** Prefer the model that actually answered the latest completed turn. */
-export function resolveCompressionRoute(session, config, events, upToSeq = Infinity) {
+export function resolveCompressionRoute(session, config, view, upToSeq = Infinity) {
   const configured = routeFrom({
     provider: config.summarizationProvider,
     model: config.summarizationModel,
   })
   if (configured) return configured
-  const allEvents = events ?? session.snapshotEvents()
-  for (let index = Math.min(allEvents.length - 1, upToSeq); index >= 0; index -= 1) {
-    const event = allEvents[index]
-    if (event?.type !== 'assistant/message') continue
-    const source = event.data?.message?.source
-    const route = routeFrom({ provider: source?.provider, model: source?.model })
-    if (route) return route
+  const { transcript } = view ?? captureEffective(session, config.programToolName)
+  for (let i = transcript.closedRounds.length - 1; i >= 0; --i) {
+    const round = transcript.closedRounds[i]
+    if (round.endSeq > upToSeq) continue
+    for (let j = round.events.length - 1; j >= 0; --j) {
+      const event = round.events[j]
+      if (event.type !== 'assistant/message') continue
+      const source = event.data?.message?.source
+      const route = routeFrom({ provider: source?.provider, model: source?.model })
+      if (route) return route
+    }
   }
   const header = session.requestHeader?.()
   return routeFrom(header?.config)
@@ -265,20 +269,29 @@ async function recordFailure(ctl, diagnostic, error, retry) {
  */
 async function compressOnce(ctl, task, signal) {
   const { config, session, ctx, logger } = ctl
-  const events = session.snapshotEvents()
-  const transcript = parseTranscript(events, config.programToolName)
-  const previous = ctl.state.memory
+  const view = ctl.view()
+  const { transcript } = view
+  const previous = ctl.refresh(view).memory
   const anchor = previous?.coversThroughSeq ?? -1
   // Coverage is always one contiguous prefix: every task advances the oldest
   // uncovered closed round by itself, so queued later rounds cannot make a
   // failed round's material grow.
   const targetRound = transcript.closedRounds.find(round => round.endSeq > anchor)
-  if (!targetRound) return { noop: true }
+  if (!targetRound || targetRound.endSeq > (task.throughSeq ?? task.targetSeq)) return { noop: true }
   const targetSeq = targetRound.endSeq
   const targetTurn = targetRound.turn
-  const route = resolveCompressionRoute(session, config, events, targetSeq)
+  const route = resolveCompressionRoute(session, config, view, targetSeq)
   if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
-  const historyDigest = historyDigestFor(events, targetSeq)
+  const historyDigest = ctl.digests(view).get(targetSeq)
+  ctl.worker.input = { targetSeq, historyDigest }
+  const assertCurrent = () => {
+    if (signal.aborted) throw abortError(signal)
+    const live = ctl.view()
+    if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
+      ctl.refresh(live)
+      throw historyChangedError()
+    }
+  }
   const saved = ctl.state.compression?.retry
   let retry = matchesRetry(saved, targetSeq, route) && saved.historyDigest === historyDigest ? saved : null
 
@@ -301,7 +314,7 @@ async function compressOnce(ctl, task, signal) {
   let plan = retry?.plan ?? { level: 1, maxTokens: summaryMaxTokens, chunkBudget: null }
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    if (signal.aborted) throw abortError(signal)
+    assertCurrent()
     const maxTokens = Math.max(summaryMaxTokens, Math.min(plan.maxTokens, config.compressionMaxOutputTokens))
     const computed = Number.isFinite(window) ? Math.floor((window - maxTokens - 5000) * 0.9) : 100000
     const totalBudget = config.compressionInputChars ?? Math.max(3000, Math.min(computed, config.maxCompressionInputChars))
@@ -310,7 +323,7 @@ async function compressOnce(ctl, task, signal) {
     const chunks = packCompressionFragments(fragments, chunkBudget)
     if (chunks.length === 0) throw new Error('没有可送入压缩模型的新记录')
     const diagnostic = {
-      targetTurn, targetSeq, reason: task.reason, attempts: attempt,
+      targetTurn, targetSeq, historyDigest, reason: task.reason, attempts: attempt,
       maxTokens, inputChars, chunkCount: chunks.length, level: plan.level,
     }
     ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
@@ -320,7 +333,7 @@ async function compressOnce(ctl, task, signal) {
       let workingMemory = previous?.summary ?? ''
       let calls = 0
       for (let index = 0; index < chunks.length; index += 1) {
-        if (signal.aborted) throw abortError(signal)
+        assertCurrent() // including retries and every later chunk
         const messages = compressorMessages({
           systemPrompt,
           previousMemory: workingMemory,
@@ -344,14 +357,9 @@ async function compressOnce(ctl, task, signal) {
           throw new Error(`压缩记忆超过 ${config.maxMemoryChars} 字符上限，未提交本次结果`)
         }
       }
-      if (signal.aborted) throw abortError(signal)
+      assertCurrent()
       const result = await ctl.mutate((state) => {
-        if (signal.aborted) throw abortError(signal)
-        const liveEvents = session.snapshotEvents()
-        const anchor = liveEvents[targetSeq]
-        if (anchor?.type !== 'turn/end' || anchor.data?.turn !== targetTurn || historyDigestFor(liveEvents, targetSeq) !== historyDigest) {
-          throw new Error('会话在压缩期间被回滚或截断；已丢弃过期压缩结果')
-        }
+        assertCurrent()
         if ((state.memory?.coversThroughSeq ?? -1) >= targetSeq) return state
         return {
           ...state,
@@ -372,15 +380,18 @@ async function compressOnce(ctl, task, signal) {
           },
         }
       })
+      assertCurrent()
+      if (!matchesDigest(ctl.digests(), targetSeq, result.state.memory?.historyDigest)) throw historyChangedError()
       if (result.changed) {
-        ctl.history?.succeed(targetTurn, targetSeq, workingMemory, { inputChars, maxTokens, chunkCount: chunks.length })
+        ctl.history?.succeed(targetTurn, targetSeq, workingMemory, { inputChars, maxTokens, chunkCount: chunks.length, generator: route })
         logger.info?.(`dsh-slim: compression committed through turn ${targetTurn} calls=${calls} attempts=${attempt} maxTokens=${maxTokens} inputChars=${inputChars}`)
       } else if ((ctl.state.memory?.coversThroughSeq ?? -1) >= targetSeq && ctl.state.memory?.summary) {
-        ctl.history?.succeed(targetTurn, targetSeq, ctl.state.memory.summary, { inputChars, maxTokens, chunkCount: chunks.length })
+        ctl.history?.succeed(targetTurn, targetSeq, ctl.state.memory.summary, { inputChars, maxTokens, chunkCount: chunks.length, generator: ctl.state.memory.generator })
       }
       return { calls, chunks: chunks.length, targetTurn, targetSeq, changed: result.changed }
     } catch (error) {
-      if (signal.aborted || ctl.disposed) throw signal.aborted ? abortError(signal) : error
+      if (signal.aborted || ctl.disposed || error?.code === 'HISTORY_CHANGED') throw signal.aborted ? abortError(signal) : error
+      assertCurrent()
       lastError = error
       if (error?.code === 'MAX_TOKENS') {
         const next = nextPlan({ ...plan, maxTokens }, chunks, config)
@@ -388,6 +399,7 @@ async function compressOnce(ctl, task, signal) {
         plan = retry.plan
       }
       await recordFailure(ctl, diagnostic, error, retry)
+      assertCurrent()
       const final = retry?.exhausted === true || attempt === attempts
       ctl.history?.failAttempt(targetTurn, targetSeq, error, final, { inputChars, maxTokens, chunkCount: chunks.length })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} inputChars=${inputChars} chunks=${chunks.length}`)
@@ -414,9 +426,9 @@ function enqueueTask(ctl, task) {
 }
 
 function oldestUncoveredRound(ctl) {
-  const events = ctl.session.snapshotEvents()
-  const transcript = parseTranscript(events, ctl.config.programToolName)
-  const anchor = ctl.state.memory?.coversThroughSeq ?? -1
+  const view = ctl.view()
+  const { transcript } = view
+  const anchor = ctl.refresh(view).memory?.coversThroughSeq ?? -1
   return transcript.closedRounds.find(round => round.endSeq > anchor) ?? null
 }
 
@@ -442,9 +454,13 @@ function noteWorkerFailure(ctl, error, cancelled) {
   }
 }
 
-/** One normally completed turn owns one queued task, even while an earlier task is still running. */
+/** One closed turn with effective work owns one queued task, even while an earlier task is still running. */
 export function enqueueTurnCompression(ctl, turn, targetSeq) {
   if (ctl.disposed) return null
+  const view = ctl.view()
+  ctl.refresh(view)
+  // A native start/end boundary alone is not an exchange or a work result.
+  if (!view.transcript.closedRounds.some(r => r.turn === turn && r.endSeq === targetSeq)) return null
   enqueueTask(ctl, { targetTurn: turn, targetSeq, reason: 'turn' })
   return startWorker(ctl)
 }
@@ -453,14 +469,14 @@ export function enqueueTurnCompression(ctl, turn, targetSeq) {
  * Only a successful commit schedules the next missing turn. */
 export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
   if (ctl.disposed || ctl.worker.current || ctl.worker.queue.length) return 0
-  const events = ctl.session.snapshotEvents()
-  const transcript = parseTranscript(events, ctl.config.programToolName)
-  const anchor = ctl.state.memory?.coversThroughSeq ?? -1
+  const view = ctl.view()
+  const { transcript } = view
+  const anchor = ctl.refresh(view).memory?.coversThroughSeq ?? -1
   const oldest = transcript.closedRounds.find(round => round.endSeq > anchor)
   if (!oldest || (throughSeq !== undefined && oldest.endSeq > throughSeq)) return 0
   const retry = ctl.state.compression?.retry
   if (reason !== 'manual' && retry?.exhausted &&
-    matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, events, oldest.endSeq))) return 0
+    matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view, oldest.endSeq))) return 0
   return Number(enqueueTask(ctl, {
     targetTurn: oldest.turn, targetSeq: oldest.endSeq, reason,
     throughSeq: throughSeq ?? transcript.closedRounds.at(-1).endSeq,
@@ -480,6 +496,7 @@ function startWorker(ctl) {
       const controller = new AbortController()
       ctl.worker.abort = controller
       let succeeded = false
+      let invalidated = false
       try {
         const result = await compressOnce(ctl, task, controller.signal)
         succeeded = result.changed && !controller.signal.aborted && !ctl.disposed
@@ -489,7 +506,14 @@ function startWorker(ctl) {
         }
       } catch (error) {
         if (ctl.disposed) break
-        if (controller.signal.aborted) {
+        invalidated = controller.signal.reason?.code === 'HISTORY_CHANGED' || error?.code === 'HISTORY_CHANGED'
+        if (invalidated) {
+          // Benign native edit, not a failed compression. Drop old progress
+          // and retry from the oldest still-visible turn using fresh inputs.
+          ctl.refresh()
+          ctl.worker.lastError = null
+          ctl.worker.lastFailureAt = 0
+        } else if (controller.signal.aborted) {
           ctl.logger.info?.(`dsh-slim: compression task for turn ${task.targetTurn} cancelled; queued turns remain pending`)
           noteWorkerFailure(ctl, error, true)
         } else {
@@ -502,12 +526,13 @@ function startWorker(ctl) {
         // will retry only that failed round rather than merge or skip it.
       } finally {
         if (ctl.worker.abort === controller) ctl.worker.abort = null
+        ctl.worker.input = null
         ctl.worker.current = null
       }
       // Finish the backlog that existed when this task was requested. A new
       // prompt cancelled during pre-step has no committed input to summarize.
       const throughSeq = task.throughSeq ?? task.targetSeq
-      if (succeeded && !ctl.worker.queue.length && !memoryCovers(ctl, throughSeq)) {
+      if ((succeeded || invalidated) && !ctl.worker.queue.length && !memoryCovers(ctl, throughSeq)) {
         enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
       }
     }
@@ -552,12 +577,14 @@ export function abortCompression(ctl) {
 }
 
 export function latestClosedRound(session, config) {
-  const transcript = parseTranscript(session.snapshotEvents(), config.programToolName)
+  const { transcript } = captureEffective(session, config.programToolName)
   return transcript.closedRounds.at(-1) ?? null
 }
 
 export function memoryIsCurrent(ctl) {
-  const latest = latestClosedRound(ctl.session, ctl.config)
+  const view = ctl.view()
+  ctl.refresh(view)
+  const latest = view.transcript.closedRounds.at(-1)
   if (!latest) return true
   return (ctl.state.memory?.coversThroughSeq ?? -1) >= latest.endSeq
 }

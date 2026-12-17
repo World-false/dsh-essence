@@ -337,7 +337,7 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
   assert.equal(check, null)
 })
 
-test('failed/interrupted turn is labelled unfinished, does not trigger a normal-round compression, and is included in the next successful update', async t => {
+test('a sent unanswered turn keeps its real question and error, compresses immediately, then feeds the next update', async t => {
   const dir = tempDir(t, 'dsh-slim-interrupted-')
   const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }, extraTools: echoTools() })
   t.after(async () => { await host.dispose() })
@@ -352,8 +352,8 @@ test('failed/interrupted turn is labelled unfinished, does not trigger a normal-
   host.adapter.pending.push({ kind: 'error', failure: { code: 'NETWORK', message: 'simulated model outage' } })
   host.followup(handle.agent, '第一问：中断的问题。')
   await handle.agent.whenIdle()
-  await sleep(60)
-  assert.equal(compressionCalls.length, 0, 'abnormal turn end must not count as a normal-round automatic compression trigger')
+  await host.waitMemory('session-interrupted-1', 1)
+  assert.equal(compressionCalls.length, 1, 'no second user message is needed to compress the actual failed request')
   const ends = handle.agent.session.snapshotEvents().filter(event => event.type === 'turn/end')
   assert.equal(ends.length, 1)
   assert.equal(ends[0].data.reason.kind, 'error')
@@ -365,7 +365,7 @@ test('failed/interrupted turn is labelled unfinished, does not trigger a normal-
   await host.waitMemory('session-interrupted-1', memory => memory?.coversThroughTurn === 2)
   const secondTurnRequest = contentsOf(mainCalls(host)[1])
   assert.match(secondTurnRequest, /\[第 1 轮 · 用户\]\n第一问：中断的问题。/)
-  assert.match(secondTurnRequest, /\[Slim 第 1 轮状态\]\n本轮未正常完成（模型或工具执行出错（NETWORK）），没有保存到最终助手回复；不要假设用户的要求已经完成。/)
+  assert.match(secondTurnRequest, /\[Slim 第 1 轮状态\]\n本轮未正常完成（模型或工具执行出错（NETWORK））。没有保存到最终助手回复；不要假设用户的要求已经完成。/)
   assert.match(secondTurnRequest, /read_chat_turn\(\{turn:1\}\)/)
   assert.equal(secondTurnRequest.includes('[第 1 轮 · 助手最终回复'), false)
   // A failed turn contributes the user's request and no fabricated final assistant message.
@@ -373,8 +373,8 @@ test('failed/interrupted turn is labelled unfinished, does not trigger a normal-
   assert.equal(secondTurnMessages.some(message => message.role === 'assistant'), false)
   assert.equal(secondTurnMessages.at(-1).source.kind, 'user')
 
-  // The next turn's pre-step catches up the interrupted turn first (one
-  // compaction call), then the normal end of turn two queues its own update.
+  // The first update was already made at the end of the failed turn.
+  // Turn two gets its own update with the previous validated memory.
   const catchup = textOf(compressionCalls[0].messages[1])
   assert.match(catchup, /## 第 1 轮\n状态：模型或工具执行出错（NETWORK）/)
   assert.match(catchup, /第一问：中断的问题。/)

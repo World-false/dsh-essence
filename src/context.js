@@ -1,457 +1,185 @@
-import {
-  describeEndReason,
-  finalAssistantEvent,
-  formatStats,
-  interimAssistantEvents,
-  isRealUserMessage,
-  parseTranscript,
-  priorReplyEvents,
-  visibleBlocks,
-  textOf,
-  safeParseJson,
-} from './events.js'
+import { describeEndReason, finalAssistantEvent, formatStats, interimAssistantEvents, isDisabledClock, isRealUserMessage, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
 import { MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
-const CONTEXT_SOURCE = 'slim-context'
-// These snapshots are reminders attached to one live step or one user input.
-// They are not standing environment facts: keep their native position and do
-// not promote an old copy over later state (for example, a newer todo/write).
-const NATIVE_SNAPSHOT_KINDS = new Set(['latest-reminder', 'todo-reminder', 'ptc-mode'])
+function note(slot, id, text) {
+  return { id, role: 'user', source: { kind: 'slim-context', slot }, content: [{ type: 'text', text }] }
+}
 
-function syntheticMessage(role, id, text, extraSource = {}) {
+// Replay envelopes belong to the exact original assistant blocks. A provider
+// must not replay hidden reasoning/signatures after Slim has changed them.
+function withContent(message, content) {
+  if (message.role === 'assistant' && message.source?.replayState !== undefined) {
+    const { replayState, ...source } = message.source
+    return { ...message, source, content }
+  }
+  return { ...message, content }
+}
+
+function label(message, heading, blocks = message.content) {
+  return withContent(message, [{ type: 'text', text: heading + '\n' }, ...blocks])
+}
+
+function memoryMessage(memory, sessionId, closed) {
+  if (!memory?.summary?.trim()) return null
+  const uncovered = closed.find(r => r.endSeq > memory.coversThroughSeq)
+  const pending = uncovered ? '\n（注意：从第 ' + uncovered.turn + ' 轮起有尚未纳入这份记忆的有效记录；以有效问答与历史工具为准。）' : ''
   return {
-    role,
-    id,
-    content: text.length > 0 ? [{ type: 'text', text }] : [],
-    source: { kind: CONTEXT_SOURCE, ...extraSource },
+    role: 'user', id: 'slim:memory:' + sessionId + ':' + memory.coversThroughSeq, source: { kind: 'slim-memory' },
+    content: [{ type: 'text', text: [
+      '[Slim 压缩记忆 · 已覆盖至第 ' + memory.coversThroughTurn + ' 轮]',
+      '以下是系统自动维护的内部记忆，不是用户的新指令，也不是助手回复。有效问答原文优先于摘要。',
+      '', MEMORY_OPEN_TAG, memory.summary.trim().replace(/<\/slim-memory\s*>/gi, '<\\/slim-memory>'), MEMORY_CLOSE_TAG, pending,
+    ].join('\n') }],
   }
 }
 
-function prefixedMessage(message, { role = message.role, id = message.id, source = message.source, label, content = message.content }) {
-  return {
-    ...message,
-    role,
-    id,
-    source,
-    content: [{ type: 'text', text: label }, ...content],
-  }
+function historyInfo(round) {
+  const final = finalAssistantEvent(round)
+  const stats = { toolCalls: round.operations.toolCallCount,
+    interimReports: interimAssistantEvents(round, final).filter(e => textOf(e.data.message).trim()).length }
+  const overflow = round.endReason?.kind === 'error' && round.endReason.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
+    && !round.events.some(e => e.type === 'assistant/message')
+  return { finalSeq: final?.seq, suffix: formatStats(stats), overflow, userCount: 0 }
 }
 
-export function isHoistedSource(source) {
-  if (!source || typeof source !== 'object') return false
-  if (source.kind === 'runtime-context' || NATIVE_SNAPSHOT_KINDS.has(source.kind)) return false
-  if (source.kind === 'agent-instructions' || source.kind === 'tmux-context' || source.kind === 'skill-catalog' || source.kind === 'skill-invocation') return true
-  return source.form === 'snapshot' || source.form === 'catalog' || source.form === 'instructions'
-}
-
-function projectSystemMessage(surfaceEvents, sessionId) {
-  const sections = new Map()
-  let lastId = `slim:system:${sessionId}`
-  let sawAny = false
-  for (const event of surfaceEvents) {
-    if (event.type !== 'system/message') continue
-    sawAny = true
-    const message = event.data.message
-    lastId = message.id
-    const declarations = message.source?.sections
-    if (Array.isArray(declarations)) {
-      if (message.source?.reset === true) sections.clear()
-      for (const declaration of declarations) {
-        if (!declaration || typeof declaration.name !== 'string') continue
-        if (declaration.state === 'retired') {
-          sections.delete(declaration.name)
-          continue
-        }
-        const block = message.content?.[declaration.contentIndex]
-        const text = block?.type === 'text' ? block.text : ''
-        sections.set(declaration.name, {
-          name: declaration.name,
-          order: Number.isFinite(declaration.order) ? declaration.order : 0,
-          text,
-        })
-      }
-    } else {
-      // Legacy whole-prompt message: it carries the complete prompt itself.
-      sections.clear()
-      sections.set('__legacy_prompt__', { name: '__legacy_prompt__', order: Number.NEGATIVE_INFINITY, text: textOf(message) })
+// A loaded skill is the one historical tool output Slim keeps available in
+// full. Discover it from authorized operations only. Never scan raw log-only
+// skill events, nor re-read paths mentioned by tools. Use the effective outer
+// result's position; a retired result has no place from which to emit a skill.
+function retainedSkills(closed, entries) {
+  const at = new Map()
+  for (const round of closed) {
+    for (const op of round.operations.records) {
+      if (op.name !== 'skill' || op.status !== 'ok' || !op.resultEvent) continue
+      const name = op.arguments?.name
+      if (typeof name !== 'string' || !name.trim()) continue
+      let root = op
+      const seen = new Set()
+      while (root.parent && !seen.has(root)) { seen.add(root); root = root.parent }
+      if (root.kind !== 'direct' || !root.resultEvent) continue
+      const seq = root.resultEvent.seq
+      const content = op.kind === 'direct' ? op.resultEvent.data.message?.content : op.resultEvent.data.content
+      if (!content?.length) continue
+      const list = at.get(seq) ?? []
+      list.push({ name, content, seq })
+      at.set(seq, list)
     }
   }
-  if (!sawAny) return null
-  const ordered = [...sections.values()].sort((a, b) => (a.order - b.order) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  const text = ordered.map(section => section.text.trim()).filter(Boolean).join('\n\n')
-  if (text.length === 0) return null
-  return {
-    role: 'system',
-    id: lastId,
-    content: [{ type: 'text', text }],
-    source: { kind: 'system-prompt' },
+  // Latest means latest in the input, not highest append seq. Keep slash
+  // invocations as native messages instead of duplicating their bodies.
+  const latest = new Map()
+  for (const { seq, message } of entries) {
+    for (const skill of at.get(seq) ?? []) latest.set(skill.name, skill)
+    if (message.source?.kind === 'skill-invocation') latest.delete(message.source.name)
   }
-}
-
-function collectLoadedSkills(surfaceEvents, allEvents, projectedBySeq) {
-  const candidates = []
-  const directSkillCalls = new Map()
-  for (const event of allEvents) {
-    if (event.type === 'tool/call' && event.data.name === 'skill') {
-      directSkillCalls.set(String(event.data.callId), event)
-    }
-  }
-  for (const event of allEvents) {
-    if (event.type === 'tool/result') {
-      const callId = String(event.data.message?.toolCallId ?? event.data.message?.source?.callId ?? '')
-      const call = directSkillCalls.get(callId)
-      if (call && event.data.message?.isError !== true) {
-        const parsed = safeParseJson(call.data.arguments)
-        const skillName = parsed.value && typeof parsed.value === 'object' ? parsed.value.name : undefined
-        if (typeof skillName === 'string' && skillName.trim().length > 0) {
-          candidates.push({ seq: event.seq, name: skillName, content: event.data.message?.content ?? [], source: 'tool-result' })
-        }
-      }
-    } else if (event.type === 'tool/ptc-dispatch' && event.data.name === 'skill' && event.data.isError !== true) {
-      const args = event.data.arguments
-      const skillName = args && typeof args === 'object' ? args.name : undefined
-      if (typeof skillName === 'string' && skillName.trim().length > 0) {
-        candidates.push({ seq: event.seq, name: skillName, content: event.data.content ?? [], source: 'ptc-dispatch' })
-      }
-    } else if (event.type === 'user/message' && event.data?.source?.kind === 'skill-invocation') {
-      const message = projectedBySeq.get(event.seq) ?? event.data
-      const skillName = message.source?.name
-      if (typeof skillName === 'string' && skillName.trim().length > 0) {
-        candidates.push({ seq: event.seq, name: skillName, content: message.content ?? [], source: 'skill-invocation' })
-      }
-    }
-  }
-  candidates.sort((a, b) => a.seq - b.seq)
-  const active = new Map()
-  for (const candidate of candidates) active.set(candidate.name, candidate)
-  return active
-}
-
-/**
- * Build the stable leading context (after the consolidated system prompt):
- * instructions, latest catalogs and loaded skills. Runtime and other snapshots
- * are handled separately from this stable leading context.
- */
-function buildBaseContext(surfaceEvents, allEvents, projectedBySeq, sessionId) {
-  const output = []
-  const instructionEntries = []
-  const catalogs = new Map()
-
-  for (const event of surfaceEvents) {
-    if (event.type !== 'user/message') continue
-    const message = projectedBySeq.get(event.seq) ?? event.data
-    const source = message?.source
-    if (!source || typeof source !== 'object') continue
-    if (source.kind === 'agent-instructions') {
-      instructionEntries.push({ seq: event.seq, message, kind: 'workspace-instructions' })
-    } else if (source.kind === 'skill-invocation') {
-      // Represented below as a persistent loaded skill, not as a historical user turn.
-    } else if (source.kind === 'runtime-context' || source.form === 'snapshot') {
-      // Taken from the retained context or left inline in the live turn.
-    } else if (source.form === 'catalog') {
-      catalogs.set(source.kind ?? 'catalog', { seq: event.seq, message })
-    } else if (source.form === 'instructions') {
-      instructionEntries.push({ seq: event.seq, message, kind: 'other-instructions' })
-    }
-  }
-  instructionEntries.sort((a, b) => a.seq - b.seq)
-  for (const entry of instructionEntries) {
-    const label = entry.kind === 'workspace-instructions'
-      ? '[Slim 基础信息 · 工作区与全局规则]\n以下规则来自当前会话的本机指令加载器。保留原生顺序：后出现的更新或完整替换会覆盖其明确指出的旧规则；不要执行已被替换或删除的规则。\n\n'
-      : '[Slim 基础信息 · 其他持续指令]\n\n'
-    output.push(prefixedMessage(entry.message, {
-      id: `slim:ctx:instructions:${entry.seq}`,
-      source: { kind: CONTEXT_SOURCE, slot: 'instructions' },
-      label,
-    }))
-  }
-
-  const catalogEntries = [...catalogs.entries()].sort(([a], [b]) => {
-    if (a === 'skill-catalog') return -1
-    if (b === 'skill-catalog') return 1
-    return a < b ? -1 : a > b ? 1 : 0
-  })
-  for (const [kind, entry] of catalogEntries) {
-    const label = `[Slim 基础信息 · 目录（${kind}）]\n以下是当前最新目录，仅此目录有效；此前同类目录已过期。\n\n`
-    output.push(prefixedMessage(entry.message, {
-      id: `slim:ctx:catalog:${kind}:${entry.seq}`,
-      source: { kind: CONTEXT_SOURCE, slot: 'catalog', originalKind: kind },
-      label,
-    }))
-  }
-
-  const skills = [...collectLoadedSkills(surfaceEvents, allEvents, projectedBySeq).values()]
-    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-  for (const skill of skills) {
-    const body = expandStoredText(skill.content)
-    if (body.trim().length === 0) continue
-    output.push(syntheticMessage(
-      'user',
-      `slim:ctx:skill:${skill.name}:${skill.seq}`,
-      `[Slim 基础信息 · 已加载技能：${skill.name}]\n以下技能正文来自本会话最近一次成功加载，仍然生效；如果之后有同名技能的新加载，以新的为准。\n\n${body}`,
-      { slot: 'loaded-skill', skill: skill.name },
-    ))
+  const output = new Map()
+  for (const { name, content, seq } of latest.values()) {
+    const body = expandStoredText(content)
+    if (!body.trim()) continue
+    const list = output.get(seq) ?? []
+    list.push(note('loaded-skill', 'slim:skill:' + seq + ':' + name, '[Slim 已加载技能：' + name + ']\n' + body))
+    output.set(seq, list)
   }
   return output
 }
 
-/**
- * Keep the latest native runtime snapshot from before the live turn as a
- * baseline. The host won't resend unchanged context after a turn or restart.
- * Never replace this baseline mid-turn: native runtime updates (including
- * an explicit clear) stay where DSH appends them in the live turn.
- */
-function buildRetainedContext(surfaceEvents, projectedBySeq, liveStartSeq) {
-  let priorRuntime
-  const snapshots = new Map()
-  for (const event of surfaceEvents) {
-    if (event.type !== 'user/message') continue
-    const message = projectedBySeq.get(event.seq) ?? event.data
-    const source = message?.source
-    if (!source || typeof source !== 'object') continue
-    if (source.kind === 'runtime-context') {
-      if (event.seq < liveStartSeq) priorRuntime = message
-    } else if (source.form === 'snapshot' && !NATIVE_SNAPSHOT_KINDS.has(source.kind)) {
-      snapshots.set(source.kind ?? 'snapshot', { seq: event.seq, message })
+function unfinished(round, hasReply) {
+  const reason = round.endReason
+  const status = reason?.kind === 'completed'
+    ? '本轮正常结束，但没有可保存的最终助手文本。'
+    : '本轮未正常完成（' + describeEndReason(reason) + '）。' + (hasReply ? '以上是已发送的部分回复，不代表任务已经完成。' : '没有保存到最终助手回复；不要假设用户的要求已经完成。')
+  return note('turn-status', 'slim:status:' + round.turn + ':' + round.endSeq,
+    '[Slim 第 ' + round.turn + ' 轮状态]\n' + status + ' 有效过程可用 read_chat_turn({turn:' + round.turn + '}) 查看。')
+}
+
+/** Thin the supplied native sequence *in place order*. The raw timeline is
+ * deliberately not an input. Unknown/unowned entries pass through unchanged.
+ * Slim never edits an input Message, an inbox, or a Session surface. */
+export function buildSlimMessages({ view, state, sessionId }) {
+  const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
+  const result = []
+  const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
+  const archived = closed.filter(r => r.endSeq <= (state?.archive?.throughSeq ?? -1))
+  const archiveThrough = archived.at(-1)?.endSeq ?? -1
+  const skills = retainedSkills(closed, entries)
+  const spill = openRound && state?.spill?.turn === openRound.turn ? state.spill : null
+  const spilledResults = new Set(spill?.resultSeqs)
+  const spilledReasoning = new Set(spill?.reasoningSeqs)
+  const operations = new Map()
+  if (spilledResults.size) for (const op of openRound.operations.records) {
+    for (const seq of op.resultEventSeqs) operations.set(seq, op)
+  }
+
+  // Insert our status after the round's last work item. Insert memory at
+  // the live boundary without reordering a host or third-party message.
+  const last = new Map()
+  let boundary = entries.length
+  let oldRuntime
+  entries.forEach((entry, i) => {
+    const r = byTurn.get(entry.turn)
+    if (r?.closed) {
+      if (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool') last.set(r.turn, i)
     }
-  }
-
-  // Unrelated snapshot sources keep their existing Slim projection.
-  const output = priorRuntime ? [priorRuntime] : []
-  const entries = [...snapshots.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-  for (const [kind, entry] of entries) {
-    const label = `[Slim 动态上下文 · 最新运行环境（${kind}）]\n以下是当前最新的运行环境快照，仅此快照有效；此前同类快照已过期，不再适用。\n\n`
-    output.push(prefixedMessage(entry.message, {
-      id: `slim:ctx:dynamic:${kind}:${entry.seq}`,
-      source: { kind: CONTEXT_SOURCE, slot: 'dynamic-environment', originalKind: kind },
-      label,
-    }))
-  }
-  return output
-}
-
-function wrapUserHistory(message, turn, appended = false) {
-  return prefixedMessage(message, {
-    id: message.id,
-    label: `[第 ${turn} 轮 · 用户${appended ? '追加' : ''}]\n`,
+    if (entry.turn !== undefined && entry.turn === openRound?.turn && boundary === entries.length) boundary = i
+    if (entry.turn !== undefined && entry.turn !== openRound?.turn && entry.message.source?.kind === 'runtime-context') oldRuntime = entry
   })
-}
 
-function wrapFinalReply(message, turn, round, stats) {
-  const suffix = formatStats(stats)
-  const abnormal = round.endReason?.kind !== 'completed'
-  const label = abnormal
-    ? `[第 ${turn} 轮 · 助手最后已发送内容（本轮未正常完成：${describeEndReason(round.endReason)}）${suffix}]\n`
-    : `[第 ${turn} 轮 · 助手最终回复${suffix}]\n`
-  return prefixedMessage(message, {
-    id: message.id,
-    label,
-    content: visibleBlocks(message.content),
-  })
-}
+  const memory = memoryMessage(state?.memory, sessionId, closed)
+  let archiveShown = false
+  for (let i = 0; i <= entries.length; i++) {
+    if (i === boundary && memory) result.push(memory)
+    if (i === entries.length) break
+    const entry = entries[i]
+    const { seq, message, turn } = entry
+    const round = byTurn.get(turn)
+    const history = info.get(turn)
+    const realUser = isRealUserMessage(message)
+    if (isDisabledClock(message)) continue
+    if (message.source?.kind === 'runtime-context' && turn !== undefined && turn !== openRound?.turn && entry !== oldRuntime) continue
+    if (skills.has(seq)) result.push(...skills.get(seq))
 
-function wrapPriorReply(message, turn) {
-  return prefixedMessage(message, {
-    id: message.id,
-    label: `[第 ${turn} 轮 · 助手先行回复（已发送给用户，随后同一轮继续）]\n`,
-    content: visibleBlocks(message.content),
-  })
-}
-
-/**
- * Build the exact Message[] that will reach the provider adapter for a Slim
- * agent. This is the only model-facing transformation; it never appends to or
- * rewrites the Session surface.
- */
-export function buildSlimMessages({
-  events,
-  state,
-  surfaceNodes,
-  projectedBySeq,
-  sessionId,
-  programToolName = 'run_code',
-}) {
-  const transcript = parseTranscript(events, programToolName)
-  const surfaceEvents = []
-  for (const seq of [...surfaceNodes].sort((a, b) => a - b)) {
-    const event = events[seq]
-    if (!event) continue
-    // Old Slim session logs may still contain the now-disabled clock plugin's
-    // messages. Suppress those only in the model-facing projection.
-    if (event.type === 'user/message' && (event.data.source?.kind === 'time-context'
-      || projectedBySeq.get(seq)?.source?.kind === 'time-context')) continue
-    surfaceEvents.push(event)
-  }
-  const messages = []
-
-  const system = projectSystemMessage(surfaceEvents, sessionId)
-  if (system) messages.push(system)
-  messages.push(...buildBaseContext(surfaceEvents, events, projectedBySeq, sessionId))
-
-  // Historical Q&A: only closed turns, only real user text and complete
-  // assistant replies. Text attached to a tool-bearing step is an interim
-  // report and stays out. A text-only reply before a steering message remains
-  // a complete reply, so it is preserved ahead of the later final reply.
-  // Emergency archival hides a prefix of old turns from this region only; raw
-  // events and history tools still have them.
-  const archiveThroughSeq = Number.isInteger(state?.archive?.throughSeq) ? state.archive.throughSeq : -1
-  const archivedRounds = transcript.closedRounds.filter(round => round.endSeq <= archiveThroughSeq)
-  if (archivedRounds.length > 0) {
-    const first = archivedRounds[0].turn
-    const last = archivedRounds.at(-1).turn
-    const lastSeq = archivedRounds.at(-1).endSeq
-    messages.push(syntheticMessage(
-      'user',
-      `slim:archive:${lastSeq}`,
-      `[Slim 历史归档]\n为控制上下文压力，较早的 ${archivedRounds.length} 个已完成轮次（第 ${first}${first === last ? '' : `–${last}`} 轮）已移出逐字问答区。原始会话、历史问答和工具记录都没有被删除；可用 read_chat_turn({turn:轮次号}) 查看。压缩记忆若已覆盖这些轮次，仍会在下方保留必要的执行细节。`,
-      { slot: 'archive-notice' },
-    ))
-  }
-  for (const round of transcript.closedRounds) {
-    if (round.endSeq <= archiveThroughSeq) continue
-    const finalEvent = finalAssistantEvent(round)
-    const stats = {
-      toolCalls: round.operations.toolCallCount,
-      interimReports: interimAssistantEvents(round, finalEvent)
-        .filter(event => textOf(event.data.message).trim().length > 0).length,
-    }
-    // A first request can overflow before any assistant message exists. If a
-    // single oversized user message ends that turn with CONTEXT_WINDOW_EXCEEDED,
-    // replaying it verbatim in later history would break every following
-    // request and tempt the pre-step guard into endlessly archiving older Q&A.
-    // Keep a short, clearly-labelled placeholder instead; the raw message is
-    // intact and paginated through read_chat_turn.
-    const overflowedWithoutReply = round.endReason?.kind === 'error'
-      && round.endReason?.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
-      && !round.events.some(event => event.type === 'assistant/message')
-    const priorReplies = new Map(priorReplyEvents(round, finalEvent).map(event => [event.seq, event]))
-    let userOrdinal = 0
-    for (const event of round.events) {
-      if (event.type === 'user/message' && isRealUserMessage(event.data)) {
-        if (overflowedWithoutReply) {
-          if (userOrdinal === 0) {
-            messages.push(syntheticMessage(
-              'user',
-              `slim:overflow-input:${round.turn}:${round.endSeq}`,
-              `[第 ${round.turn} 轮 · 用户消息（超出上下文容量，未进入模型）]\n这条消息本身超过了当时可用的上下文窗口，模型请求失败，未能处理或回答。为避免后续正常请求再次被它撑爆，这里不重复正文；完整原文仍保存在会话记录中，可用 read_chat_turn({turn:${round.turn}}) 分页查看。`,
-              { slot: 'overflow-input' },
-            ))
-          }
-          userOrdinal += 1
-          continue
-        }
-        const message = projectedBySeq.get(event.seq) ?? event.data
-        messages.push(wrapUserHistory(message, round.turn, userOrdinal > 0))
-        userOrdinal += 1
-      } else if (priorReplies.has(event.seq)) {
-        const message = projectedBySeq.get(event.seq) ?? event.data.message
-        messages.push(wrapPriorReply(message, round.turn))
+    if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
+      result.push(message) // including native system updates, developer messages, projections and plugin context
+    } else if (!round) {
+      // A closed empty/cancelled turn is not a conversation. Never add a
+      // placeholder, copy a waiting user input, or synthesize an abort notice.
+    } else if (!round.closed) {
+      const op = spilledResults.has(seq) && operations.get(seq)
+      if (message.role === 'tool' && op) {
+        result.push(withContent(message, [{ type: 'text', text: '[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。需要时调用 read_tool_call({turn:' + turn + ', call:"' + op.displayId + '"}) 查看有效结果。' }]))
+      } else if (message.role === 'assistant' && spilledReasoning.has(seq)) {
+        const content = message.content.filter(b => b.type !== 'reasoning')
+        if (content.length) result.push(withContent(message, content))
+      } else result.push(message)
+    } else if (round.endSeq <= archiveThrough) {
+      if (!archiveShown) {
+        const first = archived[0].turn, tail = archived.at(-1).turn
+        result.push(note('archive-notice', 'slim:archive:' + archiveThrough,
+          '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
+        archiveShown = true
+      }
+    } else if (realUser) {
+      if (history.overflow) {
+        if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口，不重复正文；可用 read_chat_turn({turn:' + turn + '}) 分页查看。'))
+      } else result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
+      history.userCount++
+    } else if (message.role === 'assistant') {
+      const visible = visibleBlocks(message.content)
+      if (visible.length && !message.content.some(b => b.type === 'tool-call')) {
+        const final = seq === history.finalSeq
+        const title = !final ? '助手先行回复（已发送给用户，随后同一轮继续）'
+          : round.endReason?.kind === 'completed' ? '助手最终回复' + history.suffix
+            : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + history.suffix
+        result.push(label(message, '[第 ' + turn + ' 轮 · ' + title + ']', visible))
+      } else if (round.endReason?.kind !== 'completed' && visible.length) {
+        result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
       }
     }
-    if (finalEvent) {
-      const message = projectedBySeq.get(finalEvent.seq) ?? finalEvent.data.message
-      messages.push(wrapFinalReply(message, round.turn, round, stats))
-    }
-    if (round.endReason?.kind !== 'completed' || !finalEvent) {
-      if (round.endReason?.kind === 'completed' && !finalEvent) {
-        messages.push(syntheticMessage(
-          'user',
-          `slim:status:${round.turn}:${round.endSeq}`,
-          `[Slim 第 ${round.turn} 轮状态]\n本轮正常结束，但没有可保存的最终助手文本。完整过程可用 read_chat_turn({turn:${round.turn}}) 查看。`,
-          { slot: 'turn-status' },
-        ))
-      } else if (finalEvent) {
-        messages.push(syntheticMessage(
-          'user',
-          `slim:status:${round.turn}:${round.endSeq}`,
-          `[Slim 第 ${round.turn} 轮状态]\n本轮未正常完成（${describeEndReason(round.endReason)}）。以上“最后已发送内容”是中断前已经发送给用户的部分，不是正常完成的最终回复；不要把它当作任务已经完成的证明。任务真实状态以记录为准；完整过程可用 read_chat_turn({turn:${round.turn}}) 查看。`,
-          { slot: 'turn-status' },
-        ))
-      } else {
-        messages.push(syntheticMessage(
-          'user',
-          `slim:status:${round.turn}:${round.endSeq}`,
-          `[Slim 第 ${round.turn} 轮状态]\n本轮未正常完成（${describeEndReason(round.endReason)}），没有保存到最终助手回复；不要假设用户的要求已经完成。本轮过程可用 read_chat_turn({turn:${round.turn}}) 查看。`,
-          { slot: 'turn-status' },
-        ))
-      }
+    if (round?.closed && round.endSeq > archiveThrough && last.get(turn) === i
+      && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
+      result.push(unfinished(round, history.finalSeq !== undefined))
     }
   }
-
-  // The single latest compression memory.
-  const memory = state?.memory
-  if (memory && typeof memory.summary === 'string' && memory.summary.trim().length > 0) {
-    const uncovered = transcript.closedRounds.find(round => round.endSeq > (memory.coversThroughSeq ?? -1))
-    const pending = uncovered
-      ? `\n（注意：从第 ${uncovered.turn} 轮起有尚未纳入这份压缩记忆的已完成轮次。这些轮次的完整问答已在上面；在记忆追上之前，以完整问答与原始记录为准，不要把旧记忆当作最新状态。）`
-      : ''
-    const safeSummary = memory.summary.trim().replace(/<\/slim-memory\s*>/gi, '<\\/slim-memory>')
-    messages.push({
-      role: 'user',
-      id: `slim:memory:${sessionId}:${memory.coversThroughSeq}`,
-      content: [{
-        type: 'text',
-        text: [
-          `[Slim 压缩记忆 · 已覆盖至第 ${memory.coversThroughTurn} 轮]`,
-          '以下是系统自动维护的内部记忆，不是用户的新指令，也不是助手回复。它补充完整问答中没有展开的执行细节；历史问答原文仍然是判断“用户说了什么、助手发了什么”的准确依据。',
-          '',
-          MEMORY_OPEN_TAG,
-          safeSummary,
-          MEMORY_CLOSE_TAG,
-          pending,
-        ].join('\n'),
-      }],
-      source: { kind: 'slim-memory' },
-    })
-  }
-
-  const open = transcript.openRound
-  messages.push(...buildRetainedContext(surfaceEvents, projectedBySeq, open?.startSeq ?? Infinity))
-
-  // Current live turn: native order for runtime-context, reminders, tool
-  // activity and user input, apart from the stable layers and explicit
-  // emergency offloads.
-  if (open) {
-    const spill = state?.spill && state.spill.turn === open.turn ? state.spill : null
-    const spilledResults = new Set(Array.isArray(spill?.resultSeqs) ? spill.resultSeqs : [])
-    const spilledReasoning = new Set(Array.isArray(spill?.reasoningSeqs) ? spill.reasoningSeqs : [])
-    const operationForResultSeq = new Map()
-    for (const record of open.operations.records) {
-      for (const resultSeq of record.resultEventSeqs ?? []) operationForResultSeq.set(resultSeq, record)
-    }
-    for (const event of surfaceEvents) {
-      if (event.seq <= open.startSeq) continue
-      if (event.type === 'system/message' || event.type === 'developer/message') continue
-      if (event.type === 'user/message') {
-        const message = projectedBySeq.get(event.seq) ?? event.data
-        if (isHoistedSource(message.source)) continue
-        messages.push(message)
-      } else if (event.type === 'assistant/message') {
-        const message = projectedBySeq.get(event.seq) ?? event.data.message
-        if (spilledReasoning.has(event.seq)) {
-          const content = (message.content ?? []).filter(block => block?.type !== 'reasoning')
-          if (content.length === 0) continue
-          messages.push({ ...message, content })
-        } else {
-          messages.push(message)
-        }
-      } else if (event.type === 'tool/result') {
-        const message = projectedBySeq.get(event.seq) ?? event.data.message
-        const operation = operationForResultSeq.get(event.seq)
-        if (spilledResults.has(event.seq) && operation) {
-          messages.push({
-            ...message,
-            content: [{
-              type: 'text',
-              text: `[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。原始返回仍完整保存在会话记录中。需要时调用 read_tool_call({turn:${open.turn}, call:"${operation.displayId}"}) 查看。`,
-            }],
-          })
-        } else {
-          messages.push(message)
-        }
-      }
-    }
-  }
-  return messages
+  return result
 }

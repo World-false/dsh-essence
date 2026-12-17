@@ -4,21 +4,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { collectStreamText } from '../src/compression.js'
-import { buildSlimMessages } from '../src/context.js'
+import { renderFixture as buildSlimMessages, projectedFixture } from './helpers/projected.mjs'
 import { normalizeState } from '../src/controller.js'
 import { expandStoredText, spillInfoForContent } from '../src/describe.js'
 import { parseTranscript } from '../src/events.js'
 import { reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
 import { buildCompressionSystemPrompt } from '../src/prompts.js'
-import { historyDigestFor, emptyState } from '../src/store.js'
+import { proofsFor } from './helpers/memory-fixture.mjs'
+import { emptyState } from '../src/store.js'
 import { tempDir } from './helpers/host.mjs'
 
 function text(message) {
   return (message.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-test('system prompt consolidation follows native section replacement/retirement and hoists a PTC-loaded skill once', () => {
+test('Slim keeps native system update messages and instruction order and never hoists an unanchored PTC outcome', () => {
   const events = []
   const add = (type, data = {}) => {
     const event = { type, seq: events.length, data }
@@ -34,7 +35,7 @@ test('system prompt consolidation follows native section replacement/retirement 
   } })
   add('user/message', { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第一轮用户原话' }] })
   add('user/message', { id: 'ctx-rules', role: 'user', source: { kind: 'agent-instructions', form: 'instructions', baseline: true, baselineIdentity: 'b', changes: [] }, content: [{ type: 'text', text: 'RULE-BASELINE' }] })
-  // A real PTC skill load is recorded only as dispatch events; no direct tool/call exists.
+  // A log-only PTC outcome with no visible run_code parent is not evidence of an accessible skill.
   add('tool/ptc-dispatch', {
     rootCallId: 'program-1', parentCallId: 'program-1', subCallId: 'program-1:ptc:1', name: 'skill',
     arguments: { name: 'alpha' }, isError: false, content: [{ type: 'text', text: 'UNIQUE-PTC-SKILL-BODY' }],
@@ -74,17 +75,11 @@ test('system prompt consolidation follows native section replacement/retirement 
     programToolName: 'run_code',
   })
   const system = messages.filter(message => message.role === 'system')
-  assert.equal(system.length, 1)
-  const systemText = text(system[0])
-  assert.ok(systemText.includes('NEW-BASE-PROMPT'))
-  assert.ok(systemText.includes('NEW-SECTION-TEXT'))
-  assert.equal(systemText.startsWith('BASE-PROMPT'), false, 'the old base text must have been replaced, not concatenated')
-  assert.equal(systemText.includes('OLD-SECTION'), false)
-  assert.ok(messages.some(message => message.source?.kind === 'slim-context' && text(message).includes('RULE-BASELINE')))
-  const skillMessages = messages.filter(message => text(message).includes('UNIQUE-PTC-SKILL-BODY'))
-  assert.equal(skillMessages.length, 1)
-  assert.equal(skillMessages[0].source.slot, 'loaded-skill')
-  assert.match(text(skillMessages[0]), /已加载技能：alpha/)
+  // A provider can request in-history updates or combine sections itself.
+  // Slim must deliver both messages in their native positions, unchanged.
+  assert.deepEqual(system, events.filter(e => e.type === 'system/message').map(e => e.data.message))
+  assert.ok(messages.some(m => m.source?.kind === 'agent-instructions' && text(m) === 'RULE-BASELINE'))
+  assert.equal(messages.some(m => text(m).includes('UNIQUE-PTC-SKILL-BODY')), false)
   const historyUser = messages.find(message => text(message).startsWith('[第 1 轮 · 用户]'))
   const historyAssistant = messages.find(message => text(message).startsWith('[第 1 轮 · 助手最终回复]'))
   assert.ok(historyUser && historyAssistant)
@@ -207,7 +202,7 @@ test('compression prompt states retention priority, no-op copying, source-status
   assert.doesNotMatch(prompt, /^## 历史索引$/m)
 })
 
-test('memory and archive are bound to the exact raw prefix, so a same-seq/same-turn different branch is rejected', () => {
+test('memory and archive are bound to their effective input prefix, so a same-seq/same-turn different branch is rejected', () => {
   const branchEvents = content => [
     { type: 'turn/start', seq: 0, data: { turn: 1 } },
     { type: 'user/message', seq: 1, data: { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: content }] } },
@@ -215,7 +210,7 @@ test('memory and archive are bound to the exact raw prefix, so a same-seq/same-t
   ]
   const branchA = branchEvents('BRANCH-A-CONTENT')
   const branchB = branchEvents('BRANCH-B-CONTENT')
-  const digest = historyDigestFor(branchA, 2)
+  const digest = proofsFor(branchA).get(2)
   const rawState = {
     schema: 1,
     sessionId: 's',
@@ -226,13 +221,13 @@ test('memory and archive are bound to the exact raw prefix, so a same-seq/same-t
     archive: { throughTurn: 1, throughSeq: 2, historyDigest: digest },
     spill: null,
   }
-  const same = normalizeState(rawState, 's', branchA, null)
+  const same = normalizeState(rawState, 's', branchA, null, proofsFor(branchA))
   assert.equal(same.memory.summary, 'BRANCH-A-MEMORY')
   assert.equal(same.archive.throughSeq, 2)
-  const different = normalizeState(rawState, 's', branchB, null)
+  const different = normalizeState(rawState, 's', branchB, null, proofsFor(branchB))
   assert.equal(different.memory, null, 'same seq/turn on another history branch must not inherit memory')
   assert.equal(different.archive, null, 'same seq/turn on another history branch must not inherit archive')
-  const undocumented = normalizeState({ ...rawState, memory: { ...rawState.memory, historyDigest: undefined } }, 's', branchA, null)
+  const undocumented = normalizeState({ ...rawState, memory: { ...rawState.memory, historyDigest: undefined } }, 's', branchA, null, proofsFor(branchA))
   assert.equal(undocumented.memory, null, 'a legacy or forged memory without a matching prefix fingerprint is not trusted')
 })
 
@@ -360,7 +355,7 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
   surfaceNodes.push(ordinaryWrapperEvent.seq)
   projectedBySeq.set(ordinaryWrapperEvent.seq, ordinaryWrapperMessage)
 
-  // Surface node list order no longer matters: guard builds messages from it.
+  // Keep these append-only fixture nodes in the native surface order.
   surfaceNodes.sort((a, b) => a - b)
   let state = emptyState('session-guard-ptc')
   const ctl = {
@@ -374,7 +369,7 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
     },
   }
   const result = await reducePromptPressure(ctl, {
-    snapshot: { events, surfaceNodes, projectedBySeq },
+    snapshot: projectedFixture({ events, surfaceNodes, projectedBySeq }),
     targetSlimTokens: 100,
   })
   assert.equal(result.changed, true, 'the large ordinary run_code result should still be trimmed to make room')

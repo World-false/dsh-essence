@@ -6,6 +6,7 @@ import test from 'node:test'
 import { enqueueTurnCompression, maybeStartCatchup } from '../src/compression.js'
 import { makeController, normalizeState } from '../src/controller.js'
 import { normalizeConfig } from '../src/index.js'
+import { appendOnlySession, proofsFor } from './helpers/memory-fixture.mjs'
 import { SlimStore } from '../src/store.js'
 import { createHost, tempDir } from './helpers/host.mjs'
 
@@ -44,7 +45,7 @@ function echoTools() {
 function recoveryFixture(options = {}) {
   const events = []
   const calls = []
-  const session = { id: 'retry-fixture', snapshotEvents: () => events }
+  const session = appendOnlySession(events, 'retry-fixture')
   let persisted = null
   const store = { save: async (_, state) => { persisted = structuredClone(state) } }
   function appendTurn(turn, question = 'user question') {
@@ -60,7 +61,7 @@ function recoveryFixture(options = {}) {
   }
   function restart(outcome, overrides = {}) {
     const config = normalizeConfig({ compressionRetryDelayMs: 0, ...options, ...overrides })
-    const ctl = makeController({ session, config, logger: {}, store, state: normalizeState(persisted, session.id, events) })
+    const ctl = makeController({ session, config, logger: {}, store, state: normalizeState(persisted, session.id, events, null, proofsFor(events)) })
     ctl.ctx = { llm: {
       resolveModelInfo: async () => ({ context: { contextWindow: 1000000 } }),
       async *stream(request) {

@@ -5,9 +5,16 @@ import {
   CompressionHistoryRecorder,
   SlimHistoryService,
   SlimHistoryStore,
+  summaryDigestFor,
 } from '../src/compression-history.js'
-import { SlimStore } from '../src/store.js'
+import { captureEffective } from '../src/effective.js'
+import { effectiveDigests, SlimStore } from '../src/store.js'
 import { createHost, tempDir } from './helpers/host.mjs'
+
+// The recorder tests only exercise storage lifecycles; production signatures
+// are checked against real DSH projected history in the integration cases.
+const tag = seq => 'effective-v1:' + String(seq).padStart(64, '0')
+const fixtureProofs = (...seqs) => () => new Map(seqs.map(seq => [seq, tag(seq)]))
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 async function waitFor(predicate, { timeout = 5000, interval = 10 } = {}) {
@@ -28,7 +35,7 @@ function errorWithCode(message, code) {
 test('compression history recorder folds waiting, retrying, and success without storing memory in the index', async () => {
   const dir = tempDir(null, 'dsh-slim-history-recorder-')
   const store = new SlimHistoryStore(dir)
-  const recorder = new CompressionHistoryRecorder(store, 'session-recorder', {})
+  const recorder = new CompressionHistoryRecorder(store, 'session-recorder', {}, undefined, fixtureProofs(10))
 
   recorder.markWaiting(1, 10, 'turn', 1000)
   assert.equal(recorder.history.records[0].status, 'waiting')
@@ -64,23 +71,23 @@ test('compression history recorder folds waiting, retrying, and success without 
 test('cold history reads show transient states as interrupted, then the next recorder persists that recovery', async () => {
   const dir = tempDir(null, 'dsh-slim-history-recovery-')
   const store = new SlimHistoryStore(dir)
-  const recorder = new CompressionHistoryRecorder(store, 'session-recovery', {})
+  const recorder = new CompressionHistoryRecorder(store, 'session-recovery', {}, undefined, fixtureProofs(12))
   recorder.markWaiting(1, 12, 'turn', 1000)
   recorder.beginAttempt(1, 12, 'turn', { inputChars: 10 }, 1000)
   await recorder.chain
 
-  const cold = new SlimHistoryService(dir)
+  const cold = new SlimHistoryService(dir, fixtureProofs(12))
   assert.equal(cold.records('session-recovery').records[0].status, 'interrupted')
   assert.equal(cold.overview('session-recovery').active, false)
 
-  const recovered = new CompressionHistoryRecorder(store, 'session-recovery', {})
+  const recovered = new CompressionHistoryRecorder(store, 'session-recovery', {}, undefined, fixtureProofs(12))
   assert.equal(recovered.history.records[0].status, 'interrupted')
   assert.match(recovered.history.records[0].errorMessage, /DSH/)
   await recovered.chain
   assert.equal(store.load('session-recovery').records[0].status, 'interrupted')
 })
 
-test('existing memory sidecars remain visible without fabricating old compression history', async () => {
+test('legacy sidecars have no evidence of current visibility and cannot be displayed or fabricated', async () => {
   const dir = tempDir(null, 'dsh-slim-history-legacy-')
   await new SlimStore(dir).save('legacy-session', {
     schema: 1,
@@ -100,7 +107,8 @@ test('existing memory sidecars remain visible without fabricating old compressio
   const service = new SlimHistoryService(dir)
   assert.equal(service.overview('legacy-session').total, 0)
   assert.equal(service.records('legacy-session').records.length, 0)
-  assert.equal(service.current('legacy-session').memory.summary, '## 记忆\nLEGACY-MEMORY')
+  assert.equal(service.current('legacy-session').memory, null)
+  assert.equal(new SlimHistoryService(dir, fixtureProofs(7)).current('legacy-session').memory, null)
   assert.equal(service.summary('legacy-session', 7), null)
 })
 
@@ -110,6 +118,8 @@ test('metadata indexes stay small and full summaries are read only on demand', a
   const records = Array.from({ length: 500 }, (_, index) => ({
     turn: 500 - index,
     seq: 1000 - index,
+    historyDigest: tag(1000 - index),
+    summaryDigest: summaryDigestFor(index ? String(index) : '## 记忆\nONE-SUMMARY'),
     status: 'success',
     reason: 'turn',
     updatedAt: 1000 + index,
@@ -124,14 +134,16 @@ test('metadata indexes stay small and full summaries are read only on demand', a
     revision: 500 - index,
   }))
   await store.saveIndex('large-session', { schema: 1, sessionId: 'large-session', revision: 500, records })
-  const service = new SlimHistoryService(dir)
+  const service = new SlimHistoryService(dir, fixtureProofs(...records.map(r => r.seq)))
   const overview = service.overview('large-session')
   const listed = service.records('large-session')
   assert.equal(overview.total, 500)
   assert.equal(listed.records.length, 500)
   assert.equal('summary' in listed.records[0], false)
   assert.equal(service.summary('large-session', 1000), null)
-  await store.saveSummary('large-session', 1000, '## 记忆\nONE-SUMMARY')
+  await store.saveSummary('large-session', 1000, '## 记忆\nSTALE-FILE', tag(999))
+  assert.equal(service.summary('large-session', 1000), null, 'a stale body at the same seq cannot be paired with a new record')
+  await store.saveSummary('large-session', 1000, '## 记忆\nONE-SUMMARY', tag(1000))
   assert.equal(service.summary('large-session', 1000), '## 记忆\nONE-SUMMARY')
   assert.doesNotMatch(readFileSync(store.indexPath('large-session'), 'utf8'), /ONE-SUMMARY/)
 })
@@ -177,7 +189,8 @@ test('real compression commits persist one success record and full memory per ro
   }
   assert.match(store.readSummary('history-integration-1', history.records[0].seq), /MEMORY-2/)
   assert.doesNotMatch(readFileSync(store.indexPath('history-integration-1'), 'utf8'), /MEMORY-/)
-  const service = new SlimHistoryService(dir)
+  assert.equal(new SlimHistoryService(dir).current('history-integration-1').memory, null, 'a closed view without a native source fails closed')
+  const service = new SlimHistoryService(dir, () => effectiveDigests(captureEffective(handle.agent.session)))
   assert.match(service.current('history-integration-1').memory.summary, /MEMORY-2/)
 })
 

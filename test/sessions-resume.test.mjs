@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { normalizeState } from '../src/controller.js'
 import { parseTranscript } from '../src/events.js'
-import { historyDigestFor } from '../src/store.js'
+import { proofsFor } from './helpers/memory-fixture.mjs'
 import { createHost, tempDir } from './helpers/host.mjs'
 
 const sleep = ms => new Promise(resolveApp => setTimeout(resolveApp, ms))
@@ -229,54 +229,35 @@ test('restart during an aborted in-flight compression recovers by catch-up compr
 })
 
 test('local rewind/truncation invalidates future-anchored memory/archive and removes future turns from lookup', () => {
-  const events = [
-    { type: 'turn/start', seq: 0, data: { turn: 1 } },
-    { type: 'turn/end', seq: 1, data: { turn: 1, reason: { kind: 'completed' } } },
-    { type: 'turn/start', seq: 2, data: { turn: 2 } },
-    { type: 'turn/end', seq: 3, data: { turn: 2, reason: { kind: 'completed' } } },
-  ]
-  const full = parseTranscript(events)
-  assert.equal(full.byTurn.has(2), true)
-  const fullDigest = historyDigestFor(events, 3)
-  const rawState = {
-    schema: 1,
-    sessionId: 's',
-    memory: { coversThroughTurn: 2, coversThroughSeq: 3, summary: 'FUTURE-MEMORY', historyDigest: fullDigest, updatedAt: 1, generator: { provider: 'p', model: 'm' } },
-    archive: { throughTurn: 2, throughSeq: 3, historyDigest: fullDigest },
-    spill: { turn: 1, resultSeqs: [1], reasoningSeqs: [] },
+  const events = []
+  for (const turn of [1, 2]) {
+    const add = (type, data) => events.push({ type, seq: events.length, data })
+    add('turn/start', {turn})
+    add('user/message', { id: 'u' + turn, role: 'user', source: {kind:'user'}, content:[{type:'text',text:'question ' + turn}] })
+    add('turn/end', {turn, reason:{kind:'completed'}})
   }
-  const truncated = events.slice(0, 2) // rewind before turn 2 (still includes turn 1 end)
-  const normalized = normalizeState(rawState, 's', truncated, null)
-  assert.equal(normalized.memory, null, 'memory anchored on a future turn must be discarded')
-  assert.equal(normalized.archive, null, 'archive anchored on a future turn must be discarded')
-  assert.equal(normalized.spill, null, 'spill state from a closed/rewound turn must be discarded')
-  const afterRewind = parseTranscript(truncated)
-  assert.equal(afterRewind.byTurn.has(2), false, 'history lookup cannot reach a rolled-back future turn')
-  assert.deepEqual(afterRewind.closedRounds.map(round => round.turn), [1])
-  // A memory anchored on a still-existing turn end is kept.
-  const firstDigest = historyDigestFor(events, 1)
-  const firstEnd = {
-    ...rawState,
-    memory: { coversThroughTurn: 1, coversThroughSeq: 1, summary: 'VALID-MEMORY', historyDigest: firstDigest, updatedAt: 1, generator: { provider: 'p', model: 'm' } },
-    archive: { throughTurn: 1, throughSeq: 1, historyDigest: firstDigest },
+  const saved = turn => {
+    const seq = turn * 3 - 1, historyDigest = proofsFor(events).get(seq)
+    return { schema:1, sessionId:'s', memory:{coversThroughTurn:turn, coversThroughSeq:seq, historyDigest, summary:'VALID-MEMORY'},
+      archive:{throughTurn:turn, throughSeq:seq, historyDigest}, spill:{turn:turn, resultSeqs:[1],reasoningSeqs:[]} }
   }
-  const kept = normalizeState(firstEnd, 's', truncated, null)
-  assert.equal(kept.memory.summary, 'VALID-MEMORY')
-  assert.equal(kept.archive.throughTurn, 1)
-  // If a log is truncated but still contains the old anchor at the same seq with
-  // different content, the anchor type/turn check catches it.
-  const forged = events.slice(0, 2).map(event => ({ ...event }))
-  forged[1] = { type: 'turn/end', seq: 1, data: { turn: 99, reason: { kind: 'completed' } } }
-  assert.equal(normalizeState(firstEnd, 's', forged, null).memory, null)
-  // DSH fork/rewind children keep an inherited prefix verbatim but may later
-  // contain different content at the same seq/turn positions. The digest must
-  // reject memory from the other branch even when anchor type and turn match.
-  const otherBranch = [{ type: 'turn/end', seq: 0, data: { turn: 1, reason: { kind: 'completed' } } },
-    { type: 'turn/end', seq: 1, data: { turn: 1, reason: { kind: 'completed' } }, marker: 'different branch' }]
-  const branchNormalized = normalizeState(firstEnd, 's', otherBranch, null)
-  assert.equal(branchNormalized.memory, null)
-  assert.equal(branchNormalized.archive, null)
-  assert.equal(normalizeState(firstEnd, 's', events.slice(0, 2), null).memory.summary, 'VALID-MEMORY', 'the matching inherited prefix remains compatible')
+  const full = saved(2), first = saved(1), truncated = events.slice(0, 3)
+  const normalize = (s, ev) => normalizeState(s, 's', ev, null, proofsFor(ev))
+  const rewound = normalize(full, truncated)
+  assert.equal(rewound.memory, null)
+  assert.equal(rewound.archive, null)
+  assert.equal(rewound.spill, null)
+  assert.deepEqual(parseTranscript(truncated).closedRounds.map(r => r.turn), [1])
+  const inherited = normalize(first, truncated)
+  assert.equal(inherited.memory.summary, 'VALID-MEMORY')
+  assert.equal(inherited.archive.throughTurn, 1)
+  const fork = structuredClone(truncated)
+  fork[1].data.content[0].text = 'different same-seq branch'
+  assert.equal(normalize(first, fork).memory, null)
+  assert.equal(normalize(first, fork).archive, null)
+  const wrongEnd = structuredClone(truncated)
+  wrongEnd[2].data.turn = 99
+  assert.equal(normalize(first, wrongEnd).memory, null)
 })
 
 test('restart catches up three uncovered rounds as three serial per-round tasks and preserves cumulative memory', async t => {

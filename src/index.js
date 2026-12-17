@@ -11,10 +11,11 @@ import {
   startCompressionWorker,
 } from './compression.js'
 import { makeController, normalizeState } from './controller.js'
-import { parseTranscript } from './events.js'
-import { captureProjection, estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
+import { captureEffective } from './effective.js'
+import { installRequestView } from './request-view.js'
+import { estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
 import { SLIM_POLICY_TEXT } from './prompts.js'
-import { SlimStore } from './store.js'
+import { effectiveDigests, SlimStore } from './store.js'
 import { resolveStorageDir } from './storage-dir.js'
 import { CompressionHistoryRecorder, SlimHistoryService } from './compression-history.js'
 import { registerSlimTools } from './tools.js'
@@ -202,7 +203,7 @@ export function apply(ctx, inputConfig = {}) {
     ctl.detached.abort()
     ctl.unregisterHistoryLive?.()
     ctl.unregisterHistoryLive = null
-    ctl.unpatchDeriveMessages()
+    ctl.restoreRequestView?.()
     abortCompression(ctl)
     if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
     bySession.delete(ctl.session)
@@ -212,33 +213,37 @@ export function apply(ctx, inputConfig = {}) {
     if (!isSlimAgent(agent)) return
     const session = agent.session
     if (bySession.has(session)) return
-    const events = session.snapshotEvents()
-    const transcript = parseTranscript(events, config.programToolName)
+    const { events, transcript } = captureEffective(session, config.programToolName, session.deriveMessages())
     let raw = store.load(session.id)
     let adopted = false
     if (!raw && session.header?.parentSession) {
       raw = store.load(session.header.parentSession)
       adopted = raw !== null
     }
-    const state = normalizeState(raw, session.id, events, transcript.openRound)
+    const state = normalizeState(raw, session.id, events, transcript.openRound, effectiveDigests(transcript))
     const existing = controllers.get(session.id)
     if (existing) detachController(existing)
-    const ctl = makeController({ agent, session, store, config, logger: ctx.logger, state })
+    const ctl = makeController({
+      agent, session, store, config, logger: ctx.logger, state,
+      rejectedMemorySeq: !adopted && !state.memory ? raw?.memory?.coversThroughSeq : undefined,
+    })
     ctl.ctx = ctx
     const history = getHistory()
-    ctl.history = new CompressionHistoryRecorder(history.store, session.id, ctx.logger, () => ctl.state.memory)
+    ctl.detached = new AbortController()
+    ctl.restoreRequestView = installRequestView(ctl)
+    ctl.history = new CompressionHistoryRecorder(history.store, session.id, ctx.logger, () => ctl.refresh().memory, () => ctl.digests())
+    if (!adopted && raw?.memory && !state.memory) ctl.refresh()
     ctl.unregisterHistoryLive = history.registerLive(session.id, {
       snapshot: () => ctl.history.snapshot(),
     })
-    ctl.detached = new AbortController()
+    ctl.lastGeneration = session.surface.contentGeneration
     ctl.overflowRetries = 0
     ctl.overflowTrial = null
-    ctl.patchDeriveMessages()
     controllers.set(session.id, ctl)
     bySession.set(session, ctl)
-    if (adopted && (state.memory || state.archive)) {
+    if ((adopted && (state.memory || state.archive)) || (!adopted && raw && ((raw.memory && !ctl.state.memory) || (raw.archive && !ctl.state.archive) || (raw.compression?.retry && !ctl.state.compression.retry)))) {
       void ctl.mutate(current => ({ ...current })).catch((error) => {
-        ctx.logger?.warn?.(`dsh-slim: adopted parent state could not be saved for ${session.id}: ${String(error)}`)
+        ctx.logger?.warn?.(`dsh-slim: validated state could not be saved for ${session.id}: ${String(error)}`)
       })
     }
     queueMicrotask(() => {
@@ -339,10 +344,21 @@ export function apply(ctx, inputConfig = {}) {
     }
     const ctl = bySession.get(session)
     if (!ctl || ctl.disposed) return
+    // rc.3 increments this for a replace or a message projection, not for
+    // ordinary appended messages. Do not wait for the next user prompt to
+    // revoke a published summary or the lease of an in-flight compressor.
+    const generation = session.surface.contentGeneration
+    if (generation !== ctl.lastGeneration) {
+      ctl.lastGeneration = generation
+      ctl.refresh()
+      queueMicrotask(() => {
+        if (!ctl.disposed) void maybeStartCatchup(ctl)
+      })
+    }
     if (event.type === 'assistant/message') {
       ctl.overflowRetries = 0
       ctl.overflowTrial = null
-    } else if (event.type === 'turn/end' && event.data?.reason?.kind === 'completed') {
+    } else if (event.type === 'turn/end') {
       ctl.overflowRetries = 0
       void enqueueTurnCompression(ctl, event.data.turn, event.seq)
     }
@@ -373,17 +389,10 @@ export function apply(ctx, inputConfig = {}) {
       const toolsKnown = sameRoute && Array.isArray(header?.tools)
       const toolsTokens = toolsKnown ? estimateToolsTokens(header.tools) : config.coldStartToolsReserveTokens
       const extraTokens = estimateMessagesTokens(decision.messages) + toolsTokens
-      const projected = buildSlimMessages({
-        events: agent.session.snapshotEvents(),
-        state: ctl.state,
-        surfaceNodes: agent.session.surface.nodes,
-        projectedBySeq: captureProjection(agent.session, agent.session.deriveEventMessage).projectedBySeq,
-        sessionId: agent.session.id,
-        programToolName: config.programToolName,
-      })
+      const snapshot = captureEffective(agent.session, config.programToolName)
+      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id })
       const promptEstimate = estimateMessagesTokens(projected) + extraTokens
       if (promptEstimate <= routeBudget.budget) return decision
-      const snapshot = captureProjection(agent.session, agent.session.deriveEventMessage)
       const result = await reducePromptPressure(ctl, {
         snapshot,
         targetSlimTokens: routeBudget.budget - extraTokens,
@@ -424,8 +433,8 @@ export function apply(ctx, inputConfig = {}) {
       const fullPromptTarget = Number.isFinite(window)
         ? Math.max(0, Math.floor(window) - reserve - config.safetyTokens)
         : 0
-      const snapshot = captureProjection(agent.session, agent.session.deriveEventMessage)
-      const before = ctl.state
+      const snapshot = captureEffective(agent.session, config.programToolName)
+      const before = ctl.refresh(snapshot)
       const result = await reducePromptPressure(ctl, {
         snapshot,
         targetSlimTokens: fullPromptTarget - toolsTokens,

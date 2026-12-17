@@ -1,0 +1,188 @@
+// Focused contract tests with the actual rc.3 Cordis Session implementation.
+// Synthetic events only: no model backend, user logs, credentials or network.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { captureEffective, registerNativeSource } from '../src/effective.js'
+import { buildCompressionMaterial, formatCallDetail, formatTurnOverview } from '../src/history.js'
+import { createHost } from './helpers/host.mjs'
+
+async function openSession(t) {
+  const h = await createHost({slim:false})
+  const handle=await h.ctx.agents.create({sessionId:'effective-fixture',agentOptions:{provider:'fake',model:'fixture'}})
+  t.after(async()=>{await handle.dispose(); await h.dispose()})
+  const s=handle.agent.session
+  let next=0
+  const text = s=>[{type:'text',text:s}]
+  const model=content=>({role:'assistant',id:'a-'+(++next),source:{kind:'model',provider:'fake',model:'fixture'},content})
+  const user=(s,kind='user')=>h.createUserMessage({source:{kind},content:text(s)})
+  const opts={surfaceOp:'append'}
+  const addUser=(s1,kind)=>s.append('user/message',user(s1,kind),opts)
+  const assistant=(turn,step,content,extra={})=>s.append('assistant/message',{turn,step,stream:[],message:model(content),...extra},opts)
+  const start=turn=>s.append('turn/start',{turn})
+  const end=(turn,kind='completed')=>s.append('turn/end',{turn,reason:kind==='aborted'?{kind,reason:{kind:'user'}}:{kind}})
+  const replace=(first,last,type,data,extra=[])=>{
+    const slots=[...s.surface.nodes], a=slots.indexOf(first.seq), b=slots.indexOf(last.seq)
+    assert.ok(a>=0 && b>=a)
+    return s.append(type,data,{surfaceOp:{op:'replace',startSeq:first.seq,endSeq:last.seq},sourceEventSeqs:[...new Set([...extra,...slots.slice(a,b+1)])]})
+  }
+  const take=()=>captureEffective(s,'run_code',s.deriveMessages())
+  return {s,text,user,addUser,assistant,start,end,replace,take}
+}
+
+test('nested positional replacements after turn/end and across turns belong to their surface slot, never to a cited or later turn', async t=>{
+  const {s,user,addUser,assistant,start,end,replace,take,text}=await openSession(t)
+  const context=addUser('ENV_ORIGINAL','fixture-env')
+  const boundary=start(1), old=addUser('OLD_A'), a=assistant(1,1,text('OLD_B')); end(1)
+  start(2); const other=addUser('Q2'); assistant(2,1,text('A2')); end(2)
+  const checkpoint=replace(context,a,'user/message',user('FIRST_REPLACEMENT','extension-checkpoint'),[other.seq])
+  let view=take()
+  assert.deepEqual(view.transcript.rounds.map(r=>r.turn),[1,2])
+  assert.match(formatTurnOverview(view.transcript.byTurn.get(1)),/原生替换上下文（不是用户原话）：\nFIRST_REPLACEMENT/)
+  assert.doesNotMatch(buildCompressionMaterial(view.transcript.rounds).join(''),/ENV_ORIGINAL|OLD_A|OLD_B/)
+  // Replace the already-replaced interval plus Q2, but deliberately cite a
+  // trace event too. Neither the cited event nor its payload grants access.
+  replace(checkpoint,other,'user/message',user('SECOND_CHECKPOINT','unrelated-context'),[boundary.seq,old.seq])
+  view=take()
+  assert.deepEqual(view.entries.filter(x=>x.message.role==='user').map(x=>[x.turn,x.message.content[0].text]),[[1,'SECOND_CHECKPOINT']])
+  assert.equal(view.transcript.byTurn.get(2).events.find(e=>e.type==='user/message'),undefined)
+  assert.doesNotMatch(buildCompressionMaterial(view.transcript.rounds).join(''),/FIRST_REPLACEMENT|OLD_A|OLD_B|Q2/)
+  assert.equal(s.snapshotEvents().find(e=>e.seq===old.seq).data.content[0].text,'OLD_A')
+})
+
+test('latest upstream same-ID content, reordering and removal drive every index; unknown inserted messages are not fabricated user turns', async t=>{
+  const {s,addUser,assistant,start,end,text}=await openSession(t)
+  start(1);const first=addUser('FIRST_OLD'); const second=addUser('SECOND'); assistant(1,1,text('FINAL')); end(1)
+  const native=s.deriveMessages(), [a,b,final]=native
+  const extra={role:'user',id:'detached-foreign',source:{kind:'third-party'},content:text('INJECTED')}
+  let incoming=[extra,b,{...a,content:text('FIRST_NEW')},final]
+  let reads=0
+  const clear=registerNativeSource(s,()=>{reads++;return [...incoming]})
+  try {
+    let v=captureEffective(s)
+    assert.deepEqual(v.entries.map(e=>e.seq),[undefined,second.seq,first.seq,v.entries.at(-1).seq])
+    assert.deepEqual(v.transcript.byTurn.get(1).events.map(e=>e.type==='user/message'?e.data.content[0].text:e.data.message.content[0].text),['SECOND','FIRST_NEW','FINAL'])
+    let overview=formatTurnOverview(v.transcript.byTurn.get(1))
+    assert.ok(overview.indexOf('SECOND')<overview.indexOf('FIRST_NEW'))
+    assert.doesNotMatch(overview,/INJECTED|FIRST_OLD/)
+    const unchanged=s.seq; incoming=[final,b]
+    v=captureEffective(s)
+    assert.equal(s.seq,unchanged); assert.equal(reads,2)
+    overview=formatTurnOverview(v.transcript.byTurn.get(1))
+    assert.doesNotMatch(overview,/FIRST_OLD|FIRST_NEW/)
+    assert.ok(overview.indexOf('FINAL')<overview.indexOf('SECOND'))
+    incoming=[...native]
+    const firstCapture=captureEffective(s), secondCapture=captureEffective(s)
+    assert.equal(reads,4,'upstream is consulted even on a cache hit')
+    assert.equal(firstCapture,secondCapture,'same frozen rc.3 session prefix and same native identities can be reused')
+    incoming=[{...a,content:text('CHANGING')},b,final]
+    const x=captureEffective(s); incoming[0].content[0].text='CHANGED_IN_PLACE'
+    const y=captureEffective(s)
+    assert.notEqual(x,y,'never cache unknown mutable wrapper output')
+    assert.match(formatTurnOverview(y.transcript.byTurn.get(1)),/CHANGED_IN_PLACE/)
+  } finally { clear() }
+})
+
+test('changed root args/results and hidden parents cannot authorize log-only PTC children or expose retired raw error reasons',async t=>{
+  const {s,addUser,assistant,start,end,replace,take,text}=await openSession(t)
+  start(1);addUser('run')
+  const mk=(id,code,step)=>{
+    const args=JSON.stringify({code}), root=assistant(1,step,[{type:'tool-call',id,name:'run_code',arguments:args}])
+    const begin=s.append('tool/call',{turn:1,step,callId:id,name:'run_code',arguments:args})
+    const nested={rootCallId:id,parentCallId:id,subCallId:id+'-n',name:'echo',arguments:{value:'PRIVATE_NESTED_'+step}}
+    s.append('tool/ptc-dispatch-start',nested); s.append('tool/ptc-dispatch',{...nested,isError:false,content:text('PRIVATE_CHILD_'+step)})
+    const message={role:'tool',id:'r'+step,toolCallId:id,source:{kind:'tool',callId:id},isError:true,content:text('OLD_RESULT_'+step)}
+    const result=s.append('tool/result',{turn:1,step,message,error:{name:'Test',code:'FAIL',reason:'PRIVATE_ERROR_'+step}},{surfaceOp:'append',sourceEventSeqs:[begin.seq]})
+    return {root,result}
+  }
+  const p1=mk('same-id','ORIGINAL_ARGS',1),p2=mk('same-id','SURVIVING_ARGS',2); end(1)
+  const before=take().transcript.byTurn.get(1)
+  assert.deepEqual(before.operations.records.map(op=>op.displayId),['P1','001','P2','002'])
+  assert.match(formatCallDetail(before,before.operations.byDisplayId.get('001')),/PRIVATE_CHILD_1/)
+  assert.match(formatCallDetail(before,before.operations.byDisplayId.get('002')),/PRIVATE_CHILD_2/)
+  assert.match(formatCallDetail(before,before.operations.byDisplayId.get('P1')),/PRIVATE_ERROR_1/)
+  replace(p1.result,p1.result,'tool/result',{...p1.result.data,message:{...p1.result.data.message,content:text('SAFE_REPLACED')}})
+  const round=take().transcript.byTurn.get(1)
+  assert.deepEqual(round.operations.records.map(op=>op.kind),['direct','direct','ptc'])
+  const changed=formatCallDetail(round,round.operations.byDisplayId.get('P1'))
+  assert.match(changed,/SAFE_REPLACED/)
+  assert.doesNotMatch(changed,/PRIVATE_ERROR_1|OLD_RESULT_1/)
+  assert.doesNotMatch(buildCompressionMaterial([round]).join(''),/PRIVATE_CHILD_1|PRIVATE_NESTED_1/)
+  const native=s.deriveMessages()
+  // Upper transformation retains the second assistant's identity and the call
+  // ID, but changes the program. Raw arguments and old children stay hidden.
+  const projected=native.map(m=>m.id===p2.root.data.message.id?{...m,content:[{...m.content[0],arguments:'{"code":"SAFE_ARGS"}'}]}:m)
+  const after=captureEffective(s,'run_code',projected).transcript.byTurn.get(1)
+  assert.equal(after.operations.records.filter(op=>op.kind==='ptc').length,0)
+  const mat=buildCompressionMaterial([after]).join('')
+  assert.match(mat,/SAFE_ARGS/); assert.doesNotMatch(mat,/PRIVATE_CHILD_2|SURVIVING_ARGS/)
+  // Removing only the caller cannot mint a record from a surviving log start
+  // or its native orphan result.
+  const orphan=captureEffective(s,'run_code',native.filter(m=>m.id!==p2.root.data.message.id)).transcript.byTurn.get(1)
+  assert.deepEqual(orphan.operations.records.map(op=>op.displayId),['P1'])
+})
+
+test('empty interruption, admitted-only cancellation, visible partial, original input error and steering are distinguished',async t=>{
+  const {s,addUser,assistant,start,end,take,text}=await openSession(t)
+  start(1);end(1,'aborted')
+  start(2);addUser('NEVER_PROCESSED');end(2,'aborted')
+  start(3);addUser('PERSIST_QUESTION');assistant(3,1,text('DELIVERED_PREFIX'),{interrupted:true});end(3,'aborted')
+  start(4);addUser('FITS_HISTORY_ONLY');end(4,'error')
+  start(5);addUser('STEERING_A');addUser('STEERING_B');end(5,'aborted')
+  start(6);addUser('DISPATCHED_REASONING_ONLY');assistant(6,1,[{type:'reasoning',text:'PRIVATE_REASONING'}],{interrupted:true});end(6,'aborted')
+  start(7);addUser('DISPATCHED_NO_PREFIX');s.append('assistant/attempt',{turn:7,step:1,stream:[]});end(7,'aborted')
+  start(8);addUser('ONLY_FOREIGN_CONTEXT','synthetic-source');s.append('assistant/attempt',{turn:8,step:1,stream:[]});end(8,'aborted')
+  start(9)
+  const {transcript}=take()
+  assert.deepEqual(transcript.closedRounds.map(r=>r.turn),[3,4,5,6,7])
+  assert.equal(transcript.openRound.turn,9)
+  const material=buildCompressionMaterial(transcript.closedRounds).join('')
+  assert.match(material,/DELIVERED_PREFIX/); assert.match(material,/FITS_HISTORY_ONLY/); assert.match(material,/STEERING_A/)
+  assert.match(material,/DISPATCHED_REASONING_ONLY/); assert.match(material,/DISPATCHED_NO_PREFIX/)
+  assert.doesNotMatch(material,/NEVER_PROCESSED|ONLY_FOREIGN_CONTEXT|PRIVATE_REASONING/)
+})
+
+test('a missing native projection contract never falls back to snapshotEvents()',()=>{
+  assert.throws(()=>captureEffective({snapshotEvents(){throw Error('must not read raw bodies')}}),/不回退/)
+})
+
+
+test('withdrawn text cannot reenter from a free-form turn-end diagnostic, and an inherited disabled clock is not dialogue',async t=>{
+  const {s,addUser,assistant,start,end,replace,take,text,user}=await openSession(t)
+  start(1);const q=addUser('WITHDRAWN_IN_DIAGNOSTIC');assistant(1,1,text('VISIBLE_PREFIX'),{interrupted:true})
+  s.append('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'hook',reason:'WITHDRAWN_IN_DIAGNOSTIC'}}})
+  replace(q,q,'user/message',user('NO_CLOCK_IN_HISTORY','time-context'))
+  start(2);addUser('ACTUAL_DATE: 2026-01-02');end(2)
+  const {transcript}=take()
+  const mat=buildCompressionMaterial(transcript.closedRounds).join('')
+  assert.match(mat,/VISIBLE_PREFIX/); assert.match(mat,/被扩展中止/); assert.match(mat,/ACTUAL_DATE: 2026-01-02/)
+  assert.doesNotMatch(mat,/NO_CLOCK_IN_HISTORY|WITHDRAWN_IN_DIAGNOSTIC/)
+  assert.doesNotMatch(formatTurnOverview(transcript.byTurn.get(1)),/NO_CLOCK_IN_HISTORY|WITHDRAWN_IN_DIAGNOSTIC/)
+})
+
+
+test('a changed checkpoint or partial result rewrite cannot launder old read_chat_turn output',async t=>{
+  const {s,addUser,assistant,start,end,take,text,user,replace}=await openSession(t)
+  const before=addUser('out of turn','third-party-context')
+  start(1);addUser('Original question');const a=assistant(1,1,text('Original answer'));end(1)
+  const first=replace(before,a,'user/message',user('CHECKPOINT_BEFORE','other-source'))
+  const basis=take().transcript.lookupBasis
+  start(2);addUser('read current history')
+  assistant(2,1,[{type:'tool-call',id:'old-lookup',name:'read_chat_turn',arguments:'{"turn":1}'}])
+  const beg=s.append('tool/call',{turn:2,step:1,name:'read_chat_turn',arguments:'{"turn":1}',callId:'old-lookup'})
+  const result=s.append('tool/result',{turn:2,step:1,meta:{slimHistoryBasis:basis},message:{role:'tool',
+    id:'lookup-result',toolCallId:'old-lookup',source:{kind:'tool',callId:'old-lookup'},content:text('Saw CHECKPOINT_BEFORE')}},
+    {surfaceOp:'append',sourceEventSeqs:[beg.seq]})
+  assistant(2,2,text('done'));end(2)
+  let round=take().transcript.byTurn.get(2)
+  assert.match(formatCallDetail(round,round.operations.byDisplayId.get('001')),/Saw CHECKPOINT_BEFORE/)
+  replace(first,first,'user/message',user('CHECKPOINT_AFTER','other-source'))
+  replace(result,result,'tool/result',{...result.data,message:{...result.data.message,content:text('Saw CHECKPOINT_BEFORE; partial rewrite')}})
+  const {transcript,entries}=take()
+  round=transcript.byTurn.get(2)
+  assert.notEqual(transcript.lookupBasis,basis)
+  assert.doesNotMatch(formatCallDetail(round,round.operations.byDisplayId.get('001')),/CHECKPOINT_BEFORE/)
+  assert.match(buildCompressionMaterial(transcript.closedRounds).join(''),/CHECKPOINT_AFTER/)
+  assert.doesNotMatch(buildCompressionMaterial(transcript.closedRounds).join(''),/CHECKPOINT_BEFORE/)
+  assert.doesNotMatch(JSON.stringify(entries.map(e=>e.message)),/CHECKPOINT_BEFORE/)
+  assert.match(JSON.stringify(s.snapshotEvents()),/CHECKPOINT_BEFORE/)
+})

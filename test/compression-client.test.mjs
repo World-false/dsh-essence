@@ -154,7 +154,7 @@ test('a partial refresh failure retries the uncommitted list revision on opening
   data = dataset([record(2), record(1)])
   failCurrent = true
   await view.poll()
-  assert.match(view.text(), /覆盖至第 1 轮.*共 1 条/s, 'failure preserves the preceding consistent view')
+  assert.doesNotMatch(view.text(), /MEMORY-1/, 'a known changed version must not remain readable during a failed refresh')
   await view.poll()
   assert.match(view.text(), /覆盖至第 2 轮.*MEMORY-2.*共 2 条/s)
   assert.equal(view.nodes().filter(node => /展开第 . 轮压缩记录/.test(node.props?.['aria-label'] ?? '')).length, 2)
@@ -216,4 +216,26 @@ test('automatic and manual successes show the prior failure without current-erro
   await view.click('展开第 1 轮压缩记录')
   assert.match(view.text(), /失败原因 CURRENT-FAILURE/)
   assert.ok(view.nodes().some(node => node.props?.className === 'slim-cv-error' && textOf(node) === 'CURRENT-FAILURE'))
+})
+
+test('same-seq regenerated summary cannot expose old display or copy text during a pending new read', async () => {
+  let data = dataset([record(1, { historyDigest: 'evidence-before' })])
+  let resolveNew, latest = false
+  const view = mountCompressionView(method => {
+    if (method !== 'compressionSummary') return ok(data[method])
+    if (!latest) return ok({ summary: 'PREVIOUS-COPIED-SUMMARY' })
+    return new Promise(resolve => { resolveNew = resolve })
+  })
+  await view.settle()
+  await view.click('展开第 1 轮压缩记录')
+  assert.match(view.text(), /PREVIOUS-COPIED-SUMMARY/)
+  latest = true
+  data = dataset([record(1, { historyDigest: 'different-evidence' })]) // same numeric row revision
+  data.compressionOverview.revision = data.compressionRecords.revision = 2
+  await view.poll()
+  assert.doesNotMatch(view.text(), /PREVIOUS-COPIED-SUMMARY/)
+  assert.ok(!view.nodes().some(n => n.props?.text === 'PREVIOUS-COPIED-SUMMARY'), 'no stale copy button')
+  resolveNew(ok({ summary: 'REGENERATED-CLEAN-SUMMARY' }))
+  await view.settle()
+  assert.match(view.text(), /REGENERATED-CLEAN-SUMMARY/)
 })

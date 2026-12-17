@@ -1,6 +1,5 @@
 import { buildSlimMessages } from './context.js'
-import { parseTranscript } from './events.js'
-import { historyDigestFor } from './store.js'
+import { effectiveDigests } from './store.js'
 
 const CJK = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/
 
@@ -71,24 +70,6 @@ export function promptBudgetForRoute(info, config, preferredMaxTokens) {
   return { window, reserve, budget, safety }
 }
 
-/**
- * Capture one coherent projection snapshot for synchronous planning and for
- * the actual request that follows the pre-step hook.
- */
-export function captureProjection(session, originalDeriveEventMessage) {
-  const events = session.snapshotEvents()
-  const surfaceNodes = [...session.surface.nodes]
-  const projectedBySeq = new Map()
-  for (const seq of surfaceNodes) {
-    const event = events[seq]
-    if (!event) continue
-    if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'tool/result') continue
-    const message = originalDeriveEventMessage.call(session, event)
-    if (message) projectedBySeq.set(seq, message)
-  }
-  return { events, surfaceNodes, projectedBySeq }
-}
-
 // Raw logs keep the names recorded when the call ran. Protect both the current
 // tools and the earlier names so an existing session's retrieval results stay
 // readable under pressure after this rename.
@@ -118,18 +99,11 @@ function isHistoryQueryRecord(record) {
  * assistant messages. Visible text and tool-call pairing stay intact.
  */
 export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, minimalCut = false }) {
-  const { events, surfaceNodes, projectedBySeq } = snapshot
-  const transcript = parseTranscript(events, ctl.config.programToolName)
-  const surfaceSet = new Set(surfaceNodes)
+  const { transcript, entries } = snapshot
+  const projected = new Map(entries.filter(item => item.seq !== undefined).map(item => [item.seq, item.message]))
+  const digests = effectiveDigests(transcript)
   const target = Math.max(0, Math.floor(targetSlimTokens))
-  const messagesForState = state => buildSlimMessages({
-    events,
-    state,
-    surfaceNodes,
-    projectedBySeq,
-    sessionId: ctl.session.id,
-    programToolName: ctl.config.programToolName,
-  })
+  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id })
   const tokenCount = state => estimateMessagesTokens(messagesForState(state))
 
   const result = await ctl.mutate((original) => {
@@ -149,11 +123,9 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       for (const record of open.operations.records) {
         if (isHistoryQueryRecord(record)) continue
         for (const seq of record.resultEventSeqs ?? []) {
-          if (existingResults.has(seq) || !surfaceSet.has(seq)) continue
-          const event = events[seq]
-          if (event?.type !== 'tool/result') continue
-          const message = projectedBySeq.get(seq) ?? event.data.message
-          if (!message) continue
+          if (existingResults.has(seq)) continue
+          const message = projected.get(seq)
+          if (message?.role !== 'tool') continue
           const placeholder = {
             role: 'tool',
             id: message.id,
@@ -172,9 +144,8 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
     if (open) {
       const existingReasoning = new Set(baseSpill?.reasoningSeqs ?? [])
       for (const event of open.events) {
-        if (event.type !== 'assistant/message' || !surfaceSet.has(event.seq) || existingReasoning.has(event.seq)) continue
-        if (event.seq <= open.startSeq) continue
-        const message = projectedBySeq.get(event.seq) ?? event.data.message
+        if (event.type !== 'assistant/message' || !projected.has(event.seq) || existingReasoning.has(event.seq)) continue
+        const message = projected.get(event.seq)
         const savings = (message.content ?? [])
           .filter(block => block?.type === 'reasoning')
           .reduce((sum, block) => sum + estimateTextTokens(block.text ?? ''), 0)
@@ -237,7 +208,7 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       const round = remainingRounds[index]
       const state = {
         ...original,
-        archive: { throughTurn: round.turn, throughSeq: round.endSeq, historyDigest: historyDigestFor(events, round.endSeq) },
+        archive: { throughTurn: round.turn, throughSeq: round.endSeq, historyDigest: digests.get(round.endSeq) },
       }
       variants.push({ state, tokens: tokenCount(state), k: index + 1 })
     }

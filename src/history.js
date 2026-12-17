@@ -28,6 +28,8 @@ function timelineForRound(round) {
     if (event.type === 'user/message' && isRealUserMessage(event.data)) {
       items.push({ kind: 'user', seq: event.seq, message: event.data, first: firstRealUser })
       firstRealUser = false
+    } else if (event.replacesDialogue) {
+      items.push({ kind: 'replacement-context', seq: event.seq, message: event.data })
     } else if (event.type === 'assistant/message' && event !== finalEvent) {
       if (assistantText(event.data.message).trim().length > 0) {
         const kind = closed ? (hasToolCall(event.data.message) ? 'interim' : 'prior-reply') : 'live-assistant'
@@ -40,7 +42,8 @@ function timelineForRound(round) {
   for (const record of round.operations.records) {
     items.push({ kind: 'operation', seq: record.startSeq, record })
   }
-  items.sort((a, b) => a.seq - b.seq)
+  const order = new Map(round.events.map((e,i) => [e.seq,i]))
+  items.sort((a,b) => order.get(a.seq) - order.get(b.seq))
   return { items, finalEvent, closed }
 }
 
@@ -95,6 +98,8 @@ export function formatTurnOverview(round) {
       lines.push(`${item.first ? '用户' : '用户追加'}：`)
       lines.push(assistantText(item.message) || '[无文本内容]')
       lines.push('')
+    } else if (item.kind === 'replacement-context') {
+      lines.push('原生替换上下文（不是用户原话）：', formatResultBlocks(item.message.content), '')
     } else if (item.kind === 'interim') {
       lines.push('助手中途汇报：')
       lines.push(assistantText(item.message))
@@ -182,8 +187,8 @@ export function formatCallDetail(round, record, { resultOnly = false } = {}) {
 
   const content = resultContentOfRecord(record)
   if (content === undefined) {
-    lines.push('返回结果：未记录。')
-    lines.push('会话事件中只有这次调用的开始记录，没有对应的结束记录。它可能被中断、被取消，或宿主在崩溃前没有保存结束事件；不能把它当作成功。')
+    if (record.startEvent.hiddenResult) lines.push('返回结果：原生有效历史未提供；不从原始日志恢复。')
+    else lines.push('返回结果：未记录。', '会话事件中只有这次调用的开始记录，没有对应的结束记录。它可能被中断、被取消，或宿主在崩溃前没有保存结束事件；不能把它当作成功。')
   } else {
     lines.push('返回结果（会话记录实际保存的完整内容）：')
     lines.push(formatResultBlocks(content) || '（返回内容为空）')
@@ -191,7 +196,7 @@ export function formatCallDetail(round, record, { resultOnly = false } = {}) {
   lines.push('')
 
   if (!resultOnly && (record.resultEventSeqs?.length ?? 0) > 1) {
-    lines.push(`结果版本说明：这次调用共有 ${record.resultEventSeqs.length} 条结果事件（seq ${record.resultEventSeqs.join('、')}）。上面展示原始 append 版本；后续替换版本没有覆盖它。`)
+    lines.push(`结果版本说明：这次调用共有 ${record.resultEventSeqs.length} 条结果事件（seq ${record.resultEventSeqs.join('、')}）。上面展示当前有效顺序中的最后一个结果，不返回已替换的旧正文。`)
   }
   if (content !== undefined) {
     const spill = spillInfoForContent(content)
@@ -201,7 +206,7 @@ export function formatCallDetail(round, record, { resultOnly = false } = {}) {
     }
   }
   if (!resultOnly) {
-    lines.push('取回边界：以上返回内容严格取自当前会话实际保存的事件。模型曾看到的临时值、工具内部结构化值，以及宿主在保存时已经截断或删除的内容，本工具无法补回，也不会声称已经返回这些内容。')
+    lines.push('取回边界：以上返回内容限于当前会话实际保存且原生有效的记录。模型曾看到的临时值、工具内部结构化值，以及宿主在保存时已经截断或删除的内容，本工具无法补回，也不会声称已经返回这些内容。')
   }
   // Trim only formatting, not the end of a saved result without any notices.
   if (resultOnly && lines.at(-1) === '') return lines.join('\n')
@@ -313,6 +318,8 @@ export function buildCompressionMaterial(rounds) {
     for (const item of items) {
       if (item.kind === 'user') {
         fragments.push(`${item.first ? '### 用户原话（用户真实输入，原样保留）' : '### 用户追加原话（本轮进行中追加，原样保留）'}\n${textOf(item.message) || '（无文本；可能只有附件）'}\n`)
+      } else if (item.kind === 'replacement-context') {
+        fragments.push(`### 原生替换上下文（不是用户原话）\n${formatResultBlocks(item.message.content)}\n`)
       } else if (item.kind === 'interim') {
         fragments.push(`### 助手中途汇报（已发送给用户；不是待发送草稿）\n${textOf(item.message)}\n`)
       } else if (item.kind === 'prior-reply') {

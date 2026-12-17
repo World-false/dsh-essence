@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import {setTimeout as sleep} from 'node:timers/promises'
+import { CompressionHistoryRecorder, SlimHistoryService, SlimHistoryStore } from '../src/compression-history.js'
+import { makeController } from '../src/controller.js'
+import { captureEffective } from '../src/effective.js'
+import { maybeStartCatchup } from '../src/compression.js'
+import { normalizeConfig } from '../src/index.js'
+import { effectiveDigests, emptyState, SlimStore } from '../src/store.js'
+import { appendOnlySession } from './helpers/memory-fixture.mjs'
+import { createHost, tempDir } from './helpers/host.mjs'
+
+function turns(...questions) {
+  const events = []
+  for (const [i,q] of questions.entries()) {
+    const turn = i + 1, add = (type,data) => events.push({type,data,seq:events.length})
+    add('turn/start', {turn})
+    add('user/message', {role:'user', id:'u'+turn, source:{kind:'user'}, content:[{type:'text',text:q}]})
+    add('assistant/message', {turn,step:1,message:{role:'assistant',id:'a'+turn,source:{kind:'model',provider:'fake',model:'f'},content:[{type:'text',text:'reply '+turn}]}})
+    add('turn/end', {turn,reason:{kind:'completed'}})
+  }
+  return events
+}
+
+function replaceProjection(session, events) {
+  let projection
+  const native = session.deriveEventMessage
+  session.deriveEventMessage = event => event.seq === 1 && projection ? projection : native(event)
+  return text => { projection = {...events[1].data, content: [{type:'text', text}]} }
+}
+
+function harness(session, store, onStream, cfg = {}) {
+  const ctl = makeController({session, store, state:emptyState(session.id), logger:{}, config:normalizeConfig({compressionRetries:0, ...cfg})})
+  ctl.ctx = {llm:{ resolveModelInfo:async () => ({context:{contextWindow:128000}}),
+    async *stream(options) {
+      const summary = await onStream(options)
+      yield {type:'text-delta',index:0,text:summary}
+      yield {type:'finish',reason:{kind:'stop'}}
+    } }}
+  return ctl
+}
+
+test('changed effective projection during a split chunk discards working memory before any further chunk without relying on a host notification', async () => {
+  const old = 'RETIRED-STUFF:'.repeat(1300)
+  const events = turns(old), s = appendOnlySession(events), replace = replaceProjection(s,events), calls = []
+  const saved = []
+  let oldCall = -1
+  const ctl = harness(s,{save:async (_,state) => saved.push(structuredClone(state))}, opts => {
+    const body = JSON.stringify(opts.messages)
+    calls.push(body)
+    if (oldCall < 0 && body.includes('RETIRED-STUFF')) {
+      oldCall = calls.length - 1; replace('new visible source'); return 'summary contains RETIRED-STUFF'
+    }
+    return oldCall < 0 ? 'working' : 'new visible memory'
+  }, {compressionInputChars:1500})
+  await maybeStartCatchup(ctl)
+  assert.ok(oldCall >= 0)
+  assert.ok(calls.length > oldCall+1, 'immediately rebuilt from the actual new history')
+  assert.ok(calls.slice(oldCall+1).every(body => !body.includes('RETIRED-STUFF')))
+  assert.ok(calls.slice(oldCall+1).some(body => body.includes('new visible source')))
+  assert.equal(ctl.state.memory.summary,'new visible memory')
+  assert.ok(saved.every(s => !s.memory?.summary.includes('RETIRED-STUFF')))
+  assert.equal(events[1].data.content[0].text,old)
+})
+
+test('retraction during asynchronous sidecar save fences both rename and publishing into controller memory', async () => {
+  const events = turns('OLD-FS'), s = appendOnlySession(events), replace = replaceProjection(s,events)
+  const writing = Promise.withResolvers(), release = Promise.withResolvers()
+  let first = true, rejected = 0
+  const published = []
+  const store = {async save(_id, state, canPublish) {
+    if (state.memory && first) { first = false; writing.resolve(); await release.promise }
+    if (!canPublish()) { rejected++; return false }
+    published.push(structuredClone(state)); return true
+  }}
+  const ctl = harness(s,store,opts => JSON.stringify(opts.messages).includes('OLD-FS') ? 'OLD-FS-summary' : 'fresh summary')
+  const worker = maybeStartCatchup(ctl)
+  await writing.promise
+  replace('fresh source')
+  assert.equal(ctl.refresh().memory, null)
+  release.resolve()
+  await worker
+  assert.ok(rejected > 0, 'old pending write was fenced')
+  assert.equal(ctl.state.memory.summary, 'fresh summary')
+  assert.ok(published.every(st => !st.memory?.summary.includes('OLD-FS')))
+})
+
+test('immutable source seals survive append but revoke a cumulative suffix, its failed diagnostics and current/panel bodies', async t => {
+  const events = turns('kept','old second'), session = appendOnlySession(events,'provenance-panel')
+  const derive = session.deriveEventMessage
+  let hideSecond = false
+  session.deriveEventMessage = e => e.seq === 5 && hideSecond
+    ? {...e.data,content:[{type:'text',text:'edited second'}]} : derive(e)
+  const proofs = () => effectiveDigests(captureEffective(session))
+  const dir = tempDir(t,'slim-native-panel-'), storage = new SlimStore(dir), history = new SlimHistoryStore(dir)
+  const rec = new CompressionHistoryRecorder(history,session.id,{},undefined,proofs)
+  for (const [i,seq] of [3,7].entries()) {
+    rec.beginAttempt(i+1,seq,'turn')
+    rec.failAttempt(i+1,seq,Error('provider echoed old error ' + i),false)
+    rec.succeed(i+1,seq,i ? 'PANEL_OLD' : 'PANEL_KEEP')
+  }
+  await rec.chain
+  const writeCurrent = async summary => storage.save(session.id,{...emptyState(session.id),
+    memory:{coversThroughSeq:7,coversThroughTurn:2,historyDigest:proofs().get(7),updatedAt:1000,summary}})
+  await writeCurrent('PANEL_OLD')
+  const ui = new SlimHistoryService(dir,proofs)
+  const before = ui.overview(session.id)
+  assert.equal(ui.summary(session.id,3),'PANEL_KEEP')
+  assert.equal(ui.current(session.id).memory.summary,'PANEL_OLD')
+  await writeCurrent('alternate same ms')
+  assert.notEqual(ui.overview(session.id).currentRevision,before.currentRevision)
+  events.push({type:'turn/start',seq:8,data:{turn:3}})
+  assert.equal(ui.overview(session.id).revision,before.revision)
+  hideSecond = true
+  assert.notEqual(ui.overview(session.id).revision,before.revision,'native changes update even an otherwise unwritten index')
+  assert.equal(ui.current(session.id).memory,null)
+  assert.equal(ui.summary(session.id,7),null)
+  const rows = ui.records(session.id).records
+  assert.deepEqual(rows.map(x=>x.seq),[3])
+  assert.ok(!JSON.stringify(rows).includes('provider echoed old error 1'))
+  rec.reconcile(proofs()); await rec.chain
+  assert.equal(history.readSummary(session.id,7),null,'withdrawn body purged from Slim storage')
+  assert.equal(history.readSummary(session.id,3),'PANEL_KEEP','unchanged prefix retained')
+  assert.equal(events[5].data.content[0].text,'old second','native audit file unaffected')
+})
+
+test('official Session: edit round 2 only recompresses 2 onward, last-round withdrawal needs no request, tampered/missing checkpoint falls back', async t => {
+  const id = 'effective-prefix-repair', dir = tempDir(t, 'slim-prefix-repair-')
+  const host = await createHost({slimConfig:{storageDir:dir, compressionRetries:0}})
+  t.after(() => host.dispose())
+  const store = new SlimStore(dir), hist = new SlimHistoryStore(dir)
+  const handle = await host.ctx.agents.create({sessionId:id,agentOptions:{provider:'fake',model:'fake-1'}})
+  t.after(() => handle.dispose())
+  const session = handle.agent.session, inputs = [], rounds = []
+  host.adapter.compressionHandler = async opts => {
+    const input = opts.messages[1].content[0].text
+    const turn = Number(input.match(/^## 第 (\d+) 轮$/m)?.[1])
+    inputs.push(input); rounds.push(turn)
+    return {kind:'text',text:'## memory\nverified-' + turn + '/' + inputs.length}
+  }
+  const ends = []
+  async function durable(turn) {
+    const seq = ends[turn], digest = effectiveDigests(captureEffective(session)).get(seq)
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const memory = store.load(id)?.memory, row = hist.load(id).records.find(r=>r.seq===seq)
+      if (memory?.coversThroughSeq===seq && memory.historyDigest===digest && row?.status==='success' &&
+          row.historyDigest===digest && row.summaryDigest && hist.readSummary(id,seq,digest,row.summaryDigest)) return
+      await sleep(10)
+    }
+    throw Error('missing signed checkpoint for turn '+turn+'; persisted coverage='+store.load(id)?.memory?.coversThroughTurn+'; model targets='+rounds.join(','))
+  }
+  for (let n=1;n<=3;n++) {
+    host.adapter.pending.push({kind:'text',text:'answer '+n})
+    host.followup(handle.agent,'question '+n)
+    await handle.agent.whenIdle()
+    ends[n] = session.snapshotEvents().findLast(e=>e.type==='turn/end').seq
+    await durable(n)
+  }
+  const qSeq = text => session.surface.nodes.find(seq => {
+    const e=session.snapshotEvents()[seq]
+    return e.type==='user/message' && e.data.content[0]?.text===text
+  })
+  function replace(start,end,text,kind='user') {
+    const nodes=[...session.surface.nodes], first=nodes.indexOf(start), last=nodes.indexOf(end)
+    assert.ok(first>=0 && last>=first)
+    session.append('user/message',host.createUserMessage({source:{kind},content:text === null ? [] : [{type:'text',text}]}),
+      {surfaceOp:{op:'replace',startSeq:start,endSeq:end},sourceEventSeqs:nodes.slice(first,last+1)})
+  }
+  assert.deepEqual(rounds,[1,2,3])
+  const s2=qSeq('question 2')
+  replace(s2,s2,'edited turn two')
+  await durable(3)
+  assert.deepEqual(rounds.slice(3),[2,3],'the unchanged first turn did not cost another model call')
+  assert.match(inputs[3],/<previous-memory>\n## memory\nverified-1\/1/)
+  assert.match(inputs[3],/edited turn two/)
+  const s3=qSeq('question 3'), end3=session.snapshotEvents().findLast(e=>e.type==='assistant/message' && e.data.turn===3).seq
+  const now=rounds.length
+  replace(s3,end3,null,'test-retraction')
+  await durable(2)
+  const compact = await host.ctx.commands.execute(handle.agent,'/compact',[],new AbortController().signal)
+  assert.equal(compact.result.kind,'success')
+  assert.deepEqual(rounds.slice(now),[], 'removing last round must reuse its predecessor; targets ' + rounds.join(',') +
+    '; effective ' + captureEffective(session).transcript.closedRounds.map(r=>r.turn).join(',') +
+    '; extras ' + inputs.slice(now).map(s=>s.match(/<previous-memory>([\s\S]*?)<\/previous-memory>/)?.[1]).join('; '))
+
+  let prior='edited turn two'
+  for (const defect of ['tampered','truncated','missing']) {
+    const path = hist.summaryPath(id,ends[1])
+    if (defect === 'missing') await rm(path)
+    else if (defect === 'truncated') await writeFile(path,'{"summary":"BROKEN')
+    else {
+      const envelope=JSON.parse(await readFile(path,'utf8'))
+      envelope.summary='FORGED_SIDECAR_BODY'
+      // Keep even the correct input digest and seq; index-bound output digest
+      // must still reject these altered bytes.
+      await writeFile(path,JSON.stringify(envelope))
+    }
+    const before=rounds.length, at=qSeq(prior)
+    prior='edited after '+defect
+    replace(at,at,prior)
+    await durable(2)
+    assert.deepEqual(rounds.slice(before),[1,2],defect+' checkpoint must restart at the first safe source')
+    assert.ok(inputs.slice(before).every(input=>!input.includes('FORGED_SIDECAR_BODY')))
+  }
+})

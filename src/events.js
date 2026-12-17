@@ -1,5 +1,11 @@
 const HIDDEN_BLOCKS = new Set(['reasoning', 'tool-call', 'tool-addition', 'tool-removal'])
 
+// This one explicit opt-out belongs to the Slim preset, not to a heuristic
+// for recognizing other extensions or strings that happen to look like dates.
+export function isDisabledClock(message) {
+  return message?.role === 'user' && message.source?.kind === 'time-context'
+}
+
 export function isRealUserMessage(message) {
   return message?.role === 'user' && message?.source?.kind === 'user'
 }
@@ -102,7 +108,7 @@ function statusInfo(resultEvent, kind) {
 }
 
 /**
- * Rebuild the invocation list for one turn from raw events.
+ * Index started invocations from the events supplied for this view.
  *
  * Numbering rule: every actually-started direct `tool/call` or PTC
  * `tool/ptc-dispatch-start` is one record. Settlements never get a second
@@ -120,6 +126,8 @@ export function buildOperations(round, programToolName = 'run_code') {
       starts.push({
         kind: 'direct',
         startSeq: event.seq,
+        operationKey: event.operationSeq,
+        parentKey: event.parentOperationSeq,
         callId: String(event.data.callId),
         name: event.data.name,
         rawArguments: event.data.arguments,
@@ -133,6 +141,8 @@ export function buildOperations(round, programToolName = 'run_code') {
       starts.push({
         kind: 'ptc',
         startSeq: event.seq,
+        operationKey: event.operationSeq,
+        parentKey: event.parentOperationSeq,
         callId: String(event.data.subCallId),
         name: event.data.name,
         rawArguments: event.data.arguments,
@@ -144,31 +154,32 @@ export function buildOperations(round, programToolName = 'run_code') {
         startEvent: event,
       })
     } else if (event.type === 'tool/result') {
-      const callId = String(event.data.message?.toolCallId ?? event.data.message?.source?.callId ?? '')
-      if (callId.length > 0) {
+      const callId = event.operationSeq ?? String(event.data.message?.toolCallId ?? event.data.message?.source?.callId ?? '')
+      if (callId !== '') {
         const list = directResults.get(callId) ?? []
         list.push(event)
         directResults.set(callId, list)
       }
     } else if (event.type === 'tool/ptc-dispatch') {
-      ptcOutcomes.set(String(event.data.subCallId), event)
+      ptcOutcomes.set(event.operationSeq ?? String(event.data.subCallId), event)
     }
   }
 
-  starts.sort((a, b) => a.startSeq - b.startSeq)
-  const byCallId = new Map(starts.map(record => [record.callId, record]))
+  if (!round.effective) starts.sort((a, b) => a.startSeq - b.startSeq)
+  const keyOf = record => record.operationKey ?? record.callId
+  const byCallId = new Map(starts.map(record => [keyOf(record), record]))
   const children = new Map()
   for (const record of starts) {
     record.children = []
-    record.parent = record.parentCallId ? byCallId.get(record.parentCallId) : undefined
+    record.parent = byCallId.get(record.parentKey ?? record.parentCallId)
     if (record.parent) {
-      const list = children.get(record.parent.callId) ?? []
+      const list = children.get(keyOf(record.parent)) ?? []
       list.push(record)
-      children.set(record.parent.callId, list)
+      children.set(keyOf(record.parent), list)
     }
   }
   for (const record of starts) {
-    record.children = children.get(record.callId) ?? []
+    record.children = children.get(keyOf(record)) ?? []
   }
 
   let nextCall = 0
@@ -189,15 +200,16 @@ export function buildOperations(round, programToolName = 'run_code') {
       record.displayId = String(nextCall).padStart(3, '0')
     }
     if (record.kind === 'direct') {
-      const versions = directResults.get(record.callId) ?? []
-      // Preserve the original full result. A later replacement/prune is only noted.
-      record.resultEvent = versions.find(event => event.surfaceOp === 'append') ?? versions[0]
+      const versions = directResults.get(keyOf(record)) ?? []
+      // In the runtime view only current native result nodes can be present.
+      record.resultEvent = versions.at(-1)
       record.resultEventSeqs = versions.map(event => event.seq)
     } else {
-      record.resultEvent = ptcOutcomes.get(record.callId)
+      record.resultEvent = ptcOutcomes.get(keyOf(record))
       record.resultEventSeqs = record.resultEvent ? [record.resultEvent.seq] : []
     }
     Object.assign(record, statusInfo(record.resultEvent, record.kind))
+    if (!record.resultEvent && record.startEvent.hiddenResult) record.statusLabel = '当前有效历史未提供返回结果'
   }
 
   // Depth is only for readability; the parent id chain is the source of truth.
@@ -229,19 +241,24 @@ export function describeEndReason(reason) {
       if (cause === 'user') return '用户中断'
       if (cause === 'parent') return '父任务取消'
       if (cause === 'disposed') return '会话被关闭'
-      if (cause === 'hook') return `被扩展中止${reason.reason?.reason ? `：${reason.reason.reason}` : ''}`
+      if (cause === 'hook') return '被扩展中止'
       return '被中断'
     }
-    case 'error': return `模型或工具执行出错${reason.error?.code ? `（${reason.error.code}）` : ''}`
+    case 'error': {
+      const code = reason.error?.code
+      return `模型或工具执行出错${typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? `（${code}）` : ''}`
+    }
     case 'max-tokens': return '输出达到上限'
     case 'blocked': return '步骤被阻止'
     case 'interrupted': return '进程中断或恢复时补记'
     case 'forked': return '分支继承边界'
-    default: return reason?.kind ? `未正常完成（${reason.kind}）` : '未正常完成'
+    default: return '未正常完成'
   }
 }
 
 /**
+ * Low-level raw timeline reader for archival fixtures, NOT a model-facing view.
+ * For requests, memory and retrieval use captureEffective instead.
  * Group raw events into DSH turns. A turn interval owns every event from its
  * turn/start (inclusive) through turn/end (inclusive); PTC events have no turn
  * field and are therefore assigned by this interval, not by guessing from ids.
