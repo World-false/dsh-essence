@@ -52,9 +52,21 @@ function renderOperationLine(record) {
   return `${indent}[${record.displayId}] ${summarizeInvocation(record)}${wrapperNote}${statusHint(record)}`
 }
 
+function lookupHintForRound(round, resultOnly = false) {
+  const records = round.operations.records
+  const example = records.find(record => !record.isWrapper) ?? records[0]
+  if (!example) return '本轮没有工具调用。'
+  const args = `turn: ${round.turn}, call: ${JSON.stringify(example.displayId)}`
+  if (resultOnly) {
+    return `只读返回结果：read_tool_call({ ${args}, mode: "result" })。需要调用参数时省略 mode。`
+  }
+  const instruction = round.closed ? '查询某次调用详情' : '当前轮尚未结束；如需查看已有调用详情'
+  return `${instruction}：read_tool_call({ ${args} })（P1 等程序入口同样可查）。`
+}
+
 /** Plain-text full work-process overview for one round, before paging. */
 export function formatTurnOverview(round) {
-  const { items, finalEvent, closed } = timelineForRound(round)
+  const { items, closed } = timelineForRound(round)
   const interim = items.filter(item => item.kind === 'interim').length
   const toolCalls = round.operations.toolCallCount
   const lines = [`第 ${round.turn} 轮`]
@@ -92,14 +104,30 @@ export function formatTurnOverview(round) {
       lines.push('')
     }
   }
-  if (!closed && !finalEvent) {
-    // An open turn has no final reply yet; the hint below is enough.
+  lines.push(lookupHintForRound(round))
+  return lines.join('\n').trimEnd() + '\n'
+}
+
+/** A separate view for finding call ids without pulling dialogue or results into the model. */
+export function formatTurnToolCatalog(round) {
+  const { records, toolCallCount } = round.operations
+  const lines = [
+    `第 ${round.turn} 轮`,
+    `共 ${toolCallCount} 次工具调用`,
+    `状态：${round.closed ? describeEndReason(round.endReason) : '进行中（当前轮尚未结束）'}`,
+  ]
+  if (records.length > 0) {
+    lines.push('工具调用目录（[P编号] 是程序入口，其内部调用可单独查询）：')
+    for (const record of records) {
+      const indent = '  '.repeat(record.depth)
+      const summary = singleLine(summarizeInvocation(record), 120)
+      const wrapper = record.isWrapper ? '（程序入口）' : ''
+      const parent = record.parent ? `（父调用 [${record.parent.displayId}]）` : ''
+      const status = statusHint(record) || '（成功）'
+      lines.push(`${indent}[${record.displayId}] ${summary}${wrapper}${status}${parent}`)
+    }
   }
-  if (closed) {
-    lines.push(`查询某次调用详情：read_tool_call({ turn: ${round.turn}, call: "001" })（P1 等程序入口同样可查）。`)
-  } else {
-    lines.push(`当前轮尚未结束；如需查看已有调用详情：read_tool_call({ turn: ${round.turn}, call: "001" })（P1 等程序入口同样可查）。`)
-  }
+  lines.push(lookupHintForRound(round, true))
   return lines.join('\n').trimEnd() + '\n'
 }
 
@@ -114,8 +142,8 @@ function prettyArguments(record) {
   }
 }
 
-/** Plain-text full detail record for one invocation, before paging. */
-export function formatCallDetail(round, record) {
+/** Plain-text detail for one invocation, optionally limited to its saved outcome. */
+export function formatCallDetail(round, record, { resultOnly = false } = {}) {
   const lines = []
   lines.push(record.isWrapper
     ? `第 ${round.turn} 轮 · 程序入口 [${record.displayId}]`
@@ -127,17 +155,17 @@ export function formatCallDetail(round, record) {
     const reason = record.error.reason ? `；${singleLine(record.error.reason, 500)}` : ''
     lines.push(`错误信息：${record.error.name ?? '(未提供名称)'} / ${record.error.code ?? '(未提供代码)'}${reason}`)
   }
-  lines.push(`调用类型：${record.kind === 'ptc' ? 'PTC 程序内部调用' : '模型直接调用'}`)
-  if (record.isWrapper) {
-    lines.push(`程序入口：是（${record.hasChildren ? `包含 ${record.children.length} 次内部调用` : '没有内部工具调用'}${record.hasChildren ? '；入口不重复计入工具调用统计' : ''}）`)
+  if (!resultOnly) {
+    lines.push(`调用类型：${record.kind === 'ptc' ? 'PTC 程序内部调用' : '模型直接调用'}`)
+    if (record.isWrapper) {
+      lines.push(`程序入口：是（${record.hasChildren ? `包含 ${record.children.length} 次内部调用` : '没有内部工具调用'}${record.hasChildren ? '；入口不重复计入工具调用统计' : ''}）`)
+    }
+    if (record.parentCallId) lines.push(`父调用 ID：${record.parentCallId}`)
+    if (record.rootCallId && record.rootCallId !== record.callId) lines.push(`根程序调用 ID：${record.rootCallId}`)
+    lines.push(`原始调用标识：${record.callId}`)
+    lines.push(`开始事件 seq：${record.startSeq}${record.resultEvent ? `；返回事件 seq：${record.resultEvent.seq}` : ''}`)
+    lines.push('', '调用参数（完整）：', prettyArguments(record))
   }
-  if (record.parentCallId) lines.push(`父调用 ID：${record.parentCallId}`)
-  if (record.rootCallId && record.rootCallId !== record.callId) lines.push(`根程序调用 ID：${record.rootCallId}`)
-  lines.push(`原始调用标识：${record.callId}`)
-  lines.push(`开始事件 seq：${record.startSeq}${record.resultEvent ? `；返回事件 seq：${record.resultEvent.seq}` : ''}`)
-  lines.push('')
-  lines.push('调用参数（完整）：')
-  lines.push(prettyArguments(record))
   lines.push('')
 
   const content = resultContentOfRecord(record)
@@ -150,7 +178,7 @@ export function formatCallDetail(round, record) {
   }
   lines.push('')
 
-  if ((record.resultEventSeqs?.length ?? 0) > 1) {
+  if (!resultOnly && (record.resultEventSeqs?.length ?? 0) > 1) {
     lines.push(`结果版本说明：这次调用共有 ${record.resultEventSeqs.length} 条结果事件（seq ${record.resultEventSeqs.join('、')}）。上面展示原始 append 版本；后续替换版本没有覆盖它。`)
   }
   if (content !== undefined) {
@@ -160,7 +188,11 @@ export function formatCallDetail(round, record) {
       lines.push('图片说明：会话事件保存的是图片引用（attachmentId)，不是图片字节；附件是否仍可读取取决于宿主的附件存储。')
     }
   }
-  lines.push('取回边界：以上返回内容严格取自当前会话实际保存的事件。模型曾看到的临时值、工具内部结构化值，以及宿主在保存时已经截断或删除的内容，本工具无法补回，也不会声称已经返回这些内容。')
+  if (!resultOnly) {
+    lines.push('取回边界：以上返回内容严格取自当前会话实际保存的事件。模型曾看到的临时值、工具内部结构化值，以及宿主在保存时已经截断或删除的内容，本工具无法补回，也不会声称已经返回这些内容。')
+  }
+  // Trim only formatting, not the end of a saved result without any notices.
+  if (resultOnly && lines.at(-1) === '') return lines.join('\n')
   return lines.join('\n').trimEnd() + '\n'
 }
 
@@ -173,11 +205,18 @@ function trimSurrogatePair(text, end, total) {
 
 /**
  * Slice one long tool result by UTF-16 character offsets. Never silently drops
- * the tail: the returned object always exposes totalChars and nextOffset.
+ * the tail: always return totalChars, and nextOffset if more content exists.
  */
 export function pageText(fullText, { offset = 0, limit = 1_000_000, min = 1000, max = 1_000_000 } = {}) {
   const total = fullText.length
-  const start = Math.min(Math.max(0, Number.isInteger(offset) ? offset : 0), total)
+  const requested = Math.max(0, Number.isInteger(offset) ? offset : 0)
+  const start = Math.min(requested, total)
+  if (start === total) {
+    const text = requested > total
+      ? `[分页：offset=${requested} 已越界；当前视图内容总长度为 ${total} 个字符。]`
+      : `[分页：已到内容末尾，当前视图共 ${total} 个字符。]`
+    return { text, offset: start, totalChars: total }
+  }
   const clampedLimit = Math.min(max, Math.max(min, Number.isInteger(limit) ? limit : max))
   const end = trimSurrogatePair(fullText, Math.min(total, start + clampedLimit), total)
   const slice = fullText.slice(start, end)

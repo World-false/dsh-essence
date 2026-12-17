@@ -89,6 +89,14 @@ const fakeIndex = [
   "      yield* toolChunks('slim-history-tool', { code: \"const r = await tools.read_tool_call({ turn: 1, call: '001', limit: 5000 }); inspect(r);\", description: 'Inspect call 001 details' })",
   '      return',
   '    }',
+  '    if (this.main === 5) {',
+  "      yield* toolChunks('slim-history-catalog', { code: \"const r = await tools.read_chat_turn({ turn: 1, mode: 'tools' }); inspect(r);\", description: 'Find a prior operation in the tool catalog' })",
+  '      return',
+  '    }',
+  '    if (this.main === 6) {',
+  "      yield* toolChunks('slim-history-result', { code: \"const r = await tools.read_tool_call({ turn: 1, call: 'P1', mode: 'result' }); inspect(r);\", description: 'Read only the prior program output' })",
+  '      return',
+  '    }',
   "    yield* chunksFor('SDK-SLIM-SECOND-FINAL: history checked.')",
   '  }',
   '}',
@@ -378,7 +386,7 @@ function messageText(message) {
 function assertSlimCapture(records) {
   const main = records.filter(record => record.purpose === null)
   const compressions = records.filter(record => record.purpose === 'compaction')
-  assert.equal(main.length, 5, 'two Slim turns with PTC echo + two history tools produce five main model requests')
+  assert.equal(main.length, 7, 'two Slim turns with PTC echo + four history reads produce seven main model requests')
   assert.equal(compressions.length, 2, 'each normal Slim turn triggers exactly one compression update')
   for (const call of main) {
     assert.deepEqual(call.tools.map(tool => tool.name), ['run_code'], 'real Slim preset keeps the PTC root tool')
@@ -423,6 +431,15 @@ function assertSlimCapture(records) {
   assert.match(detail, /"text": "hello-sdk-slim"/)
   assert.match(detail, /echo:hello-sdk-slim/)
   assert.match(detail, /原始调用标识：slim-call-1:ptc:1/)
+
+  const catalog = messageText(main[5].messages.at(-1))
+  assert.match(catalog, /工具调用目录/)
+  assert.match(catalog, /\[001\] 调用 probe_echo.*成功.*父调用 \[P1\]/)
+  assert.doesNotMatch(catalog, /请完成第一轮|SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
+  const savedResult = messageText(main[6].messages.at(-1))
+  assert.match(savedResult, /第 1 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
+  assert.match(savedResult, /echo:hello-sdk-slim/)
+  assert.doesNotMatch(savedResult, /调用参数|const r = await tools\.probe_echo|原始调用标识/)
 
   // Both real compression requests know that the final reply is already sent and see the previous memory.
   for (const call of compressions) {

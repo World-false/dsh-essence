@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { buildOperations, normalizeCallToken } from '../src/events.js'
 import { formatCallDetail, formatTurnOverview, pageText } from '../src/history.js'
+import { normalizeConfig } from '../src/index.js'
+import { registerSlimTools } from '../src/tools.js'
 import { createHost, tempDir } from './helpers/host.mjs'
 
 const sleep = ms => new Promise(resolveApp => setTimeout(resolveApp, ms))
@@ -220,6 +222,163 @@ function fabricatePtcRound() {
   return round
 }
 
+function historyToolsFor(round) {
+  const events = [{ type: 'turn/start', seq: 0, data: { turn: round.turn } }, ...round.events]
+  if (round.closed) events.push({
+    type: 'turn/end', seq: events.at(-1).seq + 1, data: { turn: round.turn, reason: round.endReason },
+  })
+  const session = { snapshotEvents: () => events }
+  const tools = new Map()
+  registerSlimTools({ tools: { register: tool => tools.set(tool.name, tool) } }, normalizeConfig(),
+    current => (current === session ? {} : undefined))
+  const exec = { agent: { session } }
+  return {
+    chat: args => tools.get('read_chat_turn').execute({ turn: round.turn, ...args }, exec),
+    call: args => tools.get('read_tool_call').execute({ turn: round.turn, ...args }, exec),
+  }
+}
+
+test('tools mode lists statuses and explicit nested PTC relationships without conversation or result text', async () => {
+  const round = fabricatePtcRound()
+  round.events.push({
+    type: 'tool/ptc-dispatch-start', seq: round.events.at(-1).seq + 1,
+    data: {
+      rootCallId: 'run-call-1', parentCallId: 'run-call-1:ptc:3',
+      subCallId: 'nested-5', name: 'read', arguments: { file_path: 'nested.txt' },
+    },
+  })
+
+  const { chat, call } = historyToolsFor(round)
+  const result = await chat({ mode: 'tools' })
+  assert.match(result.text, /^第 8 轮\n共 4 次工具调用\n状态：正常完成/)
+  assert.match(result.text, /^\[P1\] 运行程序：检查依赖.*成功/m)
+  assert.match(result.text, /^  \[001\] 读取 AGENTS\.md.*成功.*父调用 \[P1\]/m)
+  assert.match(result.text, /^  \[002\].*失败：EXIT_1.*父调用 \[P1\]/m)
+  assert.match(result.text, /^  \[P2\].*程序入口.*父调用 \[P1\]/m)
+  assert.match(result.text, /^    \[004\] 读取 nested\.txt.*结果未记录.*父调用 \[P2\]/m)
+  assert.doesNotMatch(result.text, /请检查依赖|已定位依赖异常|最终回复原文|AGENTS content|构建失败详情|console\.log/)
+  assert.equal((await call({ call: 'P2', mode: 'result' })).call, 'P2')
+  assert.equal((await call({ call: '[004]', mode: 'result' })).call, '004')
+  const full = await chat({})
+  assert.deepEqual(await chat({ mode: 'full' }), full)
+  assert.match(full.text, /请检查依赖。/)
+  assert.ok(result.totalChars < full.totalChars)
+})
+
+test('result mode returns the original saved program output without arguments, code, or event metadata', async () => {
+  const round = fabricatePtcRound()
+  const start = round.events.find(event => event.type === 'tool/call')
+  start.data.arguments = JSON.stringify({ description: 'a big program', code: 'PROGRAM_INPUT_ONLY ' + 'x'.repeat(8000) })
+  const original = round.events.find(event => event.type === 'tool/result')
+  const saved = '  SAVED-FIRST-LINE\nSAVED-LAST-LINE  \n'
+  original.data.message.content = [{ type: 'text', text: saved }]
+  round.events.push({
+    ...original, seq: round.events.at(-1).seq + 1, surfaceOp: 'replace',
+    data: { ...original.data, message: { ...original.data.message, content: [{ type: 'text', text: 'LATER_REPLACEMENT' }] } },
+  })
+
+  const { call } = historyToolsFor(round)
+  const originalId = await call({ call: 'run-call-1', mode: 'result' })
+  assert.deepEqual(originalId, await call({ call: 'P1', mode: 'result' }))
+  assert.equal(originalId.call, 'P1')
+  assert.match(originalId.text, /^第 8 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
+  assert.ok(originalId.text.includes(saved), 'the stored output retains leading/trailing whitespace')
+  assert.doesNotMatch(originalId.text, /PROGRAM_INPUT_ONLY|调用参数|原始调用标识|事件 seq|LATER_REPLACEMENT/)
+  const full = await call({ call: 'P1' })
+  assert.deepEqual(await call({ call: 'P1', mode: 'full' }), full)
+  assert.match(full.text, /PROGRAM_INPUT_ONLY/)
+  assert.match(full.text, /展示原始 append 版本/)
+  assert.ok(originalId.totalChars < full.totalChars / 4)
+})
+
+test('result mode keeps failure, missing or empty output and stored truncation notices distinct', async () => {
+  const round = fabricatePtcRound()
+  const childResult = round.events.find(event => event.type === 'tool/ptc-dispatch' && event.data.subCallId === 'run-call-1:ptc:2')
+  childResult.data.error.reason = 'fixture command failed'
+  const spill = '(Omitted 123 bytes. Full formatted result stored at: /nonexistent-fixture. Use read with offset/limit, or grep this path to search within it.)'
+  childResult.data.content.push({ type: 'text', text: spill })
+  round.events.find(event => event.type === 'tool/ptc-dispatch' && event.data.subCallId === 'run-call-1:ptc:1').data.content = []
+
+  const { call } = historyToolsFor(round)
+  const failed = await call({ call: '002', mode: 'result' })
+  assert.match(failed.text, /状态：失败（EXIT_1）/)
+  assert.match(failed.text, /错误信息：ExecError \/ EXIT_1；fixture command failed/)
+  assert.match(failed.text, /构建失败详情 body/)
+  assert.ok(failed.text.includes(spill))
+  assert.match(failed.text, /保存完整性提示：.*截断/)
+  assert.doesNotMatch(failed.text, /npm test|父调用 ID|根程序调用 ID/)
+  const missing = await call({ call: '004', mode: 'result' })
+  assert.match(missing.text, /结果未记录/)
+  assert.match(missing.text, /返回结果：未记录/)
+  assert.doesNotMatch(missing.text, /x\.txt|调用参数/)
+  const empty = await call({ call: '001', mode: 'result' })
+  assert.match(empty.text, /状态：成功/)
+  assert.match(empty.text, /返回内容为空/)
+})
+
+test('both overview modes omit unusable lookup hints and show a real P1 for a program-only round', async () => {
+  const fixture = fabricatePtcRound()
+  for (const closed of [true, false]) {
+    const { chat } = historyToolsFor({ ...fixture, closed, events: [fixture.events[0]] })
+    for (const mode of ['full', 'tools']) {
+      const result = await chat({ mode })
+      assert.match(result.text, /本轮没有工具调用/)
+      assert.doesNotMatch(result.text, /read_tool_call|001/)
+    }
+  }
+
+  const programEvents = fixture.events.filter(event => !event.type.startsWith('tool/ptc-'))
+  const { chat, call } = historyToolsFor({ ...fixture, events: programEvents })
+  for (const mode of ['full', 'tools']) {
+    const result = await chat({ mode })
+    assert.match(result.text, /read_tool_call\(\{ turn: 8, call: "P1"/)
+    assert.doesNotMatch(result.text, /001/)
+  }
+  assert.equal((await call({ call: 'P1', mode: 'result' })).call, 'P1')
+})
+
+test('all history views report the selected view length for out-of-range offsets and distinguish EOF', async () => {
+  const { chat, call } = historyToolsFor(fabricatePtcRound())
+  const queries = [
+    args => chat(args),
+    args => chat({ mode: 'tools', ...args }),
+    args => call({ call: 'P1', ...args }),
+    args => call({ call: 'P1', mode: 'result', ...args }),
+  ]
+  for (const query of queries) {
+    const { totalChars } = await query({})
+    const requested = totalChars + 7
+    const beyond = await query({ offset: requested })
+    assert.equal(beyond.totalChars, totalChars)
+    assert.equal(beyond.offset, totalChars, 'retain the existing clamped offset field')
+    assert.equal(beyond.nextOffset, undefined)
+    assert.match(beyond.text, new RegExp(`offset=${requested}.*越界.*${totalChars} 个字符`))
+    const eof = await query({ offset: totalChars })
+    assert.match(eof.text, new RegExp(`已到内容末尾.*${totalChars} 个字符`))
+    assert.equal(eof.nextOffset, undefined)
+    await assert.rejects(query({ offset: -1 }), /非负整数/)
+  }
+})
+
+test('result mode pages unchanged stored text and keeps the default and maximum at one million characters', async () => {
+  const fixture = fabricatePtcRound()
+  const stored = 'α'.repeat(1_000_123) + 'SAVED-TAIL'
+  fixture.events.find(event => event.type === 'tool/result').data.message.content = [{ type: 'text', text: stored }]
+  const { call } = historyToolsFor(fixture)
+  for (const mode of ['full', 'result']) {
+    const first = await call({ call: 'P1', mode })
+    assert.equal(first.nextOffset, 1_000_000)
+    assert.deepEqual(await call({ call: 'P1', mode, limit: 2_000_000 }), first)
+    assert.doesNotMatch(first.text, /SAVED-TAIL/)
+    const last = await call({ call: 'P1', mode, offset: first.nextOffset })
+    assert.equal(last.nextOffset, undefined)
+    assert.match(last.text, /SAVED-TAIL/)
+    const body = first.text.split('\n\n[分页：')[0] + last.text
+    assert.equal(body.length, last.totalChars)
+    assert.ok(body.includes(stored))
+  }
+})
+
 test('PTC reconstruction lists real inner calls without double-counting run_code, dispatches, or results', () => {
   const round = fabricatePtcRound()
   const ops = round.operations
@@ -329,4 +488,12 @@ test('existing raw logs keep their old history tool names and remain queryable t
   assert.match(detail.text, /"turn": 1/)
   assert.match(detail.text, /"call": "001"/)
   assert.match(detail.text, /返回结果（会话记录实际保存的完整内容）：\n/)
+
+  const catalog = await host.ctx.tools.get('read_chat_turn').execute({ turn: 1, mode: 'tools' }, { agent: legacy.agent })
+  assert.match(catalog.text, /\[001\] 读取第 1 轮第 1 次工具调用/)
+  assert.doesNotMatch(catalog.text, /旧会话问题|旧会话回答/)
+  const result = await host.ctx.tools.get('read_tool_call').execute({ turn: 1, call: '001', mode: 'result' }, { agent: legacy.agent })
+  assert.match(result.text, /工具：history_tool/)
+  assert.match(result.text, /echo:legacy-result/)
+  assert.doesNotMatch(result.text, /"call":|调用参数/)
 })

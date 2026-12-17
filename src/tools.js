@@ -1,5 +1,5 @@
 import { normalizeCallToken, parseTranscript } from './events.js'
-import { formatCallDetail, formatTurnOverview, pageText } from './history.js'
+import { formatCallDetail, formatTurnOverview, formatTurnToolCatalog, pageText } from './history.js'
 
 const pageOutputSchema = {
   type: 'object',
@@ -68,22 +68,28 @@ function pageOptions(args, config) {
   }
 }
 
+function useCompactMode(args, compactMode) {
+  if (args.mode === undefined || args.mode === 'full') return false
+  if (args.mode === compactMode) return true
+  throw new Error(`mode 必须是 "full" 或 "${compactMode}"。`)
+}
+
 export function registerSlimTools(ctx, config, getController) {
   ctx.tools.register({
     name: 'read_chat_turn',
     description: [
       '读取当前 Slim 会话中指定历史轮次的对话与工作过程。',
-      '返回该轮用户原话、中途汇报原文、按实际发生顺序排列的每次工具操作简述和最终回复。',
-      '编号规则：[NNN] 是真实工具操作（含 run_code 内部调用）；[P1] 是程序入口，不重复计入工具调用次数，但也能用 read_tool_call 查询。',
-      '只显示工具调用和结果的索引，不直接返回大量结果正文；请用 read_tool_call 按 turn 和 call 查看详情。',
-      '内容过长时会分页，返回 nextOffset；继续传入 offset=nextOffset 读取，直到没有 nextOffset。不要假设第一页就是全部。',
+      '只想定位编程操作时，使用 mode:"tools"：只看调用编号、简述、状态和 PTC 层级，不读取问答或中途汇报。需要核对原话与工作过程时用默认 mode:"full"。',
+      '按实际发生顺序列出调用。[NNN] 是真实工具操作（含 run_code 内部调用）；[P编号] 是程序入口。两种编号均可传给 read_tool_call，不在此工具中展开结果正文。',
+      '内容过长时会分页。继续传入相同 mode 和 offset=nextOffset，直到没有 nextOffset；总长度是所选视图的字符数。',
     ].join('\n'),
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         turn: { type: 'integer', description: '要查看的轮次号（从 1 开始，界面与历史问答中的第 N 轮）。' },
-        offset: { type: 'integer', description: '可选：从完整文本的第几个字符开始，默认 0。' },
+        mode: { type: 'string', enum: ['full', 'tools'], description: '可选。tools：工具调用目录；full（默认）：完整问答、过程和调用目录。' },
+        offset: { type: 'integer', description: '可选：所选视图中的字符偏移量，默认 0。' },
         limit: { type: 'integer', description: '可选：本页最多返回的字符数；过长会自动分页。' },
       },
       required: ['turn'],
@@ -96,8 +102,9 @@ export function registerSlimTools(ctx, config, getController) {
     },
     async execute(args, exec) {
       const { round } = resolveRound(exec, args, config, getController)
-      const fullText = formatTurnOverview(round)
-      const page = pageText(fullText, pageOptions(args, config))
+      const toolsOnly = useCompactMode(args, 'tools')
+      const options = pageOptions(args, config)
+      const page = pageText(toolsOnly ? formatTurnToolCatalog(round) : formatTurnOverview(round), options)
       return { turn: round.turn, ...page }
     },
   })
@@ -106,9 +113,9 @@ export function registerSlimTools(ctx, config, getController) {
     name: 'read_tool_call',
     description: [
       '读取当前 Slim 会话中某一次工具调用的详细记录。',
-      '传入 read_chat_turn 结果中的轮次号 turn 和调用标识 call（例如 "001" 或程序入口 "P1"）。',
-      '返回工具名称、完整调用参数、会话记录实际保存的完整返回结果、执行状态、错误信息和保存完整性提示。',
-      '结果可能很大：内容过长时会分页并返回 nextOffset；请继续传入 offset=nextOffset，直到没有 nextOffset。分页提示会明确说明是否还有剩余内容。',
+      '传入 read_chat_turn 在该轮实际列出的 turn 和调用标识 call，可查普通调用或 PTC 程序入口。',
+      '只想找回输出时，使用 mode:"result"：返回会话实际保存的结果、状态、错误和截断说明，省略调用参数和 PTC 程序代码。需要检查参数、代码或调用元数据时用默认 mode:"full"。',
+      '结果过长时会分页。继续传入相同 mode 和 offset=nextOffset，直到没有 nextOffset；总长度是所选视图的字符数。',
       '如果结果在会话保存时已被宿主截断/卸载或根本没有结束记录，工具会明确说明；不会把未保存的内容冒充为完整结果。',
     ].join('\n'),
     parameters: {
@@ -117,7 +124,8 @@ export function registerSlimTools(ctx, config, getController) {
       properties: {
         turn: { type: 'integer', description: '该调用所属的轮次号。' },
         call: { type: 'string', description: 'read_chat_turn 显示的调用标识："001"（或 "1"/"[001]"）或程序入口 "P1"。也接受完整原始 callId。' },
-        offset: { type: 'integer', description: '可选：从详情完整文本的第几个字符开始，默认 0。' },
+        mode: { type: 'string', enum: ['full', 'result'], description: '可选。result：仅保存的结果与状态、错误及截断说明；full（默认）：含完整参数和元数据。' },
+        offset: { type: 'integer', description: '可选：所选视图中的字符偏移量，默认 0。' },
         limit: { type: 'integer', description: '可选：本页最多返回的字符数；过长会自动分页。' },
       },
       required: ['turn', 'call'],
@@ -131,7 +139,7 @@ export function registerSlimTools(ctx, config, getController) {
     async execute(args, exec) {
       const { round } = resolveRound(exec, args, config, getController)
       if (typeof args.call !== 'string' || args.call.trim().length === 0) {
-        throw new Error('call 必须是非空字符串，例如 "001" 或 "P1"。')
+        throw new Error('call 必须是非空字符串，请使用该轮实际列出的调用标识。')
       }
       const token = normalizeCallToken(args.call)
       // Exact raw id wins. Numeric ids such as "1" must not be silently
@@ -145,8 +153,9 @@ export function registerSlimTools(ctx, config, getController) {
         const ids = round.operations.records.map(item => item.displayId)
         throw new Error(`未找到第 ${round.turn} 轮中的调用 “${args.call}”。本轮可用调用标识：${ids.length > 0 ? ids.join('、') : '（没有工具调用）'}`)
       }
-      const fullText = formatCallDetail(round, record)
-      const page = pageText(fullText, pageOptions(args, config))
+      const resultOnly = useCompactMode(args, 'result')
+      const options = pageOptions(args, config)
+      const page = pageText(formatCallDetail(round, record, { resultOnly }), options)
       return { turn: round.turn, call: record.displayId, ...page }
     },
   })
