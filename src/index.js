@@ -1,5 +1,3 @@
-import os from 'node:os'
-import { join, resolve } from 'node:path'
 import {
   abortCompression,
   abortError,
@@ -17,6 +15,8 @@ import { parseTranscript } from './events.js'
 import { captureProjection, estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
 import { SLIM_POLICY_TEXT } from './prompts.js'
 import { SlimStore } from './store.js'
+import { resolveStorageDir } from './storage-dir.js'
+import { CompressionHistoryRecorder, SlimHistoryService } from './compression-history.js'
 import { registerSlimTools } from './tools.js'
 import { buildSlimMessages } from './context.js'
 
@@ -90,23 +90,6 @@ export function normalizeConfig(input = {}) {
   return config
 }
 
-function resolveStorageDir(ctx, config) {
-  if (config.storageDir) return resolve(config.storageDir)
-  const homeFn = ctx.get?.('dshHomePath')
-  if (typeof homeFn === 'function') {
-    try {
-      const path = homeFn('storages', 'dsh-slim', 'sessions')
-      if (typeof path === 'string' && path.length > 0) return path
-    } catch {
-      // fall through to environment/default home
-    }
-  }
-  const home = process.env.DSH_HOME && process.env.DSH_HOME.trim().length > 0
-    ? process.env.DSH_HOME
-    : join(os.homedir(), '.dsh')
-  return join(home, 'storages', 'dsh-slim', 'sessions')
-}
-
 async function waitWithAbort(promise, signal, timeoutMs) {
   if (signal.aborted) throw abortError(signal)
   let timer, onAbort
@@ -144,7 +127,17 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
 
 export function apply(ctx, inputConfig = {}) {
   const config = normalizeConfig(inputConfig)
-  const store = new SlimStore(resolveStorageDir(ctx, config))
+  const storageDirectory = resolveStorageDir(ctx, config)
+  const store = new SlimStore(storageDirectory)
+  const fallbackHistory = new SlimHistoryService(storageDirectory)
+  const getHistory = () => {
+    const shared = ctx.get?.('slimHistory')
+    if (shared && typeof shared.setDirectory === 'function' && shared.store) {
+      shared.setDirectory(storageDirectory)
+      return shared
+    }
+    return fallbackHistory
+  }
   const controllers = new Map()
   const bySession = new WeakMap()
 
@@ -207,6 +200,8 @@ export function apply(ctx, inputConfig = {}) {
     if (!ctl || ctl.disposed) return
     ctl.disposed = true
     ctl.detached.abort()
+    ctl.unregisterHistoryLive?.()
+    ctl.unregisterHistoryLive = null
     ctl.unpatchDeriveMessages()
     abortCompression(ctl)
     if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
@@ -230,6 +225,11 @@ export function apply(ctx, inputConfig = {}) {
     if (existing) detachController(existing)
     const ctl = makeController({ agent, session, store, config, logger: ctx.logger, state })
     ctl.ctx = ctx
+    const history = getHistory()
+    ctl.history = new CompressionHistoryRecorder(history.store, session.id, ctx.logger, () => ctl.state.memory)
+    ctl.unregisterHistoryLive = history.registerLive(session.id, {
+      snapshot: () => ctl.history.snapshot(),
+    })
     ctl.detached = new AbortController()
     ctl.overflowRetries = 0
     ctl.overflowTrial = null

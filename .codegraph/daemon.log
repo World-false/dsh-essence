@@ -275,3 +275,26 @@
 [2026-12-16T20:30:09.025Z] [CodeGraph daemon] Another daemon (pid 7628) already holds the lock; exiting.
 [2026-12-16T20:52:54.303Z] [CodeGraph MCP] Auto-synced 2 file(s) in 14917ms
 [2026-12-16T21:06:24.387Z] [CodeGraph MCP] Auto-synced 1 file(s) in 13651ms
+[2026-12-16T21:21:18.314Z] [CodeGraph MCP] Auto-synced 1 file(s) in 7294ms
+[2026-12-16T21:22:15.166Z] [CodeGraph MCP] Auto-synced 1 file(s) in 6069ms
+[2026-12-16T21:26:31.020Z] [CodeGraph MCP] Auto-synced 1 file(s) in 6889ms
+[2026-12-16T21:29:16.751Z] [CodeGraph MCP] Auto-synced 2 file(s) in 12278ms
+[2026-12-16T21:29:22.235Z] [CodeGraph MCP] Auto-synced 1 file(s) in 5144ms
+[2026-12-16T21:29:47.982Z] [CodeGraph MCP] Auto-synced 1 file(s) in 9457ms
+[2026-12-16T21:30:04.761Z] [CodeGraph MCP] Auto-synced 1 file(s) in 11501ms
+[2026-12-16T21:30:21.570Z] [CodeGraph MCP] Auto-synced 1 file(s) in 9189ms
+[2026-12-16T21:30:35.795Z] [CodeGraph MCP] Auto-synced 1 file(s) in 13755ms
+[2026-12-16T21:30:49.498Z] [CodeGraph MCP] Auto-synced 2 file(s) in 12939ms
+[2026-12-16T21:31:58.112Z] [CodeGraph MCP] Auto-synced 1 file(s) in 11914ms
+[2026-12-16T21:32:42.733Z] [CodeGraph MCP] Auto-synced 1 file(s) in 9952ms
+[2026-12-16T21:33:11.768Z] [CodeGraph MCP] Auto-synced 1 file(s) in 16335ms
+[2026-12-17T05:02:27.351Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T05:02:28.483Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 10804, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T05:02:29.766Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T05:02:29.772Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T05:07:33.318Z] [CodeGraph MCP] Auto-synced 4 file(s) in 27776ms
+[2026-12-17T05:10:25.245Z] [CodeGraph MCP] Auto-synced 1 file(s) in 8179ms
+[2026-12-17T05:14:59.355Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T05:15:00.362Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 27932, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T05:15:02.096Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T05:15:02.101Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.

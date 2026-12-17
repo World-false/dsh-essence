@@ -313,6 +313,9 @@ async function compressOnce(ctl, task, signal) {
       targetTurn, targetSeq, reason: task.reason, attempts: attempt,
       maxTokens, inputChars, chunkCount: chunks.length, level: plan.level,
     }
+    ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
+      inputChars, maxTokens, chunkCount: chunks.length,
+    })
     try {
       let workingMemory = previous?.summary ?? ''
       let calls = 0
@@ -370,7 +373,10 @@ async function compressOnce(ctl, task, signal) {
         }
       })
       if (result.changed) {
+        ctl.history?.succeed(targetTurn, targetSeq, workingMemory, { inputChars, maxTokens, chunkCount: chunks.length })
         logger.info?.(`dsh-slim: compression committed through turn ${targetTurn} calls=${calls} attempts=${attempt} maxTokens=${maxTokens} inputChars=${inputChars}`)
+      } else if ((ctl.state.memory?.coversThroughSeq ?? -1) >= targetSeq && ctl.state.memory?.summary) {
+        ctl.history?.succeed(targetTurn, targetSeq, ctl.state.memory.summary, { inputChars, maxTokens, chunkCount: chunks.length })
       }
       return { calls, chunks: chunks.length, targetTurn, targetSeq, changed: result.changed }
     } catch (error) {
@@ -382,6 +388,8 @@ async function compressOnce(ctl, task, signal) {
         plan = retry.plan
       }
       await recordFailure(ctl, diagnostic, error, retry)
+      const final = retry?.exhausted === true || attempt === attempts
+      ctl.history?.failAttempt(targetTurn, targetSeq, error, final, { inputChars, maxTokens, chunkCount: chunks.length })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} inputChars=${inputChars} chunks=${chunks.length}`)
       if (retry?.exhausted || attempt === attempts) break
       await abortableDelay(config.compressionRetryDelayMs * attempt, signal)
@@ -401,7 +409,37 @@ function enqueueTask(ctl, task) {
   if (ctl.worker.queue.some(item => item.targetSeq === task.targetSeq)) return false
   ctl.worker.queue.push(task)
   ctl.worker.queue.sort((left, right) => left.targetSeq - right.targetSeq)
+  noteWaiting(ctl, task.reason)
   return true
+}
+
+function oldestUncoveredRound(ctl) {
+  const events = ctl.session.snapshotEvents()
+  const transcript = parseTranscript(events, ctl.config.programToolName)
+  const anchor = ctl.state.memory?.coversThroughSeq ?? -1
+  return transcript.closedRounds.find(round => round.endSeq > anchor) ?? null
+}
+
+function noteWaiting(ctl, reason) {
+  if (!ctl.history) return
+  try {
+    const round = oldestUncoveredRound(ctl)
+    if (round) ctl.history.markWaiting(round.turn, round.endSeq, reason)
+  } catch (error) {
+    ctl.logger?.warn?.(`dsh-slim: could not record waiting compression: ${String(error)}`)
+  }
+}
+
+function noteWorkerFailure(ctl, error, cancelled) {
+  if (!ctl.history) return
+  try {
+    const round = oldestUncoveredRound(ctl)
+    if (!round) return
+    if (cancelled) ctl.history.cancel(round.turn, round.endSeq, '压缩已取消')
+    else ctl.history.failTask(round.turn, round.endSeq, error)
+  } catch (recordError) {
+    ctl.logger?.warn?.(`dsh-slim: could not record failed compression: ${String(recordError)}`)
+  }
 }
 
 /** One normally completed turn owns one queued task, even while an earlier task is still running. */
@@ -453,10 +491,12 @@ function startWorker(ctl) {
         if (ctl.disposed) break
         if (controller.signal.aborted) {
           ctl.logger.info?.(`dsh-slim: compression task for turn ${task.targetTurn} cancelled; queued turns remain pending`)
+          noteWorkerFailure(ctl, error, true)
         } else {
           ctl.worker.lastError = error
           ctl.worker.lastFailureAt = Date.now()
           ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
+          noteWorkerFailure(ctl, error, false)
         }
         // A failed round stays oldest. If a later task is already queued, it
         // will retry only that failed round rather than merge or skip it.

@@ -275,10 +275,11 @@ test('cancelling a waiting prompt clears the notice without cancelling earlier c
 })
 
 test('the composer dock displays only an active Slim wait and rejects stale session updates', async () => {
-  let bundle, view, effect, visible, check, signal
+  let bundle, view, effect, visible, check, signal, registeredView
   const mockReact = {
     useEffect(fn) { effect = fn },
     useState() { return [visible, value => { visible = value }] },
+    useRef(value) { return { current: value } },
     createElement(tag, props, text) { return { tag, props, text } },
   }
   runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
@@ -288,9 +289,23 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
   assert.equal(bundle.id, 'dsh-slim')
   const client = bundle.factory(name => { assert.equal(name, 'react'); return mockReact })
   client.apply({
+    effect(fn) { return fn() },
+    locale: {
+      register(namespace, dictionaries) {
+        assert.equal(namespace, 'slim')
+        assert.ok(dictionaries.zh && dictionaries.en)
+      },
+      bind() { return key => key },
+    },
     slots: {
-      inject(name, mount) { assert.equal(name, 'conversation.composer.dock'); mount() },
-      register(options, component) { view = component },
+      inject(name, mount) {
+        assert.ok(name === 'conversation.composer.dock' || name === 'conversation.view')
+        mount()
+      },
+      register(options, component) {
+        if (options.name === 'conversation.composer.dock') view = component
+        else registeredView = { options, component }
+      },
     },
     connection: { rpc: { async call(channel, method, payload, abort) {
       assert.equal(channel, '/dsh-slim')
@@ -301,6 +316,9 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
       return { ok: true, value: true }
     } } },
   })
+  assert.equal(registeredView.options.id, 'compression')
+  assert.equal(registeredView.options.locale, 'slim')
+  assert.equal(typeof registeredView.options.label(), 'string')
   const render = (sessionId, preset = 'slim', prompt = '') => view({
     sessionId, useSession: select => select({ running: true }),
     useProjection: key => key === 'agentPreset' ? preset : [{ turn: 2, prompt }],
