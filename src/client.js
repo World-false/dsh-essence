@@ -129,6 +129,7 @@ window.__ModuleLoader__.load({
       'record.updatedLabel': '最近更新',
       'record.finishedLabel': '完成时间',
       'record.errorLabel': '失败原因',
+      'record.lastErrorLabel': '上次失败',
       'record.lastFailure': '上次失败：{message}',
       'record.memoryTitle': '第 {turn} 轮完成后的完整记忆',
       'record.memoryLoading': '正在读取完整记忆…',
@@ -196,6 +197,7 @@ window.__ModuleLoader__.load({
       'record.updatedLabel': 'Last updated',
       'record.finishedLabel': 'Finished',
       'record.errorLabel': 'Failure reason',
+      'record.lastErrorLabel': 'Previous failure',
       'record.lastFailure': 'Last failure: {message}',
       'record.memoryTitle': 'Full memory after turn {turn}',
       'record.memoryLoading': 'Loading full memory…',
@@ -415,20 +417,22 @@ window.__ModuleLoader__.load({
               const overview = overviewResult.value
               active = overview.active === true
               let records
+              let nextHistory = lastHistory
               if (lastHistory < 0 || overview.revision !== lastHistory) {
                 const recordsResult = await call('compressionRecords', { sessionId })
                 if (stopped) return
                 if (!recordsResult?.ok) throw new Error(recordsResult?.error?.message || t('error.unknown'))
                 records = recordsResult.value.records
-                lastHistory = recordsResult.value.revision
+                nextHistory = recordsResult.value.revision
               }
               let current
+              let nextCurrent = lastCurrent
               if (lastCurrent < 0 || overview.currentRevision !== lastCurrent) {
                 const currentResult = await call('compressionCurrent', { sessionId })
                 if (stopped) return
                 if (!currentResult?.ok) throw new Error(currentResult?.error?.message || t('error.unknown'))
                 current = currentResult.value.memory
-                lastCurrent = currentResult.value.revision
+                nextCurrent = currentResult.value.revision
               }
               if (stopped) return
               setState(previous => {
@@ -438,6 +442,10 @@ window.__ModuleLoader__.load({
                 if (current !== undefined) next.current = current
                 return next
               })
+              // Advance cursors only for a complete refresh. If the current
+              // memory read fails, the fetched list hasn't been published yet.
+              lastHistory = nextHistory
+              lastCurrent = nextCurrent
             } catch (error) {
               if (stopped || controller.signal.aborted) return
               setState(previous => previous.sessionId === sessionId
@@ -473,14 +481,17 @@ window.__ModuleLoader__.load({
         }, [hasActive, sessionId])
 
         async function loadSummary(record) {
+          const signal = lifecycleRef.current?.signal
+          if (!signal || signal.aborted) return
           setSummaries(previous => ({
             ...previous,
             [record.seq]: { status: 'loading', revision: record.revision },
           }))
           try {
             const result = await ctx.connection.rpc.call(
-              '/dsh-slim', 'compressionSummary', { sessionId, seq: record.seq }, lifecycleRef.current?.signal,
+              '/dsh-slim', 'compressionSummary', { sessionId, seq: record.seq }, signal,
             )
+            if (signal.aborted) return
             if (!result?.ok) throw new Error(result?.error?.message || t('record.memoryError'))
             const text = result.value?.summary
             setSummaries(previous => {
@@ -493,7 +504,7 @@ window.__ModuleLoader__.load({
               }
             })
           } catch (error) {
-            if (lifecycleRef.current?.signal.aborted) return
+            if (signal.aborted) return
             setSummaries(previous => previous[record.seq]?.revision === record.revision
               ? { ...previous, [record.seq]: { status: 'error', revision: record.revision, message: errorText(error) } }
               : previous)
@@ -507,12 +518,20 @@ window.__ModuleLoader__.load({
             if (!record || record.status !== 'success') continue
             const cached = summaries[seq]
             if (cached && cached.revision === record.revision) continue
-            if (cached && cached.status === 'loading' && cached.revision === record.revision) continue
             void loadSummary(record)
           }
         }, [expanded, records, summaries, ready, sessionId])
 
         function toggle(record) {
+          if (!expanded.has(record.seq)) {
+            // A failed read stays visible until the user reopens this row.
+            setSummaries(previous => {
+              if (previous[record.seq]?.status !== 'error') return previous
+              const next = { ...previous }
+              delete next[record.seq]
+              return next
+            })
+          }
           setExpanded(previous => {
             const next = new Set(previous)
             if (next.has(record.seq)) next.delete(record.seq)
@@ -524,7 +543,7 @@ window.__ModuleLoader__.load({
         function renderRecordBody(record) {
           const statusLabel = t('status.' + record.status)
           const retries = Math.max(0, (record.attempts || 0) - 1)
-          const failure = record.errorMessage ? h('div', { className: 'slim-cv-error' }, record.errorMessage) : null
+          const recovered = record.status === 'success'
           let memory = null
           if (record.status === 'success') {
             const cached = summaries[record.seq]
@@ -560,8 +579,8 @@ window.__ModuleLoader__.load({
               h(Detail, { label: t('record.finishedLabel'), value: formatDateTime(record.finishedAt) }),
             ),
             record.errorMessage ? h('div', null,
-              h('div', { className: 'slim-cv-detail-label' }, t('record.errorLabel')),
-              failure,
+              h('div', { className: 'slim-cv-detail-label' }, t(recovered ? 'record.lastErrorLabel' : 'record.errorLabel')),
+              h('div', { className: recovered ? 'slim-cv-detail-value' : 'slim-cv-error' }, record.errorMessage),
             ) : null,
             h('div', null,
               h('div', { className: 'slim-cv-memory-head' },
@@ -643,7 +662,7 @@ window.__ModuleLoader__.load({
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-records-title' },
                   h('div', { className: 'slim-cv-section-head' },
                     h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-records-title' }, t('records.title')),
-                    overview ? h('span', { className: 'slim-cv-meta-item' }, t('records.count', { count: formatNumber(overview.total) })) : null,
+                    overview ? h('span', { className: 'slim-cv-meta-item' }, t('records.count', { count: formatNumber(records.length) })) : null,
                   ),
                   state.error ? h('div', { className: 'slim-cv-error', role: 'status' }, t('records.error')) : null,
                   !ready || (state.loading && !overview)
