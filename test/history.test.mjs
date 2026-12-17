@@ -588,3 +588,38 @@ test('existing raw logs keep their old history tool names and remain queryable t
   assert.match(result.text, /echo:legacy-result/)
   assert.doesNotMatch(result.text, /"call":|调用参数/)
 })
+
+test('history tools reject missing or invalid parameters with clear guidance and never show undefined on tool cards', async t => {
+  const dir = tempDir(t, 'dsh-slim-history-invalid-args-')
+  const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0 } })
+  t.after(async () => { await host.dispose() })
+  const handle = await host.ctx.agents.create({ sessionId: 'history-invalid-args-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  host.adapter.pending.push({ kind: 'text', text: '第一轮回答' })
+  host.followup(handle.agent, '第一轮问题')
+  await handle.agent.whenIdle()
+
+  const chatTool = host.ctx.tools.get('read_chat_turn')
+  const callTool = host.ctx.tools.get('read_tool_call')
+  const exec = { agent: handle.agent }
+
+  for (const args of [{}, { mode: 'tools' }, { turn: 0 }, { turn: 'abc' }, null]) {
+    const card = chatTool.presentCall(args)
+    assert.equal(card.title.includes('undefined'), false, `unexpected undefined in title: ${card.title}`)
+    assert.equal(card.rawInput.includes('undefined'), false, `unexpected undefined in rawInput: ${card.rawInput}`)
+  }
+  for (const args of [{}, { turn: 1 }, { call: '001' }, { turn: -1, call: '' }, null]) {
+    const card = callTool.presentCall(args)
+    assert.equal(card.title.includes('undefined'), false, `unexpected undefined in title: ${card.title}`)
+    assert.equal(card.rawInput.includes('undefined'), false, `unexpected undefined in rawInput: ${card.rawInput}`)
+  }
+
+  await assert.rejects(() => chatTool.execute({}, exec), /缺少必填参数 turn.*mode: "list"/)
+  await assert.rejects(() => chatTool.execute({ mode: 'tools' }, exec), /缺少必填参数 turn.*mode: "list"/)
+  await assert.rejects(() => chatTool.execute({ turn: 0 }, exec), /参数 turn 无效.*正整数/)
+  await assert.rejects(() => chatTool.execute({ mode: 'unknown' }, exec), /mode 必须是/)
+  await assert.rejects(() => callTool.execute({ call: '001' }, exec), /缺少必填参数 turn.*read_chat_turn/)
+  await assert.rejects(() => callTool.execute({ turn: 1 }, exec), /缺少必填参数 call.*mode: "tools"/)
+  await assert.rejects(() => callTool.execute({ turn: 1, call: '   ' }, exec), /参数 call 无效/)
+})

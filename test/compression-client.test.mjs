@@ -239,3 +239,185 @@ test('same-seq regenerated summary cannot expose old display or copy text during
   await view.settle()
   assert.match(view.text(), /REGENERATED-CLEAN-SUMMARY/)
 })
+
+test('failed record expansion shows failure reason, preservation impact, and current memory coverage', async () => {
+  const data = dataset([
+    record(2, { status: 'failed', errorCode: 'CONTEXT_WINDOW_EXCEEDED', errorMessage: '压缩输入超出模型窗口', outputChars: null, memoryChars: null, coversThroughTurn: null, coversThroughSeq: null }),
+    record(1, { status: 'success' }),
+  ])
+  data.compressionCurrent = {
+    memory: { summary: '## 记忆\nTURN-1', coversThroughTurn: 1, coversThroughSeq: 4, updatedAt: 1000, chars: 12, generator: null },
+    revision: 1, live: true,
+  }
+  const view = mountCompressionView(async method => ok(data[method]))
+  await view.settle()
+  await view.click('展开第 2 轮压缩记录')
+  assert.match(view.text(), /失败原因 压缩输入超出模型窗口/)
+  assert.match(view.text(), /当前有效记忆仍覆盖至第 1 轮/)
+  assert.match(view.text(), /原始对话记录已完整保留/)
+})
+
+test('compression view distinguishes historical summary and auto-memory and isolates same-turn active vs auto records', async () => {
+  const autoRow = {
+    kind: 'auto', turn: 2, seq: 12, status: 'success', reason: 'turn',
+    attempts: 1, inputChars: 120, outputChars: 30, chunkCount: 1,
+    historyDigest: 'effective-v1:same-turn', revision: 1,
+    updatedAt: 1000, finishedAt: 1200, durationMs: 200,
+  }
+  const activeRow = {
+    kind: 'active', turn: 2, seq: 12, status: 'success', reason: 'active',
+    attempts: 1, inputChars: 240, outputChars: 50, chunkCount: 1,
+    historyDigest: 'effective-v1:same-turn', revision: 2,
+    updatedAt: 2000, finishedAt: 2300, durationMs: 300,
+  }
+  const summaryCalls = []
+  const ui = mountCompressionView(async (method, payload) => {
+    if (method === 'compressionOverview') return ok({ revision: 'r1', currentRevision: 'c1', active: false, total: 2 })
+    if (method === 'compressionCurrent') {
+      return ok({
+        compaction: { summary: '## 历史摘要\nFIXED-COMPACTION-SUMMARY', coversThroughTurn: 2, updatedAt: 2300, chars: 32 },
+        memory: { summary: '## 记忆\nLIVE-AUTO-MEMORY', coversThroughTurn: 3, updatedAt: 3300, chars: 24 },
+        revision: 'c1',
+      })
+    }
+    if (method === 'compressionRecords') return ok({ records: [activeRow, autoRow], revision: 'r1' })
+    if (method === 'compressionSummary') {
+      summaryCalls.push(payload)
+      return ok({ summary: payload.kind === 'active' ? '## 历史摘要\nRECORD-ACTIVE-BODY' : '## 记忆\nRECORD-AUTO-BODY' })
+    }
+    assert.fail(`unexpected RPC ${method}`)
+  })
+
+  await ui.settle()
+  const initialText = ui.text()
+  assert.match(initialText, /历史摘要（主动压缩）/)
+  assert.match(initialText, /FIXED-COMPACTION-SUMMARY/)
+  assert.match(initialText, /自动压缩记忆/)
+  assert.match(initialText, /LIVE-AUTO-MEMORY/)
+  const badges = ui.nodes().filter(n => typeof n.tag === 'function' && (n.props?.kind === 'active' || n.props?.kind === 'auto'))
+  const badgeTexts = badges.map(n => {
+    const out = n.tag(n.props)
+    return Array.isArray(out?.children) ? out.children.join('') : ''
+  })
+  assert.ok(badgeTexts.includes('主动摘要'))
+  assert.ok(badgeTexts.includes('自动记忆'))
+
+  await ui.click('展开第 2 轮主动压缩记录')
+  assert.match(ui.text(), /RECORD-ACTIVE-BODY/)
+  assert.equal(summaryCalls.at(-1).kind, 'active')
+
+  await ui.click('展开第 2 轮压缩记录')
+  assert.match(ui.text(), /RECORD-AUTO-BODY/)
+  assert.equal(summaryCalls.at(-1).kind, undefined)
+})
+
+test('conversation dock FailureNotice shows once on final auto-compression failure and never repeats after dismissal', async () => {
+  let bundle, noticeView, messages, tree
+  let index = 0
+  let dirty = true
+  let effects = []
+  const hooks = []
+  const timers = new Map()
+  let nextTimer = 0
+  const dismissed = []
+  const noticePayload = {
+    id: '20:effective-v1:abc:CONTEXT_WINDOW_EXCEEDED',
+    turn: 2,
+    seq: 20,
+    errorCode: 'CONTEXT_WINDOW_EXCEEDED',
+    errorMessage: 'prompt exceeds compressor window',
+    coveredThroughTurn: 1,
+    updatedAt: 5000,
+  }
+  const t = (key, values = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name])
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(tag, props, ...children) { return { tag, props, children } },
+    useRef(initial) { return hooks[index++] ??= { current: initial } },
+    useState(initial) {
+      const slot = hooks[index++] ??= { value: typeof initial === 'function' ? initial() : initial }
+      return [slot.value, update => {
+        const next = typeof update === 'function' ? update(slot.value) : update
+        if (Object.is(slot.value, next)) return
+        slot.value = next
+        dirty = true
+      }]
+    },
+    useEffect(effect, deps) {
+      const slot = hooks[index++] ??= {}
+      if (slot.deps && deps.length === slot.deps.length && deps.every((d, i) => Object.is(d, slot.deps[i]))) return
+      slot.deps = deps
+      effects.push(() => { slot.cleanup?.(); slot.cleanup = effect() })
+    },
+  }
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
+    AbortController,
+    setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer },
+    clearTimeout(timer) { timers.delete(timer) },
+  })
+  bundle.factory(() => React).apply({
+    effect(fn) { return fn() },
+    locale: {
+      register(_ns, dictionaries) { messages = dictionaries.zh },
+      bind() { return t },
+    },
+    slots: {
+      inject(_name, mount) { mount() },
+      register(slot, component) { if (slot.id === 'slim-failure-notice') noticeView = component },
+    },
+    connection: {
+      rpc: {
+        async call(_channel, method, payload) {
+          if (method === 'compressionNotice') {
+            return ok({ notice: dismissed.includes(noticePayload.id) ? null : noticePayload })
+          }
+          if (method === 'dismissCompressionNotice') {
+            dismissed.push(payload.id)
+            return ok(true)
+          }
+          assert.fail(`unexpected RPC ${method}`)
+        },
+      },
+    },
+  })
+
+  async function settle() {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      if (dirty) {
+        index = 0
+        dirty = false
+        tree = noticeView({
+          sessionId: 'synthetic-session',
+          useSession: select => select({ running: false }),
+          useProjection: () => 'slim',
+        })
+        const pending = effects
+        effects = []
+        for (const effect of pending) effect()
+      }
+      await nextTick()
+      if (!dirty) return
+    }
+  }
+  const nodes = (value = tree) => Array.isArray(value) ? value.flatMap(nodes) : value?.tag ? [value, ...nodes(value.children)] : []
+
+  await settle()
+  assert.match(textOf(tree), /第 2 轮自动压缩失败/)
+  assert.match(textOf(tree), /prompt exceeds compressor window/)
+  assert.match(textOf(tree), /覆盖至第 1 轮/)
+
+  const dismissBtn = nodes().find(node => node.props?.['aria-label'] === '知道了')
+  assert.ok(dismissBtn)
+  dismissBtn.props.onClick()
+  await settle()
+  assert.equal(tree, null)
+  assert.deepEqual(dismissed, [noticePayload.id])
+
+  // Subsequent poll must NOT re-show the same failure
+  const [[timer, fire]] = timers
+  timers.delete(timer)
+  fire()
+  await settle()
+  assert.equal(tree, null)
+})

@@ -311,9 +311,27 @@ try {
     excludes(body(r),...RETIRED); excludes(s.memory.summary,...RETIRED)
     contains(body(main(id,3)),'OLD_Q_A24') // the parent session did not change
   })
+  await check('active /compact consolidates history, resets auto-memory, continues turns, and survives cold SDK restart', async()=>{
+    const id='native-active-compact'
+    await run(id,'COMPAT:KEEP COMPACT_T1_M1'); await state(id,1)
+    await run(id,'COMPAT:KEEP COMPACT_T2_M2'); await state(id,2)
+    await run(id,'COMPAT:RUN_COMPACT')
+    const afterFirst = await eventually('active compaction saved',()=>{const s=saved(id); return s?.compaction?.coversThroughTurn===2 && s.memory===null ? s : null})
+    contains(afterFirst.compaction.summary,'ACTIVE_SUMMARY:','COMPACT_T1_M1','COMPACT_T2_M2')
+    await run(id,'COMPAT:KEEP COMPACT_T3_M3'); await state(id,4)
+    const turn4 = main(id,4)
+    contains(body(turn4),'[Slim 历史摘要 · 已覆盖至第 2 轮]','ACTIVE_SUMMARY:','COMPACT_T3_M3')
+    excludes(body(turn4),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T2_M2')
+    const turn4Auto = reqs(id,'compaction').find(r=>body(r).includes('## 第 4 轮'))
+    assert.ok(turn4Auto,'missing turn 4 auto-compression request')
+    contains(body(turn4Auto),'<history-summary>','ACTIVE_SUMMARY:')
+    await run(id,'COMPAT:RUN_COMPACT')
+    const afterSecond = await eventually('second active compaction saved',()=>{const s=saved(id); return s?.compaction?.coversThroughTurn===4 && s.memory===null ? s : null})
+    contains(afterSecond.compaction.summary,'ACTIVE_SUMMARY:','COMPACT_T1_M1','COMPACT_T2_M2','COMPACT_T3_M3')
+  })
   await instance.close(); await start()
-  await check('cold SDK process resumes edited, projected and race sessions', async()=>{
-    for (const [id,turn] of [['native-edit',5],['native-race',3],['native-projection',3],['native-derived',5],['native-rewind-child',3]]) {
+  await check('cold SDK process resumes edited, projected, compacted and race sessions', async()=>{
+    for (const [id,turn] of [['native-edit',5],['native-race',3],['native-projection',3],['native-derived',5],['native-rewind-child',3],['native-active-compact',6]]) {
       await instance.send('session/resume',{sessionId:id})
       await run(id,'COMPAT:COLD_RESUME')
       const r = main(id,turn)
@@ -322,6 +340,7 @@ try {
       if(['native-edit','native-derived'].includes(id)) excludes(panelAt(id,turn),...RETIRED)
       if(id==='native-race') {excludes(body(r),'RACE_OLD_AQ5','RACE_REPLY_ZZ');excludes(s.memory.summary,'RACE_OLD_AQ5','RACE_REPLY_ZZ');excludes(panelAt(id,turn),'RACE_OLD_AQ5','RACE_REPLY_ZZ')}
       if(id==='native-projection') assert.ok(!r.messages.flatMap(m=>m.content).some(b=>b.type==='image'&&!b.offloaded),'original image revived after cold resume')
+      if(id==='native-active-compact') {contains(body(r),'[Slim 历史摘要 · 已覆盖至第 4 轮]','ACTIVE_SUMMARY:');excludes(body(r),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T3_M3');assert.equal(s.compaction?.coversThroughTurn,4)}
     }
   })
   if(failures.length) throw new AggregateError(failures.map(([,e])=>e),failures.length+' SDK groups failed')

@@ -50,7 +50,17 @@ export function apply(ctx) {
             if (!Number.isSafeInteger(payload?.seq) || payload.seq < 0) {
               return failure('invalid-request', 'seq 必须是非负整数')
             }
-            return { ok: true, value: { summary: history.summary(sessionId, payload.seq) } }
+            const kind = payload?.kind === 'active' ? 'active' : 'auto'
+            return { ok: true, value: { summary: history.summary(sessionId, payload.seq, kind) } }
+          }
+          case 'compressionNotice':
+            return { ok: true, value: { notice: history.failureNotice(sessionId) } }
+          case 'dismissCompressionNotice': {
+            if (typeof payload?.id !== 'string' || payload.id.length === 0) {
+              return failure('invalid-request', '缺少提醒 id')
+            }
+            history.dismissNotice(sessionId, payload.id)
+            return { ok: true, value: true }
           }
           default:
             return failure('not-found', '未知的压缩记录方法')

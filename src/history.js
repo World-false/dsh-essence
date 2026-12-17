@@ -355,50 +355,78 @@ export function buildCompressionMaterial(rounds) {
   return fragments
 }
 
-function splitFragment(text, maxChars) {
-  const out = []
-  let remaining = text
-  let part = 1
-  while (remaining.length > 0) {
-    if (remaining.length <= maxChars) {
-      out.push(remaining)
-      break
+export function createCompressionQueue(fragments) {
+  const queue = []
+  for (const item of fragments) {
+    if (typeof item === 'string') {
+      if (item.length > 0) queue.push({ text: item, part: 1 })
+    } else if (item && typeof item.text === 'string' && item.text.length > 0) {
+      queue.push({ text: item.text, part: Number.isSafeInteger(item.part) && item.part >= 1 ? item.part : 1 })
     }
-    const suffix = `\n（同一段材料续，第 ${part} 片）\n`
-    let cut = maxChars - suffix.length
-    const newline = remaining.lastIndexOf('\n', cut - 1)
-    if (newline >= Math.floor(cut * 0.5)) cut = newline + 1
-    cut = trimSurrogatePair(remaining, cut, remaining.length)
-    if (cut <= 0) cut = 1
-    out.push(remaining.slice(0, cut) + suffix)
-    remaining = remaining.slice(cut)
-    part += 1
   }
-  return out
+  return queue
+}
+
+function takeFragmentPrefix(text, part, maxChars) {
+  const suffix = `\n（同一段材料续，第 ${part} 片）\n`
+  let cut = maxChars - suffix.length
+  const newline = text.lastIndexOf('\n', cut - 1)
+  if (newline >= Math.floor(cut * 0.5)) cut = newline + 1
+  cut = trimSurrogatePair(text, cut, text.length)
+  if (cut <= 0) cut = 1
+  return {
+    chunk: text.slice(0, cut) + suffix,
+    rest: text.slice(cut),
+  }
+}
+
+/**
+ * Pop one request-sized chunk from the front of a mutable queue of unsent
+ * fragments. Never discards bytes, avoids standalone tiny header batches, and
+ * leaves remaining material intact so later batches can repack cleanly when
+ * working memory grows.
+ */
+export function takeCompressionChunk(queue, budgetChars) {
+  if (!Array.isArray(queue) || queue.length === 0) return null
+  const max = Math.max(1000, Math.floor(budgetChars))
+  let current = ''
+  while (queue.length > 0) {
+    const next = queue[0]
+    if (current.length === 0) {
+      if (next.text.length <= max) {
+        current = queue.shift().text
+        continue
+      }
+      const { chunk, rest } = takeFragmentPrefix(next.text, next.part, max)
+      if (rest.length > 0) queue[0] = { text: rest, part: next.part + 1 }
+      else queue.shift()
+      return chunk
+    }
+    if (current.length + 1 + next.text.length <= max) {
+      current = `${current}\n${queue.shift().text}`
+      continue
+    }
+    if (next.text.length > max && current.length <= Math.floor(max * 0.5)) {
+      const combined = `${current}\n${next.text}`
+      const { chunk, rest } = takeFragmentPrefix(combined, next.part, max)
+      if (rest.length > 0) queue[0] = { text: rest, part: next.part + 1 }
+      else queue.shift()
+      return chunk
+    }
+    break
+  }
+  return current || null
 }
 
 /** Greedy packing into request-sized chunks. Splitting never discards text. */
 export function packCompressionFragments(fragments, budgetChars) {
-  const max = Math.max(1000, Math.floor(budgetChars))
+  const queue = createCompressionQueue(fragments)
   const chunks = []
-  let current = ''
-  for (const fragment of fragments) {
-    if (fragment.length > max) {
-      if (current.length > 0) {
-        chunks.push(current)
-        current = ''
-      }
-      for (const piece of splitFragment(fragment, max)) chunks.push(piece)
-      continue
-    }
-    if (current.length > 0 && current.length + fragment.length + 2 > max) {
-      chunks.push(current)
-      current = fragment
-    } else {
-      current = current.length > 0 ? `${current}\n${fragment}` : fragment
-    }
+  for (;;) {
+    const chunk = takeCompressionChunk(queue, budgetChars)
+    if (chunk === null) break
+    chunks.push(chunk)
   }
-  if (current.length > 0) chunks.push(current)
   return chunks
 }
 

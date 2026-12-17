@@ -202,7 +202,8 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
     //    Only keep archive variants whose combined archive+transient result can
     //    actually reach the target; otherwise a notice can even be larger than
     //    the removed Q&A and would increase pressure.
-    const remainingRounds = transcript.closedRounds.filter(round => round.endSeq > (original.archive?.throughSeq ?? -1))
+    const hiddenThrough = Math.max(original.archive?.throughSeq ?? -1, original.compaction?.coversThroughSeq ?? -1)
+    const remainingRounds = transcript.closedRounds.filter(round => round.endSeq > hiddenThrough)
     const variants = [{ state: original, tokens: originalTokens, k: 0 }]
     for (let index = 0; index < remainingRounds.length; index += 1) {
       const round = remainingRounds[index]

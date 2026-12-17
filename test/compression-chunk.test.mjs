@@ -43,9 +43,7 @@ test('a huge completed round is sent to the compression model in sequential batc
   )
   host.followup(handle.agent, '用户的问题完整保留CHUNK-USER-MARKER。')
   await handle.agent.whenIdle()
-  // /compact waits for the in-flight automatic worker and lets us assert its final state.
-  const flush = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
-  assert.equal(flush.result.kind, 'success')
+  await host.waitMemory('session-chunk-1', 1)
   assert.ok(compressions.length >= 2, `expected the large input to be batched, got ${compressions.length} call(s)`)
 
   let previousIsEmpty = true
@@ -83,4 +81,48 @@ test('a huge completed round is sent to the compression model in sequential batc
   assert.equal(secondMain.messages.filter(message => message.source?.kind === 'slim-memory').length, 1)
   assert.match(contents, new RegExp(`FINAL-MEMORY-${compressions.length}`))
   assert.equal(contents.includes('FINAL-MEMORY-1'), false, 'intermediate working memory must never be exposed as an additional memory block')
+})
+
+test('growing working memory between batches repacks remaining material cleanly without orphan tails or tiny header batches', async t => {
+  const dir = tempDir(t, 'dsh-slim-chunk-repack-')
+  const host = await createHost({
+    modelContext: { contextWindow: 8000 },
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+      summaryMaxTokens: 512,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  const batchRecords = []
+  host.adapter.compressionHandler = async options => {
+    const user = textOf(options.messages[1])
+    const records = /<new-records>\n([\s\S]*?)\n<\/new-records>/.exec(user)?.[1] ?? ''
+    batchRecords.push(records)
+    // Simulate realistic working memory growth across batches.
+    return { kind: 'text', text: `## 记忆\nBATCH-${batchRecords.length}\n` + '记'.repeat(batchRecords.length * 120) }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId: 'session-chunk-repack', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  const payload = 'PACK_START_' + 'K'.repeat(20000) + '_PACK_END'
+  host.adapter.pending.push({ kind: 'text', text: 'REPACK_FINAL_REPLY' })
+  host.followup(handle.agent, payload)
+  await handle.agent.whenIdle()
+  await host.waitMemory('session-chunk-repack', 1)
+
+  // Previously this produced 11 batches (a tiny header batch + alternating full/orphan-tail batches).
+  assert.ok(batchRecords.length >= 4 && batchRecords.length <= 6, `expected 4-6 well-packed batches, got ${batchRecords.length}: ${batchRecords.map(r => r.length)}`)
+  assert.ok(batchRecords[0].length >= 1000, `first batch must not be a tiny standalone header (${batchRecords[0].length} chars)`)
+  for (let i = 0; i < batchRecords.length - 1; i += 1) {
+    assert.ok(batchRecords[i].length >= 1000, `non-final batch ${i} should not be a tiny orphan tail (${batchRecords[i].length} chars)`)
+  }
+  const combined = batchRecords.join('\n').replace(/\n（同一段材料续，第 \d+ 片）\n/g, '')
+  assert.ok(combined.includes('PACK_START_') && combined.includes('_PACK_END'))
+  assert.ok((combined.match(/K/g) ?? []).length >= 20000)
+  assert.ok(combined.includes('REPACK_FINAL_REPLY'))
 })

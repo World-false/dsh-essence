@@ -49,6 +49,8 @@ window.__ModuleLoader__.load({
       '.slim-cv-record-main { flex: 1; min-width: 0; }',
       '.slim-cv-record-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }',
       '.slim-cv-turn { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
+      '.slim-cv-kind { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
+      '.slim-cv-kind[data-kind="active"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }',
       '.slim-cv-metrics { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '.slim-cv-metric { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }',
       '.slim-cv-metric-label { color: var(--dsw-alias-label-tertiary); }',
@@ -77,13 +79,18 @@ window.__ModuleLoader__.load({
     const ZH = {
       'view.compression': '压缩',
       'page.title': '压缩记忆',
-      'page.subtitle': '查看当前会话的压缩记忆，以及每一轮压缩的执行情况。',
-      'current.title': '当前记忆',
+      'page.subtitle': '查看当前会话的历史摘要、自动压缩记忆，以及每次压缩的执行情况。',
+      'compaction.title': '历史摘要（主动压缩）',
+      'compaction.emptyTitle': '尚未执行主动压缩',
+      'compaction.emptyBody': '输入 /compact 可将已积累的历史对话整合为固定历史摘要，释放上下文空间。',
+      'current.title': '自动压缩记忆',
       'current.covers': '覆盖至第 {turn} 轮',
       'current.updated': '更新于 {time}',
       'current.chars': '{count} 字符',
-      'current.emptyTitle': '还没有压缩记忆',
-      'current.emptyBody': '完成一轮对话后，Slim 会自动压缩并在这里显示当前使用的完整记忆。',
+      'current.emptyTitle': '还没有自动压缩记忆',
+      'current.emptyBody': '完成一轮对话后，Slim 会自动压缩并在这里显示当前使用的工作记忆。',
+      'current.emptyAfterCompactionTitle': '主动压缩后暂无新的自动记忆',
+      'current.emptyAfterCompactionBody': '上述历史摘要已覆盖至第 {turn} 轮；下一轮对话结束后将从头累积新的自动压缩记忆。',
       'copy.action': '复制',
       'copy.copied': '已复制',
       'copy.failed': '复制失败',
@@ -103,6 +110,8 @@ window.__ModuleLoader__.load({
       'status.failed': '失败',
       'status.cancelled': '已取消',
       'status.interrupted': '已中断',
+      'kind.auto': '自动记忆',
+      'kind.active': '主动摘要',
       'metric.duration': '耗时',
       'metric.input': '输入',
       'metric.output': '输出',
@@ -115,11 +124,14 @@ window.__ModuleLoader__.load({
       'record.turn': '第 {turn} 轮',
       'record.toggleExpand': '展开第 {turn} 轮压缩记录',
       'record.toggleCollapse': '收起第 {turn} 轮压缩记录',
+      'record.activeToggleExpand': '展开第 {turn} 轮主动压缩记录',
+      'record.activeToggleCollapse': '收起第 {turn} 轮主动压缩记录',
       'record.statusLabel': '状态',
       'record.reasonLabel': '触发方式',
       'record.reason.turn': '本轮结束自动压缩',
       'record.reason.catchUp': '补齐未压缩轮次',
       'record.reason.manual': '手动 /compact',
+      'record.reason.active': '主动压缩 /compact',
       'record.reason.unknown': '—',
       'record.attemptsLabel': '尝试次数',
       'record.retriesLabel': '重试次数',
@@ -132,11 +144,18 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': '上次失败',
       'record.lastFailure': '上次失败：{message}',
       'record.memoryTitle': '第 {turn} 轮完成后的完整记忆',
+      'record.activeSummaryTitle': '截至第 {turn} 轮的历史摘要',
       'record.memoryLoading': '正在读取完整记忆…',
       'record.memoryMissing': '没有找到这一轮保存的完整记忆。',
       'record.memoryEmpty': '这一轮尚未生成可查看的完整记忆。',
       'record.memoryError': '完整记忆读取失败。',
       'record.noMemory': '这一轮尚未成功压缩，暂无完整记忆。',
+      'record.failedImpactWithMemory': '这一轮压缩未完成，暂无本轮完整记忆。当前有效记忆仍覆盖至第 {turn} 轮，原始对话记录已完整保留，不影响继续正常对话。',
+      'record.failedImpactEmpty': '这一轮压缩未完成，当前尚无已提交的有效记忆。原始对话记录已完整保留，不影响继续正常对话。',
+      'record.activeFailedImpact': '本次主动压缩未完成，原有历史摘要、自动记忆与原始对话记录均已保留，不影响继续正常对话。',
+      'notice.autoFailedWithMemory': '第 {turn} 轮自动压缩失败（{reason}）；有效记忆仍覆盖至第 {covered} 轮，原文已保留，不影响对话。可在「压缩」页查看详情。',
+      'notice.autoFailedEmpty': '第 {turn} 轮自动压缩失败（{reason}）；尚无已提交记忆，原文已保留，不影响对话。可在「压缩」页查看详情。',
+      'notice.dismiss': '知道了',
       'live.now': '实时',
       'live.saved': '已保存',
       'error.unknown': '读取失败',
@@ -145,13 +164,18 @@ window.__ModuleLoader__.load({
     const EN = {
       'view.compression': 'Compression',
       'page.title': 'Compression memory',
-      'page.subtitle': 'Inspect the memory used by this session and how each round was compressed.',
-      'current.title': 'Current memory',
+      'page.subtitle': 'Inspect this session’s historical summary, automatic compression memory, and compression history.',
+      'compaction.title': 'Historical summary (active /compact)',
+      'compaction.emptyTitle': 'No historical summary yet',
+      'compaction.emptyBody': 'Run /compact to consolidate accumulated history into a fixed historical summary and free context space.',
+      'current.title': 'Automatic compression memory',
       'current.covers': 'Covers through turn {turn}',
       'current.updated': 'Updated {time}',
       'current.chars': '{count} characters',
-      'current.emptyTitle': 'No compression memory yet',
-      'current.emptyBody': 'After a round completes, Slim compresses it automatically and shows the full memory used here.',
+      'current.emptyTitle': 'No automatic compression memory yet',
+      'current.emptyBody': 'After a round completes, Slim compresses it automatically and shows the current working memory here.',
+      'current.emptyAfterCompactionTitle': 'No new automatic memory since active compaction',
+      'current.emptyAfterCompactionBody': 'The historical summary above covers through turn {turn}. Fresh working memory will accumulate starting next turn.',
       'copy.action': 'Copy',
       'copy.copied': 'Copied',
       'copy.failed': 'Copy failed',
@@ -171,6 +195,8 @@ window.__ModuleLoader__.load({
       'status.failed': 'Failed',
       'status.cancelled': 'Cancelled',
       'status.interrupted': 'Interrupted',
+      'kind.auto': 'Auto memory',
+      'kind.active': 'Historical summary',
       'metric.duration': 'Duration',
       'metric.input': 'Input',
       'metric.output': 'Output',
@@ -183,11 +209,14 @@ window.__ModuleLoader__.load({
       'record.turn': 'Turn {turn}',
       'record.toggleExpand': 'Expand compression record for turn {turn}',
       'record.toggleCollapse': 'Collapse compression record for turn {turn}',
+      'record.activeToggleExpand': 'Expand active compaction record for turn {turn}',
+      'record.activeToggleCollapse': 'Collapse active compaction record for turn {turn}',
       'record.statusLabel': 'Status',
       'record.reasonLabel': 'Triggered by',
       'record.reason.turn': 'Automatic compression after the turn',
       'record.reason.catchUp': 'Catch-up for an uncompressed round',
       'record.reason.manual': 'Manual /compact',
+      'record.reason.active': 'Active compaction /compact',
       'record.reason.unknown': '—',
       'record.attemptsLabel': 'Attempts',
       'record.retriesLabel': 'Retries',
@@ -200,11 +229,18 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': 'Previous failure',
       'record.lastFailure': 'Last failure: {message}',
       'record.memoryTitle': 'Full memory after turn {turn}',
+      'record.activeSummaryTitle': 'Historical summary through turn {turn}',
       'record.memoryLoading': 'Loading full memory…',
       'record.memoryMissing': 'No saved full memory was found for this turn.',
       'record.memoryEmpty': 'This turn has not produced a viewable full memory yet.',
       'record.memoryError': 'Could not load the full memory.',
       'record.noMemory': 'This turn has not succeeded yet, so there is no full memory.',
+      'record.failedImpactWithMemory': 'This turn did not finish compressing, so it has no full memory. Current valid memory still covers through turn {turn}, verbatim conversation records remain intact, and normal chat is unaffected.',
+      'record.failedImpactEmpty': 'This turn did not finish compressing and no valid memory is committed yet. Verbatim conversation records remain intact and normal chat is unaffected.',
+      'record.activeFailedImpact': 'Active compaction did not complete. Existing historical summary, automatic memory, and verbatim history remain intact.',
+      'notice.autoFailedWithMemory': 'Turn {turn} auto-compression failed ({reason}). Valid memory still covers through turn {covered}; raw history is intact. See the Compression tab for details.',
+      'notice.autoFailedEmpty': 'Turn {turn} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
+      'notice.dismiss': 'Dismiss',
       'live.now': 'Live',
       'live.saved': 'Saved',
       'error.unknown': 'Could not load',
@@ -240,9 +276,18 @@ window.__ModuleLoader__.load({
       return base
     }
 
+    function recordKind(record) {
+      return record?.kind === 'active' || record?.reason === 'active' ? 'active' : 'auto'
+    }
+
+    function recordKey(record) {
+      return recordKind(record) === 'active' ? 'active:' + record.seq : String(record.seq)
+    }
+
     function reasonLabel(record, t) {
       if (record.reason === 'turn') return t('record.reason.turn')
       if (record.reason === 'catch-up') return t('record.reason.catchUp')
+      if (record.reason === 'active') return t('record.reason.active')
       if (record.reason === 'manual') return t('record.reason.manual')
       return t('record.reason.unknown')
     }
@@ -298,6 +343,11 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function KindBadge({ kind, t }) {
+      const normalized = kind === 'active' ? 'active' : 'auto'
+      return h('span', { className: 'slim-cv-kind', 'data-kind': normalized }, t('kind.' + normalized))
+    }
+
     function Chevron() {
       return h('svg', { className: 'slim-cv-chevron', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
         h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
@@ -330,6 +380,25 @@ window.__ModuleLoader__.load({
         h('div', { className: 'slim-cv-detail-label' }, label),
         h('div', { className: 'slim-cv-detail-value' }, value),
       )
+    }
+
+    function readDismissedLocal(sessionId) {
+      try {
+        const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('slim:dismissed:' + sessionId) : null
+        return raw ? new Set(JSON.parse(raw)) : new Set()
+      } catch {
+        return new Set()
+      }
+    }
+
+    function writeDismissedLocal(sessionId, set) {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('slim:dismissed:' + sessionId, JSON.stringify([...set].slice(-50)))
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
     }
 
     function apply(ctx) {
@@ -375,9 +444,89 @@ window.__ModuleLoader__.load({
         }, WAIT_LABEL)
       }
 
+      // One-time conversation UI notice when automatic compression finally fails.
+      function FailureNotice({ sessionId, useSession, useProjection }) {
+        const running = useSession(session => session.running)
+        const preset = useProjection('agentPreset')
+        const isSlim = !preset || preset === 'slim'
+        const [notice, setNotice] = React.useState(null)
+        const dismissedRef = React.useRef({ sessionId: null, ids: new Set() })
+        if (dismissedRef.current.sessionId !== sessionId) {
+          dismissedRef.current = { sessionId, ids: sessionId ? readDismissedLocal(sessionId) : new Set() }
+        }
+
+        React.useEffect(() => {
+          setNotice(null)
+          if (!sessionId || !isSlim) return undefined
+          const controller = new AbortController()
+          const { signal } = controller
+          let stopped = false
+          let timer = null
+
+          async function poll() {
+            try {
+              const result = await ctx.connection.rpc.call('/dsh-slim', 'compressionNotice', { sessionId }, signal)
+              if (stopped || signal.aborted) return
+              const next = result?.ok ? result.value?.notice ?? null : null
+              if (next && dismissedRef.current.ids.has(next.id)) {
+                setNotice(null)
+              } else {
+                setNotice(next)
+              }
+            } catch {
+              // Ignore transient polling errors.
+            } finally {
+              if (!stopped) timer = setTimeout(poll, running ? 2000 : 4000)
+            }
+          }
+          void poll()
+          return () => {
+            stopped = true
+            if (timer) clearTimeout(timer)
+            controller.abort()
+          }
+        }, [sessionId, isSlim, running])
+
+        if (!notice || !isSlim) return null
+
+        function dismiss() {
+          const id = notice.id
+          dismissedRef.current.ids.add(id)
+          writeDismissedLocal(sessionId, dismissedRef.current.ids)
+          setNotice(null)
+          void ctx.connection.rpc.call('/dsh-slim', 'dismissCompressionNotice', { sessionId, id }).catch(() => {})
+        }
+
+        const text = notice.coveredThroughTurn
+          ? t('notice.autoFailedWithMemory', { turn: notice.turn, reason: notice.errorMessage || notice.errorCode, covered: notice.coveredThroughTurn })
+          : t('notice.autoFailedEmpty', { turn: notice.turn, reason: notice.errorMessage || notice.errorCode })
+
+        return h('span', {
+          role: 'alert',
+          title: text,
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 8, maxWidth: '100%',
+            padding: '3px 8px', borderRadius: 6, fontSize: 12,
+            color: 'var(--dsw-alias-state-error-primary, #c62828)',
+            background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #c62828) 8%, transparent)',
+            border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #c62828) 30%, transparent)',
+          },
+        },
+        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, text),
+        h('button', {
+          type: 'button',
+          'aria-label': t('notice.dismiss'),
+          onClick: dismiss,
+          style: {
+            flex: 'none', padding: '1px 6px', fontSize: 11, cursor: 'pointer',
+            borderRadius: 4, border: '0.5px solid currentColor', background: 'transparent', color: 'inherit',
+          },
+        }, t('notice.dismiss')))
+      }
+
       // A row sequence can be reused after withdrawal and regeneration.
       // A numeric presentation revision alone is not a content identity.
-      const recordVersion = row => row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision
+      const recordVersion = row => (row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision) + ':' + recordKind(row)
 
       function CompressionView({ sessionId, useSession, useProjection, t }) {
         const preset = useProjection('agentPreset')
@@ -387,7 +536,7 @@ window.__ModuleLoader__.load({
         runningRef.current = running
         const lifecycleRef = React.useRef(null)
         const [state, setState] = React.useState({
-          sessionId: null, loading: true, error: null, overview: null, current: null, records: [],
+          sessionId: null, loading: true, error: null, overview: null, current: null, compaction: null, records: [],
         })
         const [expanded, setExpanded] = React.useState(() => new Set())
         const [summaries, setSummaries] = React.useState({})
@@ -395,7 +544,7 @@ window.__ModuleLoader__.load({
         const [now, setNow] = React.useState(Date.now())
 
         React.useEffect(() => {
-          setState({ sessionId, loading: true, error: null, overview: null, current: null, records: [] })
+          setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, records: [] })
           setExpanded(new Set())
           setSummaries({})
           setVisibleCount(PAGE_SIZE)
@@ -427,7 +576,7 @@ window.__ModuleLoader__.load({
               if ((lastHistory !== -1 && historyChanged) || (lastCurrent !== -1 && memoryChanged)) {
                 setState(previous => previous.sessionId !== sessionId ? previous : {
                   ...previous, ...(historyChanged ? { records: [] } : {}),
-                  ...(memoryChanged ? { current: null } : {}),
+                  ...(memoryChanged ? { current: null, compaction: null } : {}),
                 })
               }
               let records
@@ -438,17 +587,19 @@ window.__ModuleLoader__.load({
                 if (!recordsResult?.ok) throw new Error(recordsResult?.error?.message || t('error.unknown'))
                 records = recordsResult.value.records
                 nextHistory = recordsResult.value.revision
-                const wanted = new Map(records.filter(row => row.status === 'success').map(row => [String(row.seq), recordVersion(row)]))
+                const wanted = new Map(records.filter(row => row.status === 'success').map(row => [recordKey(row), recordVersion(row)]))
                 setSummaries(previous => Object.fromEntries(Object.entries(previous)
-                  .filter(([seq, cache]) => wanted.get(seq) === cache.revision)))
+                  .filter(([key, cache]) => wanted.get(key) === cache.revision)))
               }
               let current
+              let compaction
               let nextCurrent = lastCurrent
               if (memoryChanged) {
                 const currentResult = await call('compressionCurrent', { sessionId })
                 if (stopped) return
                 if (!currentResult?.ok) throw new Error(currentResult?.error?.message || t('error.unknown'))
-                current = currentResult.value.memory
+                current = currentResult.value.memory ?? null
+                compaction = currentResult.value.compaction ?? null
                 nextCurrent = currentResult.value.revision
               }
               if (stopped) return
@@ -457,6 +608,7 @@ window.__ModuleLoader__.load({
                 const next = { ...previous, loading: false, error: null, overview }
                 if (records !== undefined) next.records = records
                 if (current !== undefined) next.current = current
+                if (compaction !== undefined) next.compaction = compaction
                 return next
               })
               // Advance cursors only for a complete refresh. If the current
@@ -487,6 +639,7 @@ window.__ModuleLoader__.load({
         const ready = state.sessionId === sessionId
         const records = ready ? state.records : []
         const current = ready ? state.current : null
+        const compaction = ready ? state.compaction : null
         const overview = ready ? state.overview : null
         const hasActive = records.some(record => ACTIVE_STATUSES.has(record.status))
 
@@ -500,70 +653,77 @@ window.__ModuleLoader__.load({
         async function loadSummary(record) {
           const signal = lifecycleRef.current?.signal
           if (!signal || signal.aborted) return
+          const key = recordKey(record)
+          const kind = recordKind(record)
           setSummaries(previous => ({
             ...previous,
-            [record.seq]: { status: 'loading', revision: recordVersion(record) },
+            [key]: { status: 'loading', revision: recordVersion(record) },
           }))
           try {
-            const result = await ctx.connection.rpc.call(
-              '/dsh-slim', 'compressionSummary', { sessionId, seq: record.seq }, signal,
-            )
+            const payload = kind === 'active'
+              ? { sessionId, seq: record.seq, kind: 'active' }
+              : { sessionId, seq: record.seq }
+            const result = await ctx.connection.rpc.call('/dsh-slim', 'compressionSummary', payload, signal)
             if (signal.aborted) return
             if (!result?.ok) throw new Error(result?.error?.message || t('record.memoryError'))
             const text = result.value?.summary
             setSummaries(previous => {
-              if (previous[record.seq]?.revision !== recordVersion(record)) return previous
+              if (previous[key]?.revision !== recordVersion(record)) return previous
               return {
                 ...previous,
-                [record.seq]: text == null
+                [key]: text == null
                   ? { status: 'missing', revision: recordVersion(record) }
                   : { status: 'ready', revision: recordVersion(record), text },
               }
             })
           } catch (error) {
             if (signal.aborted) return
-            setSummaries(previous => previous[record.seq]?.revision === recordVersion(record)
-              ? { ...previous, [record.seq]: { status: 'error', revision: recordVersion(record), message: errorText(error) } }
+            setSummaries(previous => previous[key]?.revision === recordVersion(record)
+              ? { ...previous, [key]: { status: 'error', revision: recordVersion(record), message: errorText(error) } }
               : previous)
           }
         }
 
         React.useEffect(() => {
           if (!ready) return
-          for (const seq of expanded) {
-            const record = records.find(item => item.seq === seq)
+          for (const key of expanded) {
+            const record = records.find(item => recordKey(item) === key)
             if (!record || record.status !== 'success') continue
-            const cached = summaries[seq]
+            const cached = summaries[key]
             if (cached && cached.revision === recordVersion(record)) continue
             void loadSummary(record)
           }
         }, [expanded, records, summaries, ready, sessionId])
 
         function toggle(record) {
-          if (!expanded.has(record.seq)) {
+          const key = recordKey(record)
+          if (!expanded.has(key)) {
             // A failed read stays visible until the user reopens this row.
             setSummaries(previous => {
-              if (previous[record.seq]?.status !== 'error') return previous
+              if (previous[key]?.status !== 'error') return previous
               const next = { ...previous }
-              delete next[record.seq]
+              delete next[key]
               return next
             })
           }
           setExpanded(previous => {
             const next = new Set(previous)
-            if (next.has(record.seq)) next.delete(record.seq)
-            else next.add(record.seq)
+            if (next.has(key)) next.delete(key)
+            else next.add(key)
             return next
           })
         }
 
         function renderRecordBody(record) {
+          const key = recordKey(record)
+          const kind = recordKind(record)
+          const isActive = kind === 'active'
           const statusLabel = t('status.' + record.status)
           const retries = Math.max(0, (record.attempts || 0) - 1)
           const recovered = record.status === 'success'
           let memory = null
           if (record.status === 'success') {
-            const cached = summaries[record.seq]
+            const cached = summaries[key]
             if (!cached || (cached.status === 'loading' && cached.revision !== recordVersion(record))) {
               memory = h(LoadingLine, { label: t('record.memoryLoading') })
             } else if (cached.revision !== recordVersion(record)) {
@@ -579,8 +739,19 @@ window.__ModuleLoader__.load({
             } else {
               memory = h(LoadingLine, { label: t('record.memoryLoading') })
             }
+          } else if (record.status === 'failed') {
+            let impact
+            if (isActive) {
+              impact = t('record.activeFailedImpact')
+            } else {
+              const coveredTurn = current?.coversThroughTurn ?? compaction?.coversThroughTurn
+              impact = coveredTurn
+                ? t('record.failedImpactWithMemory', { turn: coveredTurn })
+                : t('record.failedImpactEmpty')
+            }
+            memory = h('p', { className: 'slim-cv-notice' }, impact)
           } else {
-            memory = h('p', { className: 'slim-cv-notice' }, record.status === 'failed' || record.status === 'retrying'
+            memory = h('p', { className: 'slim-cv-notice' }, record.status === 'retrying'
               ? t('record.noMemory') : t('record.memoryEmpty'))
           }
           return h('div', { className: 'slim-cv-record-body' },
@@ -601,9 +772,9 @@ window.__ModuleLoader__.load({
             ) : null,
             h('div', null,
               h('div', { className: 'slim-cv-memory-head' },
-                h('h3', { className: 'slim-cv-memory-title' }, t('record.memoryTitle', { turn: record.turn })),
-                record.status === 'success' && summaries[record.seq]?.status === 'ready' && summaries[record.seq].revision === recordVersion(record)
-                  ? h(CopyButton, { text: summaries[record.seq].text, t })
+                h('h3', { className: 'slim-cv-memory-title' }, t(isActive ? 'record.activeSummaryTitle' : 'record.memoryTitle', { turn: record.turn })),
+                record.status === 'success' && summaries[key]?.status === 'ready' && summaries[key].revision === recordVersion(record)
+                  ? h(CopyButton, { text: summaries[key].text, t })
                   : null,
               ),
               memory,
@@ -612,33 +783,38 @@ window.__ModuleLoader__.load({
         }
 
         function renderRecord(record) {
-          const open = expanded.has(record.seq)
+          const key = recordKey(record)
+          const kind = recordKind(record)
+          const isActive = kind === 'active'
+          const open = expanded.has(key)
           const duration = formatDuration(elapsedOf(record, now), t)
           const retries = Math.max(0, (record.attempts || 0) - 1)
           const showInlineError = record.errorMessage && (record.status === 'failed' || record.status === 'retrying')
-          const bodyId = 'slim-cv-record-' + record.seq
-          return h('div', { className: 'slim-cv-card slim-cv-record', key: record.seq },
+          const bodyId = 'slim-cv-record-' + key.replace(':', '-')
+          const expandKey = isActive ? 'record.activeToggleExpand' : 'record.toggleExpand'
+          const collapseKey = isActive ? 'record.activeToggleCollapse' : 'record.toggleCollapse'
+          return h('div', { className: 'slim-cv-card slim-cv-record', key },
             h('button', {
               type: 'button', className: 'slim-cv-record-head', 'aria-expanded': open,
               'aria-controls': bodyId,
-              'aria-label': open ? t('record.toggleCollapse', { turn: record.turn }) : t('record.toggleExpand', { turn: record.turn }),
+              'aria-label': open ? t(collapseKey, { turn: record.turn }) : t(expandKey, { turn: record.turn }),
               onClick: () => toggle(record),
             },
-              h('span', { className: 'slim-cv-record-main' },
-                h('span', { className: 'slim-cv-record-top' },
-                  h('span', { className: 'slim-cv-turn' }, t('record.turn', { turn: record.turn })),
-                  h(StatusPill, { status: record.status, t }),
-                ),
-                h('span', { className: 'slim-cv-metrics' },
-                  h(Metric, { label: t('metric.duration'), value: duration }),
-                  h(Metric, { label: t('metric.input'), value: record.inputChars == null ? '—' : formatNumber(record.inputChars) }),
-                  h(Metric, { label: t('metric.output'), value: record.outputChars == null ? '—' : formatNumber(record.outputChars) }),
-                  h(Metric, { label: t('metric.retries'), value: formatNumber(retries) }),
-                ),
-                showInlineError ? h('span', { className: 'slim-cv-error-inline', title: record.errorMessage }, t('record.lastFailure', { message: record.errorMessage })) : null,
+            h('span', { className: 'slim-cv-record-main' },
+              h('span', { className: 'slim-cv-record-top' },
+                h('span', { className: 'slim-cv-turn' }, t('record.turn', { turn: record.turn })),
+                h(KindBadge, { kind, t }),
+                h(StatusPill, { status: record.status, t }),
               ),
-              h(Chevron),
+              h('span', { className: 'slim-cv-metrics' },
+                h(Metric, { label: t('metric.duration'), value: duration }),
+                h(Metric, { label: t('metric.input'), value: record.inputChars == null ? '—' : formatNumber(record.inputChars) }),
+                h(Metric, { label: t('metric.output'), value: record.outputChars == null ? '—' : formatNumber(record.outputChars) }),
+                h(Metric, { label: t('metric.retries'), value: formatNumber(retries) }),
+              ),
+              showInlineError ? h('span', { className: 'slim-cv-error-inline', title: record.errorMessage }, t('record.lastFailure', { message: record.errorMessage })) : null,
             ),
+            h(Chevron)),
             open ? h('div', { id: bodyId }, renderRecordBody(record)) : null,
           )
         }
@@ -656,6 +832,26 @@ window.__ModuleLoader__.load({
             nonSlim
               ? h(EmptyState, { title: t('records.nonSlimTitle'), body: t('records.nonSlimBody') })
               : h(React.Fragment, null,
+                h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-compaction-title' },
+                  h('div', { className: 'slim-cv-section-head' },
+                    h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-compaction-title' }, t('compaction.title')),
+                    compaction ? h(CopyButton, { text: compaction.summary, t }) : null,
+                  ),
+                  compaction
+                    ? h('div', { className: 'slim-cv-card slim-cv-current-card' },
+                        h('div', { className: 'slim-cv-meta' },
+                          h('span', { className: 'slim-cv-meta-item' }, t('current.covers', { turn: compaction.coversThroughTurn ?? '—' })),
+                          h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(compaction.updatedAt) })),
+                          h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(compaction.chars) })),
+                        ),
+                        h('div', { className: 'slim-cv-memory-box' },
+                          h('div', { className: 'slim-cv-memory-text' }, compaction.summary),
+                        ),
+                      )
+                    : ready && state.loading
+                      ? h(LoadingLine, { label: t('records.loading') })
+                      : h(EmptyState, { title: t('compaction.emptyTitle'), body: t('compaction.emptyBody') }),
+                ),
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-current-title' },
                   h('div', { className: 'slim-cv-section-head' },
                     h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-current-title' }, t('current.title')),
@@ -674,7 +870,12 @@ window.__ModuleLoader__.load({
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
-                      : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
+                      : compaction
+                        ? h(EmptyState, {
+                            title: t('current.emptyAfterCompactionTitle'),
+                            body: t('current.emptyAfterCompactionBody', { turn: compaction.coversThroughTurn ?? '—' }),
+                          })
+                        : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
                 ),
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-records-title' },
                   h('div', { className: 'slim-cv-section-head' },
@@ -705,12 +906,16 @@ window.__ModuleLoader__.load({
         name: 'conversation.composer.dock', id: 'slim-wait', order: -10,
       }, WaitNotice))
 
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock', id: 'slim-failure-notice', order: -9,
+      }, FailureNotice))
+
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view', id: 'compression', order: 20, locale: NS,
         label: () => t('view.compression'),
       }, CompressionView))
     }
 
-    return { name: 'dsh-slim', inject: ['slots', 'connection', 'locale'], apply }
+    return { name: 'dsh-slim-client', apply }
   },
 })

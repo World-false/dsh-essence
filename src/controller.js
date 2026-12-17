@@ -8,7 +8,7 @@ function isTurnEndFor(events, seq, turn) {
   return event?.type === 'turn/end' && event.data?.turn === turn
 }
 
-const COMPRESSION_REASONS = new Set(['turn', 'catch-up', 'manual'])
+const COMPRESSION_REASONS = new Set(['turn', 'catch-up', 'manual', 'active'])
 const COMPRESSION_STATUSES = new Set(['committed', 'failed'])
 
 function countOrNull(value) {
@@ -19,16 +19,38 @@ function errorCodeOrNull(value) {
   return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : null
 }
 
+function normalizeSummaryRecord(raw, events, digests) {
+  if (!raw || typeof raw !== 'object'
+    || typeof raw.summary !== 'string' || raw.summary.trim().length === 0
+    || !Number.isInteger(raw.coversThroughSeq) || !Number.isInteger(raw.coversThroughTurn)
+    || typeof raw.historyDigest !== 'string'
+    || !matchesDigest(digests, raw.coversThroughSeq, raw.historyDigest)
+    || !isTurnEndFor(events, raw.coversThroughSeq, raw.coversThroughTurn)) {
+    return null
+  }
+  return {
+    coversThroughTurn: raw.coversThroughTurn,
+    coversThroughSeq: raw.coversThroughSeq,
+    summary: collapseDuplicatedSummary(raw.summary),
+    historyDigest: raw.historyDigest,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+    generator: raw.generator && typeof raw.generator === 'object'
+      ? { provider: String(raw.generator.provider ?? ''), model: String(raw.generator.model ?? '') }
+      : { provider: '', model: '' },
+  }
+}
+
 /**
  * Keep only bounded, content-free compression diagnostics. Coverage is
- * re-derived from the memory that survived validation above, never trusted
- * from the raw sidecar. A retry hint is useful only while its anchor still
- * exists after the committed memory.
+ * re-derived from the memory/compaction that survived validation above, never
+ * trusted from the raw sidecar. A retry hint is useful only while its anchor
+ * still exists after the committed coverage.
  */
 function normalizeCompression(raw, events, state, digests) {
   const result = { last: null, retry: null }
   if (!raw || typeof raw !== 'object') return result
-  const coveredSeq = state.memory?.coversThroughSeq ?? -1
+  const coveredSeq = Math.max(state.compaction?.coversThroughSeq ?? -1, state.memory?.coversThroughSeq ?? -1)
+  const coveredTurn = state.memory?.coversThroughTurn ?? state.compaction?.coversThroughTurn ?? null
   const retry = raw.retry
   if (retry && typeof retry === 'object'
     && Number.isInteger(retry.targetSeq) && Number.isInteger(retry.targetTurn)
@@ -38,13 +60,19 @@ function normalizeCompression(raw, events, state, digests) {
     && typeof retry.provider === 'string' && retry.provider.length > 0
     && typeof retry.model === 'string' && retry.model.length > 0
     && Number.isInteger(retry.plan?.level) && retry.plan.level >= 1 && retry.plan.level <= MAX_RECOVERY_LEVELS
-    && Number.isSafeInteger(retry.plan.maxTokens) && retry.plan.maxTokens > 0
+    && (retry.plan.maxTokens === null || retry.plan.maxTokens === undefined
+      || (Number.isSafeInteger(retry.plan.maxTokens) && retry.plan.maxTokens > 0))
     && (retry.plan.chunkBudget === null || (Number.isSafeInteger(retry.plan.chunkBudget) && retry.plan.chunkBudget > 0))) {
     result.retry = {
       targetTurn: retry.targetTurn,
       targetSeq: retry.targetSeq,
       historyDigest: retry.historyDigest,
-      plan: { level: retry.plan.level, maxTokens: retry.plan.maxTokens, chunkBudget: retry.plan.chunkBudget },
+      plan: {
+        level: retry.plan.level,
+        maxTokens: Number.isSafeInteger(retry.plan.maxTokens) && retry.plan.maxTokens > 0 ? retry.plan.maxTokens : null,
+        chunkBudget: retry.plan.chunkBudget,
+        omitHistory: retry.plan.omitHistory === true,
+      },
       exhausted: retry.exhausted === true,
       provider: retry.provider,
       model: retry.model,
@@ -66,8 +94,8 @@ function normalizeCompression(raw, events, state, digests) {
       inputChars: countOrNull(last.inputChars),
       chunkCount: countOrNull(last.chunkCount),
       level: countOrNull(last.level),
-      coveredThroughTurn: state.memory?.coversThroughTurn ?? null,
-      coveredThroughSeq: state.memory?.coversThroughSeq ?? null,
+      coveredThroughTurn: coveredTurn,
+      coveredThroughSeq: coveredSeq >= 0 ? coveredSeq : null,
       updatedAt: Number.isFinite(last.updatedAt) ? last.updatedAt : Date.now(),
     }
   }
@@ -82,28 +110,18 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
   const state = emptyState(sessionId)
   if (!raw || typeof raw !== 'object' || raw.schema !== 1) return state
 
-  const memory = raw.memory
-  if (memory && typeof memory === 'object'
-    && typeof memory.summary === 'string' && memory.summary.trim().length > 0
-    && Number.isInteger(memory.coversThroughSeq) && Number.isInteger(memory.coversThroughTurn)
-    && typeof memory.historyDigest === 'string'
-    && matchesDigest(digests, memory.coversThroughSeq, memory.historyDigest)
-    && isTurnEndFor(events, memory.coversThroughSeq, memory.coversThroughTurn)) {
-    state.memory = {
-      coversThroughTurn: memory.coversThroughTurn,
-      coversThroughSeq: memory.coversThroughSeq,
-      summary: collapseDuplicatedSummary(memory.summary),
-      historyDigest: memory.historyDigest,
-      updatedAt: Number.isFinite(memory.updatedAt) ? memory.updatedAt : Date.now(),
-      generator: memory.generator && typeof memory.generator === 'object'
-        ? { provider: String(memory.generator.provider ?? ''), model: String(memory.generator.model ?? '') }
-        : { provider: '', model: '' },
-    }
+  state.compaction = normalizeSummaryRecord(raw.compaction, events, digests)
+  const compactionThrough = state.compaction?.coversThroughSeq ?? -1
+
+  const memory = normalizeSummaryRecord(raw.memory, events, digests)
+  if (memory && memory.coversThroughSeq > compactionThrough) {
+    state.memory = memory
   }
 
   const archive = raw.archive
   if (archive && typeof archive === 'object'
     && Number.isInteger(archive.throughSeq) && Number.isInteger(archive.throughTurn)
+    && archive.throughSeq > compactionThrough
     && typeof archive.historyDigest === 'string'
     && matchesDigest(digests, archive.throughSeq, archive.historyDigest)
     && isTurnEndFor(events, archive.throughSeq, archive.throughTurn)) {
@@ -130,13 +148,19 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
 // publishing the temporary file AND checked after the asynchronous rename.
 function validState(state, digests) {
   const valid = (item, seq) => !item || matchesDigest(digests, seq, item.historyDigest)
-  const memory = valid(state.memory, state.memory?.coversThroughSeq) ? state.memory : null
-  const archive = valid(state.archive, state.archive?.throughSeq) ? state.archive : null
+  const compaction = valid(state.compaction, state.compaction?.coversThroughSeq) ? state.compaction : null
+  const compactionThrough = compaction?.coversThroughSeq ?? -1
+  const rawMemory = valid(state.memory, state.memory?.coversThroughSeq) ? state.memory : null
+  const memory = rawMemory && rawMemory.coversThroughSeq > compactionThrough ? rawMemory : null
+  const rawArchive = valid(state.archive, state.archive?.throughSeq) ? state.archive : null
+  const archive = rawArchive && rawArchive.throughSeq > compactionThrough ? rawArchive : null
+  const coveredSeq = Math.max(compactionThrough, memory?.coversThroughSeq ?? -1)
   const last = valid(state.compression.last, state.compression.last?.targetSeq) ? state.compression.last : null
-  const retry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
-  if (memory === state.memory && archive === state.archive &&
+  const rawRetry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
+  const retry = rawRetry && rawRetry.targetSeq > coveredSeq ? rawRetry : null
+  if (compaction === state.compaction && memory === state.memory && archive === state.archive &&
       last === state.compression.last && retry === state.compression.retry) return state
-  return { ...state, memory, archive, compression: { last, retry } }
+  return { ...state, compaction, memory, archive, compression: { last, retry } }
 }
 
 export function makeController({ agent, session, store, config, logger, state, rejectedMemorySeq }) {
@@ -144,6 +168,8 @@ export function makeController({ agent, session, store, config, logger, state, r
     agent, session, store, config, logger, state,
     disposed: false,
     lock: Promise.resolve(),
+    compacting: null,
+    activeAbort: null,
     worker: {
       running: null, queue: [], current: null, input: null, abort: null,
       lastError: null, lastFailureAt: 0,
@@ -154,9 +180,11 @@ export function makeController({ agent, session, store, config, logger, state, r
     rebase(candidate, digests, coldThrough) {
       const checked = validState(candidate, digests)
       const through = candidate.memory?.coversThroughSeq ?? coldThrough
-      if (checked.memory || !Number.isSafeInteger(through)) return checked
+      const compactionThrough = checked.compaction?.coversThroughSeq ?? -1
+      if (checked.memory || !Number.isSafeInteger(through) || through <= compactionThrough) return checked
       const checkpoint = ctl.history?.checkpoint(digests, through)
-      return checkpoint ? { ...checked, memory: checkpoint } : checked
+      if (!checkpoint || checkpoint.coversThroughSeq <= compactionThrough) return checked
+      return { ...checked, memory: checkpoint }
     },
 
     // Revoke synchronously. Disk cleanup is serialized after any outstanding

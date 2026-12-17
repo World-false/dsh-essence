@@ -1,14 +1,10 @@
 import {
   abortCompression,
   abortError,
-  cancelCurrentCompression,
   enqueueTurnCompression,
-  enqueueUncoveredRounds,
-  latestClosedRound,
   maybeStartCatchup,
   memoryIsCurrent,
-  resetCompressionRetry,
-  startCompressionWorker,
+  runActiveCompaction,
 } from './compression.js'
 import { makeController, normalizeState } from './controller.js'
 import { captureEffective } from './effective.js'
@@ -114,6 +110,7 @@ async function waitWithAbort(promise, signal, timeoutMs) {
 async function waitForPreviousMemory(ctl, pending, signal, turn) {
   const timeout = ctl.config.compressionWaitMs
   if (!timeout || ctl.waitedWorker === pending || memoryIsCurrent(ctl)) return
+  if (ctl.state.compression?.retry?.exhausted === true) return
   const untilDetached = AbortSignal.any([signal, ctl.detached.signal])
   const clearNotice = ctl.ctx.get?.('slimWaitStatus')?.begin(ctl.session.id, turn)
   try {
@@ -202,6 +199,7 @@ export function apply(ctx, inputConfig = {}) {
   function detachController(ctl) {
     if (!ctl || ctl.disposed) return
     ctl.disposed = true
+    ctl.history?.dispose?.()
     ctl.detached.abort()
     ctl.unregisterHistoryLive?.()
     ctl.unregisterHistoryLive = null
@@ -233,7 +231,14 @@ export function apply(ctx, inputConfig = {}) {
     const history = getHistory()
     ctl.detached = new AbortController()
     ctl.restoreRequestView = installRequestView(ctl)
-    ctl.history = new CompressionHistoryRecorder(history.store, session.id, ctx.logger, () => ctl.refresh().memory, () => ctl.digests())
+    ctl.history = new CompressionHistoryRecorder(
+      history.store,
+      session.id,
+      ctx.logger,
+      () => ctl.refresh().memory,
+      () => ctl.digests(),
+      () => ctl.refresh().compaction,
+    )
     if (!adopted && raw?.memory && !state.memory) ctl.refresh()
     ctl.unregisterHistoryLive = history.registerLive(session.id, {
       snapshot: () => ctl.history.snapshot(),
@@ -243,7 +248,11 @@ export function apply(ctx, inputConfig = {}) {
     ctl.overflowTrial = null
     controllers.set(session.id, ctl)
     bySession.set(session, ctl)
-    if ((adopted && (state.memory || state.archive)) || (!adopted && raw && ((raw.memory && !ctl.state.memory) || (raw.archive && !ctl.state.archive) || (raw.compression?.retry && !ctl.state.compression.retry)))) {
+    if ((adopted && (state.compaction || state.memory || state.archive))
+      || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
+        || (raw.memory && !ctl.state.memory)
+        || (raw.archive && !ctl.state.archive)
+        || (raw.compression?.retry && !ctl.state.compression.retry)))) {
       void ctl.mutate(current => ({ ...current })).catch((error) => {
         ctx.logger?.warn?.(`dsh-slim: validated state could not be saved for ${session.id}: ${String(error)}`)
       })
@@ -265,48 +274,45 @@ export function apply(ctx, inputConfig = {}) {
   ctx.inject(['commands'], (commandCtx) => {
     commandCtx.commands.register({
       name: 'compact',
-      description: '立即更新 Slim 压缩记忆（不删除或改写历史问答原文）',
+      description: '主动将已积累的历史对话整合为固定历史摘要，释放上下文空间（原始对话与工具记录完整保留）',
       recordInput: true,
       async handler(invocation) {
-      if (invocation.rawInput.trim().length > 0) return { kind: 'error', text: '用法：/compact（不接受参数）' }
-      const ctl = getController(invocation.agent.session)
-      if (!ctl) return { kind: 'error', text: 'Slim 压缩命令只能用于 Slim 会话。' }
-      const signal = invocation.signal
-      const latest = latestClosedRound(ctl.session, config)
-      if (!latest) return { kind: 'success', text: '当前还没有已完成的轮次；无需更新压缩记忆。' }
-      const wasCurrentBefore = memoryIsCurrent(ctl)
-      try {
-        if (ctl.worker.running) await waitWithAbort(ctl.worker.running, signal)
-        if (!memoryIsCurrent(ctl)) {
-          if (signal.aborted) throw abortError(signal)
-          ctl.worker.lastFailureAt = 0
-          await resetCompressionRetry(ctl)
-          if (signal.aborted) throw abortError(signal)
-          enqueueUncoveredRounds(ctl, 'manual')
-          const pending = startCompressionWorker(ctl)
-          if (pending) await waitWithAbort(pending, signal)
-          if (signal.aborted) throw abortError(signal)
-        }
-        if (memoryIsCurrent(ctl)) {
-          const through = ctl.state.memory?.coversThroughTurn ?? latest.turn
+        if (invocation.rawInput.trim().length > 0) return { kind: 'error', text: '用法：/compact（不接受参数）' }
+        const ctl = getController(invocation.agent.session)
+        if (!ctl) return { kind: 'error', text: 'Slim 主动压缩命令只能用于 Slim 会话。' }
+        const signal = invocation.signal
+        try {
+          const result = await runActiveCompaction(ctl, signal)
+          if (result.noop) {
+            if (result.reason === 'no-closed-rounds') {
+              return { kind: 'success', text: '当前还没有已完成的轮次，无需执行主动压缩。' }
+            }
+            return {
+              kind: 'success',
+              text: `当前历史摘要已覆盖至第 ${result.coversThroughTurn} 轮，没有新的已完成轮次需要整合；原始对话与工具记录均完整保留。`,
+            }
+          }
           return {
             kind: 'success',
-            text: wasCurrentBefore
-              ? `Slim 压缩记忆已是最新（覆盖至第 ${through} 轮）；没有删除或改写历史问答原文。`
-              : `已更新 Slim 压缩记忆，覆盖至第 ${through} 轮；历史问答原文保持不变。`,
+            text: `已完成主动压缩，历史摘要已覆盖至第 ${result.coversThroughTurn} 轮；后续对话将基于该摘要继续，自动压缩记忆将从下一轮重新累积，原始对话与工具记录完整保留。`,
+          }
+        } catch (error) {
+          if (signal.aborted) {
+            return { kind: 'error', text: '主动压缩已取消，原有历史摘要、有效记忆和历史问答原文均保留，可以继续对话。' }
+          }
+          const compactionTurn = ctl.state.compaction?.coversThroughTurn
+          const memoryTurn = ctl.state.memory?.coversThroughTurn
+          const coverageParts = []
+          if (compactionTurn) coverageParts.push(`已有历史摘要覆盖至第 ${compactionTurn} 轮`)
+          if (memoryTurn) coverageParts.push(`已有自动记忆覆盖至第 ${memoryTurn} 轮`)
+          const progress = coverageParts.length ? coverageParts.join('，') : '当前尚无已提交的摘要或记忆'
+          const reason = error?.message?.trim() || (error?.code ? `错误码：${error.code}` : '')
+          const detail = reason ? `原因：${reason}。` : ''
+          return {
+            kind: 'error',
+            text: `主动压缩失败。${detail}${progress}；原有有效上下文、历史摘要、自动记忆及完整原始记录均保留，不影响继续正常对话。`,
           }
         }
-        return {
-          kind: 'error',
-          text: `压缩未完成，已覆盖至第 ${ctl.state.memory?.coversThroughTurn ?? 0} 轮。历史问答原文保留，可以继续对话或稍后重试 /compact。`,
-        }
-      } catch {
-        if (signal.aborted) {
-          cancelCurrentCompression(ctl)
-          return { kind: 'error', text: '压缩已取消，已完成的记忆和历史问答原文均保留，可以继续对话。' }
-        }
-        return { kind: 'error', text: '压缩记忆更新失败，已完成的记忆和完整历史问答均保留，可以继续对话或稍后重试 /compact。' }
-      }
       },
     })
   })

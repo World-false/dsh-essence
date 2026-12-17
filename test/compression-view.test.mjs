@@ -373,3 +373,125 @@ test('the live RPC reports an in-flight round and then its persisted success wit
   })
   assert.match(summary.value.summary, /LIVE-MEMORY/)
 })
+
+test('recorder handoff during in-flight success write preserves success and fences stale old writes', async t => {
+  const dir = tempDir(t, 'dsh-slim-history-handoff-')
+  const store = new SlimHistoryStore(dir)
+  const digests = new Map([[4, 'effective-v1:handoff-4']])
+  const rec1 = new CompressionHistoryRecorder(store, 'sess-handoff', {}, () => null, () => digests)
+  rec1.beginAttempt(1, 4, 'turn', { inputChars: 200, chunkCount: 1 }, 1000)
+  await rec1.chain
+  assert.equal(store.load('sess-handoff').records[0].status, 'compressing')
+
+  // rec1 records success (async write still in flight), then immediately hands off to rec2.
+  rec1.succeed(1, 4, '## 记忆\nHANDOFF-SUCCESS-1', { inputChars: 200, chunkCount: 1, generator: { provider: 'fake', model: 'm' } }, 1200)
+  rec1.dispose()
+  const rec2 = new CompressionHistoryRecorder(store, 'sess-handoff', {}, () => null, () => digests)
+  assert.equal(rec2.history.records[0].status, 'success', 'handoff must not downgrade in-flight success to interrupted')
+  // Disposed old recorder must ignore any further mutations.
+  rec1.cancel(1, 4, 'late cancel', 1300)
+  await Promise.all([rec1.chain, rec2.chain])
+
+  const persisted = store.load('sess-handoff')
+  assert.equal(persisted.records[0].status, 'success')
+  assert.equal(store.readSummary('sess-handoff', 4, 'effective-v1:handoff-4'), '## 记忆\nHANDOFF-SUCCESS-1')
+  rec2.dispose()
+})
+
+test('recorder recovery promotes a transient record to success when main memory already committed that turn', async t => {
+  const dir = tempDir(t, 'dsh-slim-history-promote-')
+  const store = new SlimHistoryStore(dir)
+  const digests = new Map([[4, 'effective-v1:promote-4']])
+  const rec1 = new CompressionHistoryRecorder(store, 'sess-promote', {}, () => null, () => digests)
+  rec1.beginAttempt(1, 4, 'turn', { inputChars: 150, chunkCount: 1 }, 1000)
+  await rec1.chain
+  rec1.dispose()
+
+  const committedMemory = {
+    coversThroughTurn: 1,
+    coversThroughSeq: 4,
+    summary: '## 记忆\nALREADY-COMMITTED',
+    historyDigest: 'effective-v1:promote-4',
+    updatedAt: 1500,
+    generator: { provider: 'fake', model: 'm' },
+  }
+  const rec2 = new CompressionHistoryRecorder(store, 'sess-promote', {}, () => committedMemory, () => digests)
+  await rec2.chain
+  assert.equal(rec2.history.records[0].status, 'success')
+  assert.equal(store.load('sess-promote').records[0].status, 'success')
+  assert.equal(store.readSummary('sess-promote', 4, 'effective-v1:promote-4'), '## 记忆\nALREADY-COMMITTED')
+  rec2.dispose()
+})
+
+test('SlimStore serializes concurrent cross-instance saves per session and fences disposed old writers', async t => {
+  const dir = tempDir(t, 'dsh-slim-store-handoff-')
+  const store1 = new SlimStore(dir)
+  const store2 = new SlimStore(dir)
+  const sessionId = 'sess-store-handoff'
+  let oldAlive = true
+  const oldState = {
+    schema: 1, sessionId,
+    memory: { coversThroughTurn: 1, coversThroughSeq: 4, summary: '## 记忆\nOLD-1', historyDigest: 'effective-v1:d1', updatedAt: 100, generator: { provider: 'fake', model: 'm' } },
+    archive: null, spill: null, compression: { last: null, retry: null },
+  }
+  const newState = {
+    schema: 1, sessionId,
+    memory: { coversThroughTurn: 2, coversThroughSeq: 8, summary: '## 记忆\nNEW-2', historyDigest: 'effective-v1:d2', updatedAt: 200, generator: { provider: 'fake', model: 'm' } },
+    archive: null, spill: null, compression: { last: null, retry: null },
+  }
+  const firstWrite = store1.save(sessionId, oldState, () => oldAlive)
+  oldAlive = false
+  const secondWrite = store2.save(sessionId, newState, () => true)
+  const [firstPublished, secondPublished] = await Promise.all([firstWrite, secondWrite])
+  assert.equal(firstPublished, false)
+  assert.equal(secondPublished, true)
+  assert.equal(store2.load(sessionId).memory.coversThroughTurn, 2)
+  assert.equal(store2.load(sessionId).memory.summary, '## 记忆\nNEW-2')
+})
+
+test('SlimHistoryService distinguishes active vs auto summaries and enforces one-time failure notices', async () => {
+  const dir = tempDir(null, 'dsh-slim-active-and-notice-')
+  const store = new SlimHistoryStore(dir)
+  const proofs = fixtureProofs(10, 20)
+  let currentMemory = null
+  let currentCompaction = null
+  const recorder = new CompressionHistoryRecorder(
+    store,
+    'session-notice',
+    {},
+    () => currentMemory,
+    proofs,
+    () => currentCompaction,
+  )
+  const service = new SlimHistoryService(dir, proofs)
+  service.registerLive('session-notice', { snapshot: () => recorder.snapshot() })
+
+  // Turn 1 auto-compression succeeds, then active compaction at same seq succeeds
+  recorder.beginAttempt(1, 10, 'turn', { kind: 'auto', inputChars: 100 }, 1000)
+  currentMemory = { coversThroughTurn: 1, coversThroughSeq: 10, summary: '## 记忆\nAUTO-1', historyDigest: tag(10), updatedAt: 1100 }
+  recorder.succeed(1, 10, '## 记忆\nAUTO-1', { kind: 'auto', inputChars: 100 }, 1100)
+
+  recorder.beginAttempt(1, 10, 'active', { kind: 'active', inputChars: 150 }, 1200)
+  currentCompaction = { coversThroughTurn: 1, coversThroughSeq: 10, summary: '## 历史摘要\nACTIVE-1', historyDigest: tag(10), updatedAt: 1300 }
+  currentMemory = null
+  recorder.succeed(1, 10, '## 历史摘要\nACTIVE-1', { kind: 'active', inputChars: 150 }, 1300)
+  await recorder.chain
+
+  assert.equal(service.records('session-notice').records.length, 2)
+  assert.equal(service.summary('session-notice', 10, 'auto'), '## 记忆\nAUTO-1')
+  assert.equal(service.summary('session-notice', 10, 'active'), '## 历史摘要\nACTIVE-1')
+  assert.equal(service.current('session-notice').compaction.summary, '## 历史摘要\nACTIVE-1')
+  assert.equal(service.current('session-notice').memory, null)
+
+  // Turn 2 auto-compression fails -> failureNotice returns once, then hides after dismissal
+  recorder.beginAttempt(2, 20, 'turn', { kind: 'auto', inputChars: 200 }, 2000)
+  recorder.failAttempt(2, 20, errorWithCode('context overflow', 'CONTEXT_WINDOW_EXCEEDED'), true, { kind: 'auto' }, 2100)
+  const notice = service.failureNotice('session-notice')
+  assert.ok(notice)
+  assert.equal(notice.turn, 2)
+  assert.equal(notice.errorCode, 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(notice.coveredThroughTurn, 1)
+
+  service.dismissNotice('session-notice', notice.id)
+  assert.equal(service.failureNotice('session-notice'), null)
+})

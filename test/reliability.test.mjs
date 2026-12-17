@@ -182,7 +182,7 @@ test('a retry is bound to the original history and model route', async () => {
   assert.equal(rerouted.state.memory.coversThroughTurn, 1)
 })
 
-test('/compact resets exhausted plans once per command and reports only committed coverage', async t => {
+test('active /compact succeeds over exhausted MAX_TOKENS auto-compression and clears stale retry state', async t => {
   const dir = tempDir(t, 'dsh-slim-manual-reset-')
   const sessionId = 'session-manual-reset'
   const store = new SlimStore(dir)
@@ -193,7 +193,7 @@ test('/compact resets exhausted plans once per command and reports only committe
   const limits = []
   host.adapter.compressionHandler = async options => {
     limits.push(options.maxTokens)
-    return limits.length <= 4 ? { kind: 'max-tokens', text: 'PARTIAL' } : { kind: 'text', text: '## Saved\ncomplete' }
+    return limits.length <= 3 ? { kind: 'max-tokens', text: 'PARTIAL' } : { kind: 'text', text: '## 历史摘要\nACTIVE-COMPLETE' }
   }
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(async () => { await handle.dispose() })
@@ -202,13 +202,31 @@ test('/compact resets exhausted plans once per command and reports only committe
   await handle.agent.whenIdle()
   await waitFor(() => store.load(sessionId)?.compression?.retry?.exhausted)
   const compact = () => host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
-  assert.equal((await compact()).result.kind, 'error')
-  assert.deepEqual(limits, [4096, 8192, 4096, 8192])
+  const failed = await compact()
+  assert.equal(failed.result.kind, 'error')
+  assert.deepEqual(limits, [4096, 8192, 4096])
+  assert.equal(store.load(sessionId).compaction, null)
   assert.equal(store.load(sessionId).memory, null)
-  assert.equal((await compact()).result.kind, 'success')
+  const succeeded = await compact()
+  assert.equal(succeeded.result.kind, 'success')
   assert.equal(limits.at(-1), 4096)
-  assert.equal(store.load(sessionId).memory.coversThroughTurn, 1)
+  assert.equal(store.load(sessionId).compaction.coversThroughTurn, 1)
+  assert.equal(store.load(sessionId).memory, null)
   assert.equal(store.load(sessionId).compression.retry, null)
+})
+
+test('MAX_TOKENS on an unknown-window model is capped and stops cleanly with exhaustion', async () => {
+  const { appendTurn, calls, restart } = recoveryFixture({
+    compressionRetries: 10,
+    contextWindow: undefined,
+    defaultMaxTokens: 4096,
+  })
+  appendTurn(1)
+  const ctl = restart(() => 'max-tokens')
+  await maybeStartCatchup(ctl)
+  assert.deepEqual(calls.map(o => o.maxTokens), [4096, 8192, 16384])
+  assert.equal(ctl.state.compression.retry.exhausted, true)
+  assert.equal(maybeStartCatchup(ctl, { ignoreThrottle: true }), null)
 })
 
 test('after a wait timeout, fast turns still get independent serial compression in the background', async t => {
@@ -467,4 +485,76 @@ test('overflow when the estimate already fits uses one minimal tentative cut and
   // The failed fifth turn is now caught up before dispatching turn six.
   assert.match(normal, /\[Slim 压缩记忆 · 已覆盖至第 5 轮\]/)
   assert.match(normal, /\[Slim 第 5 轮状态\]/)
+})
+
+test('CONTEXT_WINDOW_EXCEEDED persists bounded retry plan, stops on exhaustion without blocking later turns, and reports reason and coverage', async t => {
+  const dir = tempDir(t, 'dsh-slim-overflow-exhaust-')
+  const sessionId = 'session-overflow-exhaust'
+  const store = new SlimStore(dir)
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 6,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 0,
+      compressionWaitMs: 30000,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  const compCalls = []
+  host.adapter.compressionHandler = async options => {
+    const prompt = textOf(options.messages[1])
+    compCalls.push(prompt)
+    if (prompt.includes('## 第 1 轮') && !prompt.includes('OVERFLOW_TURN_2')) {
+      return { kind: 'text', text: '## 记忆\nVALID-TURN-1-MEMORY' }
+    }
+    return { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'prompt exceeds compressor window' } }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  // Turn 1 succeeds and commits valid memory.
+  host.adapter.pending.push({ kind: 'text', text: '第一轮正常回答。' })
+  host.followup(handle.agent, '第一轮正常问题。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 1)
+
+  // Turn 2 triggers CONTEXT_WINDOW_EXCEEDED on compression.
+  host.adapter.pending.push({ kind: 'text', text: '第二轮回答。' })
+  host.followup(handle.agent, 'OVERFLOW_TURN_2_' + 'A'.repeat(2400))
+  await handle.agent.whenIdle()
+  await waitFor(() => { const r = store.load(sessionId)?.compression?.retry; return r?.targetTurn === 2 && (r.plan.chunkBudget !== null || r.exhausted) })
+
+  // Retry plan persisted with omitHistory: true and reduced chunkBudget, while Turn 1 memory stays intact.
+  let saved = store.load(sessionId)
+  assert.equal(saved.memory.coversThroughTurn, 1)
+  assert.match(saved.memory.summary, /VALID-TURN-1-MEMORY/)
+  assert.equal(saved.compression.retry.plan.omitHistory, true)
+  assert.ok(saved.compression.retry.plan.chunkBudget !== null || saved.compression.retry.exhausted)
+
+  // Wait for bounded recovery to exhaust on its own, then verify /compact also fails cleanly while preserving coverage.
+  await waitFor(() => store.load(sessionId)?.compression?.retry?.exhausted)
+  saved = store.load(sessionId)
+  assert.equal(saved.compression.retry.exhausted, true)
+  assert.equal(saved.memory.coversThroughTurn, 1)
+  const compactRes = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(compactRes.result.kind, 'error')
+  assert.match(compactRes.result.text, /CONTEXT_WINDOW_EXCEEDED|prompt exceeds compressor window/)
+  assert.match(compactRes.result.text, /覆盖至第 1 轮/)
+  assert.match(compactRes.result.text, /保留/)
+
+  // Next normal turn proceeds without being blocked by the exhausted Turn 2 failure and keeps Turn 1 memory.
+  const callsBeforeTurn3 = compCalls.length
+  host.adapter.pending.push({ kind: 'text', text: '第三轮正常回答。' })
+  host.followup(handle.agent, '第三轮正常问题。')
+  await handle.agent.whenIdle()
+  const turn3Main = mainCalls(host).at(-1).messages.map(textOf).join('\n')
+  assert.match(turn3Main, /VALID-TURN-1-MEMORY/)
+  assert.match(turn3Main, /第三轮正常问题/)
+  // At most 1 background probe on turn/end (never repeated pre-step catch-up retries).
+  await sleep(60)
+  assert.ok(compCalls.length - callsBeforeTurn3 <= 1, `expected at most 1 probe, got ${compCalls.length - callsBeforeTurn3}`)
+  assert.equal(store.load(sessionId).memory.coversThroughTurn, 1)
 })

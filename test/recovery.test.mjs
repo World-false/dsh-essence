@@ -107,7 +107,7 @@ test('compression failure preserves old memory and Q&A; the next normal round re
   assert.match(thirdRequest, /\[第 2 轮 · 用户\]\n第二轮问题。/)
 })
 
-test('/compact in Slim refreshes memory without replacing history; a second call is a no-op', async t => {
+test('/compact in Slim creates a fixed historical summary without mutating surface nodes; a second call is a no-op', async t => {
   const dir = tempDir(t, 'dsh-slim-command-')
   const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }, extraTools: echoTools() })
   t.after(async () => { await host.dispose() })
@@ -115,7 +115,7 @@ test('/compact in Slim refreshes memory without replacing history; a second call
   host.adapter.compressionHandler = async (options) => {
     compressionCalls.push(options)
     if (compressionCalls.length === 1) return { kind: 'error', failure: { code: 'NETWORK', message: 'first compressed attempt failed' } }
-    return { kind: 'text', text: `## 记忆\nCOMMAND-MEMORY-${compressionCalls.length}` }
+    return { kind: 'text', text: `## 历史摘要\nCOMMAND-SUMMARY-${compressionCalls.length}` }
   }
   const handle = await host.ctx.agents.create({ sessionId: 'session-command-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(async () => { await handle.dispose() })
@@ -131,24 +131,24 @@ test('/compact in Slim refreshes memory without replacing history; a second call
   assert.ok(commands.includes('compact'))
   const first = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
   assert.equal(first.result.kind, 'success')
-  assert.match(first.result.text, /已更新 Slim 压缩记忆，覆盖至第 1 轮/)
+  assert.match(first.result.text, /已完成主动压缩，历史摘要已覆盖至第 1 轮/)
   assert.equal(compressionCalls.length, 2)
 
   const afterCompress = handle.agent.session.surface.contentGeneration
   assert.equal(afterCompress, before.generation, 'Slim /compact must not replace/shadow surface nodes')
   const second = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
   assert.equal(second.result.kind, 'success')
-  assert.match(second.result.text, /已是最新（覆盖至第 1 轮）/)
+  assert.match(second.result.text, /已覆盖至第 1 轮，没有新的已完成轮次/)
   assert.equal(compressionCalls.length, 2)
 
   host.adapter.pending.push({ kind: 'text', text: '手动压缩后的回答。' })
   host.followup(handle.agent, '手动压缩后的问题。')
   await handle.agent.whenIdle()
   const nextRequest = contentsOf(mainCalls(host)[1])
-  assert.match(nextRequest, /COMMAND-MEMORY-2/)
-  assert.match(nextRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]|\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
-  assert.match(nextRequest, /\[第 1 轮 · 用户\]\n手动压缩前的问题。/)
-  assert.match(nextRequest, /手动压缩前的回答。/)
+  assert.match(nextRequest, /COMMAND-SUMMARY-2/)
+  assert.match(nextRequest, /\[Slim 历史摘要 · 已覆盖至第 1 轮\]/)
+  assert.doesNotMatch(nextRequest, /\[第 1 轮 · 用户\]\n手动压缩前的问题。/)
+  assert.match(nextRequest, /手动压缩后的问题。/)
 })
 
 test('the next message is accepted while compression runs, but its first request sees the committed previous memory', async t => {
@@ -194,8 +194,7 @@ test('the next message is accepted while compression runs, but its first request
   assert.match(secondTurnRequest, /第二轮问题。/)
 
   await waitFor(() => compressionCalls.length === 2)
-  const flush = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
-  assert.equal(flush.result.kind, 'success')
+  await host.waitMemory('session-race-1', 2)
   assert.equal(compressionCalls.length, 2, 'queued turn-two update should not cause an extra third call')
   assert.match(textOf(compressionCalls[1].messages[1]), /<previous-memory>\n## 记忆\nMEMORY-FIRST/)
   assert.match(textOf(compressionCalls[1].messages[1]), /第二轮回答。/)
@@ -303,7 +302,8 @@ test('the composer dock displays only an active Slim wait and rejects stale sess
         mount()
       },
       register(options, component) {
-        if (options.name === 'conversation.composer.dock') view = component
+        if (options.name === 'conversation.composer.dock' && options.id === 'slim-wait') view = component
+        else if (options.name === 'conversation.composer.dock') return
         else registeredView = { options, component }
       },
     },
@@ -512,38 +512,36 @@ test('provider context overflow archives old verbatim Q&A locally and retries wi
   assert.match(textOf(historyResult), /助手最终回复：\nEARLY-ANSWER-TEXT-XYZ/)
 })
 
-test('cancelling /compact aborts an in-flight memory update, keeps earlier Q&A accessible, and a later round retries normally', async t => {
+test('cancelling /compact aborts active compaction, preserves existing memory and Q&A, and later turns continue normally', async t => {
   const dir = tempDir(t, 'dsh-slim-command-cancel-')
   const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }, extraTools: echoTools() })
   t.after(async () => { await host.dispose() })
-  let calls = 0
-  let markFirstStarted
-  const firstStarted = new Promise(resolveStarted => { markFirstStarted = resolveStarted })
+  let activeStarted
+  const activeGate = new Promise(resolve => { activeStarted = resolve })
   host.adapter.compressionHandler = async (options) => {
-    calls += 1
-    if (calls === 1) {
-      markFirstStarted()
+    const isActive = options.messages[1]?.source?.kind === 'slim-active-compaction'
+    if (isActive) {
+      activeStarted()
       await new Promise((_, reject) => {
         if (options.signal.aborted) reject(options.signal.reason)
         else options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
       })
     }
-    return { kind: 'text', text: '## 记忆\nMEMORY-AFTER-CANCEL' }
+    return { kind: 'text', text: '## 记忆\nMEMORY-KEPT-AFTER-CANCEL' }
   }
   const handle = await host.ctx.agents.create({ sessionId: 'session-command-cancel-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(async () => { await handle.dispose() })
   host.adapter.pending.push({ kind: 'text', text: '取消前的回答。' })
   host.followup(handle.agent, '取消前的问题。')
   await handle.agent.whenIdle()
-  await firstStarted
+  await host.waitMemory('session-command-cancel-1', 1)
 
   const controller = new AbortController()
   const commandPromise = host.ctx.commands.execute(handle.agent, '/compact', [], controller.signal)
-  await sleep(20)
+  await activeGate
   controller.abort()
   await assert.rejects(commandPromise, error => error?.name === 'AbortError')
-  await sleep(30) // let the handler's abort cleanup and the fake adapter settle
-  assert.equal(calls, 1)
+  await sleep(30)
 
   host.adapter.pending.push({ kind: 'text', text: '取消后的回答。' })
   host.followup(handle.agent, '取消后的问题。')
@@ -551,15 +549,15 @@ test('cancelling /compact aborts an in-flight memory update, keeps earlier Q&A a
   const requestAfterCancel = contentsOf(mainCalls(host)[1])
   assert.match(requestAfterCancel, /\[第 1 轮 · 用户\]\n取消前的问题。/)
   assert.match(requestAfterCancel, /\[第 1 轮 · 助手最终回复\]\n取消前的回答。/)
-  assert.match(requestAfterCancel, /MEMORY-AFTER-CANCEL/, 'the replacement compression must finish before the next request')
+  assert.match(requestAfterCancel, /MEMORY-KEPT-AFTER-CANCEL/)
+  assert.doesNotMatch(requestAfterCancel, /\[Slim 历史摘要/)
 
   await host.waitMemory('session-command-cancel-1', 2)
-  assert.equal(calls, 3, 'the cancelled turn is retried before compressing turn 2')
   host.adapter.pending.push({ kind: 'text', text: '取消恢复后的回答。' })
   host.followup(handle.agent, '取消恢复后的问题。')
   await handle.agent.whenIdle()
   const nextRequest = contentsOf(mainCalls(host)[2])
-  assert.match(nextRequest, /MEMORY-AFTER-CANCEL/)
+  assert.match(nextRequest, /MEMORY-KEPT-AFTER-CANCEL/)
   assert.match(nextRequest, /\[Slim 压缩记忆 · 已覆盖至第 2 轮\]/)
   assert.match(nextRequest, /\[第 1 轮 · 用户\]\n取消前的问题。/)
   assert.match(nextRequest, /\[第 2 轮 · 用户\]\n取消后的问题。/)

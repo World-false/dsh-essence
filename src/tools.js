@@ -30,6 +30,10 @@ function renderPage(_args, value) {
   return [{ type: 'text', text: value.text }]
 }
 
+function isValidTurn(value) {
+  return Number.isSafeInteger(value) && value >= 1
+}
+
 function availableTurns(transcript) {
   const turns = transcript.rounds.map(round => round.turn)
   return turns.length === 0 ? '（当前还没有任何轮次）' : turns.join('、')
@@ -42,7 +46,11 @@ function availableTurns(transcript) {
  * under a neutral "call" title; only execute() can resolve it to a record.
  */
 export function callDisplayTitle(turn, call) {
-  const raw = typeof call === 'string' ? call.trim() : String(call ?? '')
+  const validTurn = isValidTurn(turn)
+  const raw = typeof call === 'string' ? call.trim() : ''
+  if (!validTurn && raw.length === 0) return '读取工具调用（参数缺失或无效）'
+  if (!validTurn) return turn === undefined ? '读取工具调用（缺少轮次号）' : '读取工具调用（轮次号无效）'
+  if (raw.length === 0) return call === undefined ? `读取第 ${turn} 轮工具调用（缺少调用标识）` : `读取第 ${turn} 轮工具调用（调用标识无效）`
   const token = normalizeCallToken(raw)
   if (/^\d+$/.test(token)) return `读取第 ${turn} 轮第 ${Number(token)} 次工具调用`
   if (/^P\d+$/.test(token)) return `读取第 ${turn} 轮程序入口 ${token}`
@@ -56,22 +64,30 @@ function sessionTranscript(exec, config, getController) {
   return effectiveTranscript(session, config.programToolName)
 }
 
-function resolveRound(exec, args, config, getController) {
-  if (!Number.isSafeInteger(args.turn) || args.turn < 1) {
-    throw new Error('turn 必须是正整数（会话中的轮次号）。不知道轮次号时可用 read_chat_turn({ mode: "list" })。')
+function resolveRound(exec, args, config, getController, toolName = 'read_chat_turn') {
+  const input = args && typeof args === 'object' ? args : {}
+  if (input.turn === undefined) {
+    if (toolName === 'read_tool_call') {
+      throw new Error('缺少必填参数 turn（turn 必须是正整数，即从 1 开始的轮次号）。请先调用 read_chat_turn({ mode: "list" }) 或 read_chat_turn({ turn: 1, mode: "tools" }) 确认轮次号与调用标识。')
+    }
+    throw new Error('缺少必填参数 turn（turn 必须是正整数，即从 1 开始的轮次号）。要查看所有轮次目录请调用 read_chat_turn({ mode: "list" })；已知轮次时请传入如 read_chat_turn({ turn: 1 })。')
+  }
+  if (!isValidTurn(input.turn)) {
+    throw new Error(`参数 turn 无效（收到 ${JSON.stringify(input.turn)}）：必须是从 1 开始的正整数。不知道轮次号时可用 read_chat_turn({ mode: "list" })。`)
   }
   const transcript = sessionTranscript(exec, config, getController)
-  const round = transcript.byTurn.get(args.turn)
-  if (!round) throw new Error(`未找到第 ${args.turn} 轮。当前会话存在的轮次：${availableTurns(transcript)}`)
+  const round = transcript.byTurn.get(input.turn)
+  if (!round) throw new Error(`未找到第 ${input.turn} 轮。当前会话存在的轮次：${availableTurns(transcript)}`)
   return { round, transcript }
 }
 
 function pageOptions(args, config) {
-  const offset = args.offset === undefined ? 0 : args.offset
+  const input = args && typeof args === 'object' ? args : {}
+  const offset = input.offset === undefined ? 0 : input.offset
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
     throw new Error('offset 必须是非负整数（字符偏移量）。')
   }
-  const requested = args.limit === undefined ? config.historyPageChars : args.limit
+  const requested = input.limit === undefined ? config.historyPageChars : input.limit
   if (typeof requested !== 'number' || !Number.isSafeInteger(requested)) {
     throw new Error('limit 必须是整数（希望返回的最大字符数）。')
   }
@@ -84,8 +100,9 @@ function pageOptions(args, config) {
 }
 
 function useCompactMode(args, compactMode) {
-  if (args.mode === undefined || args.mode === 'full') return false
-  if (args.mode === compactMode) return true
+  const input = args && typeof args === 'object' ? args : {}
+  if (input.mode === undefined || input.mode === 'full') return false
+  if (input.mode === compactMode) return true
   throw new Error(compactMode === 'tools' ? 'mode 必须是 "full"、"tools" 或 "list"。' : 'mode 必须是 "full" 或 "result"。')
 }
 
@@ -120,17 +137,25 @@ export function registerSlimTools(ctx, config, getController) {
     host: 'independent',
     isConcurrencySafe: () => true,
     presentCall(args) {
-      if (args.mode === 'list') return { card: 'generic', title: '查看会话轮次目录', kind: 'read', rawInput: '全部轮次' }
-      return { card: 'generic', title: `读取第 ${args.turn} 轮对话`, kind: 'read', rawInput: `第 ${args.turn} 轮` }
+      const input = args && typeof args === 'object' ? args : {}
+      if (input.mode === 'list') return { card: 'generic', title: '查看会话轮次目录', kind: 'read', rawInput: '全部轮次' }
+      if (isValidTurn(input.turn)) {
+        return { card: 'generic', title: `读取第 ${input.turn} 轮对话`, kind: 'read', rawInput: `第 ${input.turn} 轮` }
+      }
+      if (input.turn === undefined) {
+        return { card: 'generic', title: '读取历史对话（缺少轮次号）', kind: 'read', rawInput: '未提供轮次号' }
+      }
+      return { card: 'generic', title: '读取历史对话（轮次号无效）', kind: 'read', rawInput: `无效轮次：${String(input.turn)}` }
     },
     async execute(args, exec) {
-      if (args.mode === 'list') {
+      const input = args && typeof args === 'object' ? args : {}
+      if (input.mode === 'list') {
         const transcript = sessionTranscript(exec, config, getController)
-        return { totalTurns: transcript.rounds.length, ...pageText(formatTurnList(transcript.rounds), pageOptions(args, config)), ...stamp(transcript) }
+        return { totalTurns: transcript.rounds.length, ...pageText(formatTurnList(transcript.rounds), pageOptions(input, config)), ...stamp(transcript) }
       }
-      const { round, transcript } = resolveRound(exec, args, config, getController)
-      const toolsOnly = useCompactMode(args, 'tools')
-      const options = pageOptions(args, config)
+      const toolsOnly = useCompactMode(input, 'tools')
+      const { round, transcript } = resolveRound(exec, input, config, getController, 'read_chat_turn')
+      const options = pageOptions(input, config)
       const page = pageText(toolsOnly ? formatTurnToolCatalog(round) : formatTurnOverview(round), options)
       return { turn: round.turn, ...page, ...stamp(transcript) }
     },
@@ -161,27 +186,39 @@ export function registerSlimTools(ctx, config, getController) {
     host: 'independent',
     isConcurrencySafe: () => true,
     presentCall(args) {
-      return { card: 'generic', title: callDisplayTitle(args.turn, args.call), kind: 'read', rawInput: `第 ${args.turn} 轮 ${args.call}` }
+      const input = args && typeof args === 'object' ? args : {}
+      const validTurn = isValidTurn(input.turn)
+      const rawCall = typeof input.call === 'string' ? input.call.trim() : ''
+      let rawInput
+      if (validTurn && rawCall.length > 0) rawInput = `第 ${input.turn} 轮 ${rawCall}`
+      else if (validTurn) rawInput = `第 ${input.turn} 轮（${input.call === undefined ? '缺少调用标识' : '调用标识无效'}）`
+      else if (rawCall.length > 0) rawInput = `${input.turn === undefined ? '未提供轮次号' : `无效轮次：${String(input.turn)}`} · ${rawCall}`
+      else rawInput = '缺少轮次号与调用标识'
+      return { card: 'generic', title: callDisplayTitle(input.turn, input.call), kind: 'read', rawInput }
     },
     async execute(args, exec) {
-      const { round, transcript } = resolveRound(exec, args, config, getController)
-      if (typeof args.call !== 'string' || args.call.trim().length === 0) {
-        throw new Error('call 必须是非空字符串，请使用该轮实际列出的调用标识。')
+      const input = args && typeof args === 'object' ? args : {}
+      const resultOnly = useCompactMode(input, 'result')
+      const { round, transcript } = resolveRound(exec, input, config, getController, 'read_tool_call')
+      if (input.call === undefined) {
+        throw new Error(`缺少必填参数 call（调用标识，如 "001" 或 "P1"）。请先调用 read_chat_turn({ turn: ${round.turn}, mode: "tools" }) 查看本轮可用调用标识。`)
       }
-      const token = normalizeCallToken(args.call)
+      if (typeof input.call !== 'string' || input.call.trim().length === 0) {
+        throw new Error(`参数 call 无效：必须是非空字符串（如 "001" 或 "P1"）。请调用 read_chat_turn({ turn: ${round.turn}, mode: "tools" }) 查看本轮可用调用标识。`)
+      }
+      const token = normalizeCallToken(input.call)
       // Exact raw id wins. Numeric ids such as "1" must not be silently
       // re-pointed to display index [001] when that raw id actually exists.
       // presentCall receives only validated args (no session), so its title
       // cannot resolve arbitrary raw ids; it is exact for the documented
       // numeric and Pn display identifiers.
-      const record = round.operations.records.find(item => item.callId === args.call.trim())
+      const record = round.operations.records.find(item => item.callId === input.call.trim())
         ?? round.operations.byDisplayId.get(token)
       if (!record) {
         const ids = round.operations.records.map(item => item.displayId)
-        throw new Error(`未找到第 ${round.turn} 轮中的调用 “${args.call}”。本轮可用调用标识：${ids.length > 0 ? ids.join('、') : '（没有工具调用）'}`)
+        throw new Error(`未找到第 ${round.turn} 轮中的调用 “${input.call}”。本轮可用调用标识：${ids.length > 0 ? ids.join('、') : '（没有工具调用）'}`)
       }
-      const resultOnly = useCompactMode(args, 'result')
-      const options = pageOptions(args, config)
+      const options = pageOptions(input, config)
       const page = pageText(formatCallDetail(round, record, { resultOnly }), options)
       return { turn: round.turn, call: record.displayId, ...page, ...stamp(transcript) }
     },

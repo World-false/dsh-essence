@@ -7,11 +7,11 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { buildForkSeed } from '@deepseek-ai/dsh-session'
 
 export const name = 'dsh-slim-native-companion'
-export const inject = ['llm', 'tools', 'agents', 'agentPresets']
+export const inject = ['llm', 'tools', 'agents', 'agentPresets', 'commands']
 const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
 const textOf = message => (message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n')
 const markers = ['OLD_Q_A24', 'OLD_FINAL_F49', 'OLD_TOOL_U54', 'VISIBLE_REPLACEMENT_82M',
-  'RACE_OLD_AQ5', 'RACE_REPLY_ZZ', 'PARTIAL_REPLY_Q2', 'QUEUED_CANARY_B8', 'UNANSWERED_D19']
+  'RACE_OLD_AQ5', 'RACE_REPLY_ZZ', 'PARTIAL_REPLY_Q2', 'QUEUED_CANARY_B8', 'UNANSWERED_D19', 'COMPACT_T1_M1', 'COMPACT_T2_M2', 'COMPACT_T3_M3']
 const record = item => appendFileSync(process.env.SLIM_COMPAT_CAPTURE, JSON.stringify(item) + '\n')
 
 // Observe actual native nodes, not session.deriveMessages() (which Slim can decorate).
@@ -109,6 +109,11 @@ export function apply(ctx) {
       handle.agent.followup(user('COMPAT:CHILD'))
       await handle.agent.whenIdle()
       record({kind:'rewind',id:childId, origin:handle.agent.session.header.origin, parent:handle.agent.session.header.parentSession})
+    } else if (trigger === 'COMPAT:RUN_COMPACT') {
+      const cmdRes = await (agent.ctx.get?.('commands') ?? ctx.commands).execute(agent, '/compact', [], new AbortController().signal)
+      record({kind:'compact-command', id:s.id, result:cmdRes?.result})
+      agent.cancel({kind:'user'})
+      return next()
     } else if (trigger === 'COMPAT:PROJECT') {
       const seq = find(s,'COMPAT:IMAGE_SOURCE'), event = s.snapshotEvents()[seq]
       const nodes = [...s.surface.nodes], generation = s.surface.contentGeneration
@@ -150,7 +155,8 @@ export function apply(ctx) {
       record({kind:'request', id, turn, step, trigger, purpose, messages:options.messages, tools:options.tools?.map(t=>t.name)})
       if (purpose === 'compaction') {
         const body = JSON.stringify(options.messages)
-        const summary = '## 记忆\n\nSYNTHETIC_MEMORY: ' + markers.filter(x => body.includes(x)).join(' ')
+        const isActive = options.messages[1]?.source?.kind === 'slim-active-compaction'
+        const summary = (isActive ? '## 历史摘要\n\nACTIVE_SUMMARY: ' : '## 记忆\n\nSYNTHETIC_MEMORY: ') + markers.filter(x => body.includes(x)).join(' ')
         if (id === 'native-queue' && releaseFirstQueueCompression) {
           releaseFirstQueueCompression=false
           // The next turn can be offered to DSH while the previous summary is

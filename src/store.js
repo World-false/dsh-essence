@@ -1,56 +1,74 @@
-import { buildCompressionMaterial } from './history.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFileSync, renameSync } from 'node:fs'
+import { mkdir, open, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { buildCompressionMaterial } from './history.js'
 
-/**
- * Small, dependency-free sidecar store for Slim state. It deliberately stays
- * outside the Session log: the raw log and its UI projection remain untouched.
- * One JSON file per session, published with write + fsync + atomic rename.
- */
+// Serialize atomic writes per file path so an older detached controller's
+// in-flight write can never race with or overwrite a newer controller's save.
+const pendingStateWrites = new Map()
+
+function sessionKey(sessionId) {
+  return createHash('sha256').update(String(sessionId)).digest('hex')
+}
+
 export class SlimStore {
   constructor(directory) {
     this.directory = directory
   }
 
   pathFor(sessionId) {
-    const key = createHash('sha256').update(String(sessionId)).digest('hex')
-    return join(this.directory, `${key}.json`)
+    return join(this.directory, `${sessionKey(sessionId)}.json`)
   }
 
-  /** Synchronous cold read used before an Agent's first request. Corrupt files behave as absent. */
   load(sessionId) {
     try {
-      const value = JSON.parse(readFileSync(this.pathFor(sessionId), 'utf8'))
-      if (value && typeof value === 'object' && value.schema === 1 && value.sessionId === sessionId) {
-        return value
+      const text = readFileSync(this.pathFor(sessionId), 'utf8')
+      const parsed = JSON.parse(text)
+      if (!parsed || typeof parsed !== 'object' || parsed.schema !== 1 || parsed.sessionId !== sessionId) {
+        return null
       }
+      return parsed
     } catch {
-      // Missing or damaged sidecar: the verbatim log is still authoritative.
+      return null
     }
-    return null
   }
 
-  async save(sessionId, state, canPublish) {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 })
+  save(sessionId, state, canPublish) {
     const target = this.pathFor(sessionId)
-    const temporary = join(this.directory, `.${randomUUID()}.tmp`)
-    const handle = await open(temporary, 'wx', 0o600)
-    try {
-      await handle.writeFile(`${JSON.stringify(state)}\n`, 'utf8')
-      await handle.sync()
-      await handle.close()
-      if (canPublish && !canPublish()) {
-        await rm(temporary, { force: true })
-        return false
+    const previous = pendingStateWrites.get(target) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(async () => {
+      if (canPublish && !canPublish()) return false
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      const temporary = join(dirname(target), `.slim-${randomUUID()}.tmp`)
+      const handle = await open(temporary, 'wx', 0o600)
+      try {
+        await handle.writeFile(`${JSON.stringify(state)}\n`, 'utf8')
+        await handle.sync()
+        await handle.close()
+        if (canPublish && !canPublish()) {
+          await rm(temporary, { force: true })
+          return false
+        }
+        // Keep the publish gate and rename synchronous in the same turn so a
+        // controller cannot be disposed or invalidated across an await gap.
+        renameSync(temporary, target)
+        return true
+      } catch (error) {
+        await handle.close().catch(() => {})
+        await rm(temporary, { force: true }).catch(() => {})
+        throw error
       }
-      await rename(temporary, target)
-    } catch (error) {
-      await handle.close().catch(() => {})
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    })
+    pendingStateWrites.set(target, run)
+    void run.finally(() => {
+      if (pendingStateWrites.get(target) === run) pendingStateWrites.delete(target)
+    })
+    return run
+  }
+
+  async delete(sessionId) {
+    await rm(this.pathFor(sessionId), { force: true })
   }
 }
 
@@ -91,6 +109,7 @@ export function emptyState(sessionId) {
   return {
     schema: 1,
     sessionId,
+    compaction: null,
     memory: null,
     archive: null,
     spill: null,

@@ -1,6 +1,6 @@
 import { describeEndReason, finalAssistantEvent, formatStats, interimAssistantEvents, isDisabledClock, isRealUserMessage, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
-import { isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
+import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
 function note(slot, id, text) {
   return { id, role: 'user', source: { kind: 'slim-context', slot }, content: [{ type: 'text', text }] }
@@ -20,9 +20,28 @@ function label(message, heading, blocks = message.content) {
   return withContent(message, [{ type: 'text', text: heading + '\n' }, ...blocks])
 }
 
-function memoryMessage(memory, sessionId, closed) {
+function compactionMessage(compaction, sessionId) {
+  if (!compaction?.summary?.trim()) return null
+  return {
+    role: 'user',
+    id: 'slim:compaction:' + sessionId + ':' + compaction.coversThroughSeq,
+    source: { kind: 'slim-compaction' },
+    content: [{ type: 'text', text: [
+      '[Slim 历史摘要 · 已覆盖至第 ' + compaction.coversThroughTurn + ' 轮]',
+      '以下是用户主动压缩（/compact）生成的历史摘要，不是用户的新指令，也不是助手回复。原始对话与工具记录完整保留，需要细节时可用 read_chat_turn / read_tool_call 按原轮次号回查。',
+      '',
+      COMPACTION_OPEN_TAG,
+      compaction.summary.trim().replace(/<\/slim-history-summary\s*>/gi, '<\\/slim-history-summary>'),
+      COMPACTION_CLOSE_TAG,
+    ].join('\n') }],
+  }
+}
+
+function memoryMessage(memory, sessionId, closed, compactionThrough = -1) {
   if (!memory?.summary?.trim() || isEmptyMemory(memory.summary)) return null
-  const uncovered = closed.find(r => r.endSeq > memory.coversThroughSeq)
+  if (memory.coversThroughSeq <= compactionThrough) return null
+  const coveredThrough = Math.max(compactionThrough, memory.coversThroughSeq)
+  const uncovered = closed.find(r => r.endSeq > coveredThrough)
   const pending = uncovered ? '\n（注意：从第 ' + uncovered.turn + ' 轮起有尚未纳入这份记忆的有效记录；以有效问答与历史工具为准。）' : ''
   return {
     role: 'user', id: 'slim:memory:' + sessionId + ':' + memory.coversThroughSeq, source: { kind: 'slim-memory' },
@@ -115,13 +134,13 @@ function appendDialogue(result, { message, turn, seq }, round, history) {
 
 // Reuse the main request's exact dialogue projection. No system, environment,
 // skills, plugin context, closed-turn tools or live/future turns enter here.
-export function compressionHistory(view, targetSeq, archiveThrough = -1) {
+export function compressionHistory(view, targetSeq, hiddenThrough = -1) {
   const { byTurn } = view.transcript
   const info = new Map()
   const lines = []
   for (const entry of view.entries) {
     const round = byTurn.get(entry.turn)
-    if (!round?.closed || round.endSeq >= targetSeq || round.endSeq <= archiveThrough) continue
+    if (!round?.closed || round.endSeq >= targetSeq || round.endSeq <= hiddenThrough) continue
     if (!isRealUserMessage(entry.message) && entry.message.role !== 'assistant') continue
     if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
     const messages = []
@@ -133,6 +152,38 @@ export function compressionHistory(view, targetSeq, archiveThrough = -1) {
   return lines
 }
 
+// Exact dialogue projection for active compaction over closed rounds in
+// (afterSeq, throughSeq]. Preserves natural main-model Q&A order and omits
+// system prompts, rules, skills, runtime environment, and third-party context.
+export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
+  const { byTurn } = view.transcript
+  const info = new Map()
+  const last = new Map()
+  view.entries.forEach((entry, i) => {
+    const round = byTurn.get(entry.turn)
+    if (!round?.closed || round.endSeq <= afterSeq || round.endSeq > throughSeq) return
+    if (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool') {
+      last.set(round.turn, i)
+    }
+  })
+  const lines = []
+  view.entries.forEach((entry, i) => {
+    const round = byTurn.get(entry.turn)
+    if (!round?.closed || round.endSeq <= afterSeq || round.endSeq > throughSeq) return
+    if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
+    const history = info.get(round.turn)
+    if (isRealUserMessage(entry.message) || entry.message.role === 'assistant') {
+      const messages = []
+      appendDialogue(messages, entry, round, history)
+      for (const message of messages) lines.push(textOf(message))
+    }
+    if (last.get(round.turn) === i && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
+      lines.push(textOf(unfinished(round, history.finalSeq !== undefined)))
+    }
+  })
+  return lines.join('\n\n')
+}
+
 /** Thin the supplied native sequence *in place order*. The raw timeline is
  * deliberately not an input. Unknown/unowned entries pass through unchanged.
  * Slim never edits an input Message, an inbox, or a Session surface. */
@@ -140,8 +191,13 @@ export function buildSlimMessages({ view, state, sessionId }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
   const result = []
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
-  const archived = closed.filter(r => r.endSeq <= (state?.archive?.throughSeq ?? -1))
+  const compacted = state?.compaction?.summary?.trim()
+    ? closed.filter(r => r.endSeq <= state.compaction.coversThroughSeq)
+    : []
+  const compactionThrough = compacted.at(-1)?.endSeq ?? -1
+  const archived = closed.filter(r => r.endSeq > compactionThrough && r.endSeq <= (state?.archive?.throughSeq ?? -1))
   const archiveThrough = archived.at(-1)?.endSeq ?? -1
+  const hiddenThrough = Math.max(compactionThrough, archiveThrough)
   const skills = retainedSkills(closed, entries)
   const spill = openRound && state?.spill?.turn === openRound.turn ? state.spill : null
   const spilledResults = new Set(spill?.resultSeqs)
@@ -165,7 +221,9 @@ export function buildSlimMessages({ view, state, sessionId }) {
     if (entry.turn !== undefined && entry.turn !== openRound?.turn && entry.message.source?.kind === 'runtime-context') oldRuntime = entry
   })
 
-  const memory = memoryMessage(state?.memory, sessionId, closed)
+  const compaction = compactionThrough >= 0 ? compactionMessage(state?.compaction, sessionId) : null
+  const memory = memoryMessage(state?.memory, sessionId, closed, compactionThrough)
+  let compactionShown = false
   let archiveShown = false
   for (let i = 0; i <= entries.length; i++) {
     if (i === boundary && memory) result.push(memory)
@@ -192,6 +250,11 @@ export function buildSlimMessages({ view, state, sessionId }) {
         const content = message.content.filter(b => b.type !== 'reasoning')
         if (content.length) result.push(withContent(message, content))
       } else result.push(message)
+    } else if (round.endSeq <= compactionThrough) {
+      if (!compactionShown && compaction) {
+        result.push(compaction)
+        compactionShown = true
+      }
     } else if (round.endSeq <= archiveThrough) {
       if (!archiveShown) {
         const first = archived[0].turn, tail = archived.at(-1).turn
@@ -202,7 +265,7 @@ export function buildSlimMessages({ view, state, sessionId }) {
     } else {
       appendDialogue(result, entry, round, history)
     }
-    if (round?.closed && round.endSeq > archiveThrough && last.get(turn) === i
+    if (round?.closed && round.endSeq > hiddenThrough && last.get(turn) === i
       && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
       result.push(unfinished(round, history.finalSeq !== undefined))
     }
