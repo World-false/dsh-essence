@@ -1,5 +1,5 @@
 import { normalizeCallToken, parseTranscript } from './events.js'
-import { formatCallDetail, formatTurnOverview, formatTurnToolCatalog, pageText } from './history.js'
+import { formatCallDetail, formatTurnList, formatTurnOverview, formatTurnToolCatalog, pageText } from './history.js'
 
 const pageOutputSchema = {
   type: 'object',
@@ -38,14 +38,18 @@ export function callDisplayTitle(turn, call) {
   return `读取第 ${turn} 轮调用 ${raw}`
 }
 
-function resolveRound(exec, args, config, getController) {
-  if (typeof args.turn !== 'number' || !Number.isSafeInteger(args.turn) || args.turn < 1) {
-    throw new Error('turn 必须是正整数（会话中的轮次号）。')
-  }
+function sessionTranscript(exec, config, getController) {
   const session = exec.agent?.session
   const ctl = getController(session)
   if (!session || !ctl) throw new Error('历史查询工具只能在已启用的 Slim 会话中使用。')
-  const transcript = parseTranscript(session.snapshotEvents(), config.programToolName)
+  return parseTranscript(session.snapshotEvents(), config.programToolName)
+}
+
+function resolveRound(exec, args, config, getController) {
+  if (!Number.isSafeInteger(args.turn) || args.turn < 1) {
+    throw new Error('turn 必须是正整数（会话中的轮次号）。不知道轮次号时可用 read_chat_turn({ mode: "list" })。')
+  }
+  const transcript = sessionTranscript(exec, config, getController)
   const round = transcript.byTurn.get(args.turn)
   if (!round) throw new Error(`未找到第 ${args.turn} 轮。当前会话存在的轮次：${availableTurns(transcript)}`)
   return { round, transcript }
@@ -71,14 +75,15 @@ function pageOptions(args, config) {
 function useCompactMode(args, compactMode) {
   if (args.mode === undefined || args.mode === 'full') return false
   if (args.mode === compactMode) return true
-  throw new Error(`mode 必须是 "full" 或 "${compactMode}"。`)
+  throw new Error(compactMode === 'tools' ? 'mode 必须是 "full"、"tools" 或 "list"。' : 'mode 必须是 "full" 或 "result"。')
 }
 
 export function registerSlimTools(ctx, config, getController) {
   ctx.tools.register({
     name: 'read_chat_turn',
     description: [
-      '读取当前 Slim 会话中指定历史轮次的对话与工作过程。',
+      '查找当前 Slim 会话中的轮次、对话和工作过程。',
+      '不知道轮次号时用 read_chat_turn({ mode: "list" })，无需 turn。按顺序列出所有轮次的用户消息预览、工具调用次数和状态，含已归档轮次和当前轮。',
       '只想定位编程操作时，使用 mode:"tools"：只看调用编号、简述、状态和 PTC 层级，不读取问答或中途汇报。需要核对原话与工作过程时用默认 mode:"full"。',
       '按实际发生顺序列出调用。[NNN] 是真实工具操作（含 run_code 内部调用）；[P编号] 是程序入口。两种编号均可传给 read_tool_call，不在此工具中展开结果正文。',
       '内容过长时会分页。继续传入相同 mode 和 offset=nextOffset，直到没有 nextOffset；总长度是所选视图的字符数。',
@@ -87,20 +92,31 @@ export function registerSlimTools(ctx, config, getController) {
       type: 'object',
       additionalProperties: false,
       properties: {
-        turn: { type: 'integer', description: '要查看的轮次号（从 1 开始，界面与历史问答中的第 N 轮）。' },
-        mode: { type: 'string', enum: ['full', 'tools'], description: '可选。tools：工具调用目录；full（默认）：完整问答、过程和调用目录。' },
+        turn: { type: 'integer', description: '从 1 开始的轮次号。full 和 tools 模式必填，list 模式无需提供。' },
+        mode: { type: 'string', enum: ['full', 'tools', 'list'], description: 'list：会话轮次目录；tools：单轮工具调用目录；full（默认）：单轮完整问答、过程和调用目录。' },
         offset: { type: 'integer', description: '可选：所选视图中的字符偏移量，默认 0。' },
         limit: { type: 'integer', description: '可选：本页最多返回的字符数；过长会自动分页。' },
       },
-      required: ['turn'],
     },
-    output: { schema: pageOutputSchema, render: renderPage },
+    output: {
+      schema: {
+        ...pageOutputSchema,
+        properties: { ...pageOutputSchema.properties, totalTurns: { type: 'integer' } },
+        required: ['text', 'offset', 'totalChars'],
+      },
+      render: renderPage,
+    },
     host: 'independent',
     isConcurrencySafe: () => true,
     presentCall(args) {
+      if (args.mode === 'list') return { card: 'generic', title: '查看会话轮次目录', kind: 'read', rawInput: '全部轮次' }
       return { card: 'generic', title: `读取第 ${args.turn} 轮对话`, kind: 'read', rawInput: `第 ${args.turn} 轮` }
     },
     async execute(args, exec) {
+      if (args.mode === 'list') {
+        const { rounds } = sessionTranscript(exec, config, getController)
+        return { totalTurns: rounds.length, ...pageText(formatTurnList(rounds), pageOptions(args, config)) }
+      }
       const { round } = resolveRound(exec, args, config, getController)
       const toolsOnly = useCompactMode(args, 'tools')
       const options = pageOptions(args, config)

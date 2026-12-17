@@ -97,6 +97,10 @@ const fakeIndex = [
   "      yield* toolChunks('slim-history-result', { code: \"const r = await tools.read_tool_call({ turn: 1, call: 'P1', mode: 'result' }); inspect(r);\", description: 'Read only the prior program output' })",
   '      return',
   '    }',
+  '    if (this.main === 7) {',
+  "      yield* toolChunks('slim-history-list', { code: \"const r = await tools.read_chat_turn({ mode: 'list' }); inspect(r.text);\", description: 'List session turns without a turn number' })",
+  '      return',
+  '    }',
   "    yield* chunksFor('SDK-SLIM-SECOND-FINAL: history checked.')",
   '  }',
   '}',
@@ -386,7 +390,7 @@ function messageText(message) {
 function assertSlimCapture(records) {
   const main = records.filter(record => record.purpose === null)
   const compressions = records.filter(record => record.purpose === 'compaction')
-  assert.equal(main.length, 7, 'two Slim turns with PTC echo + four history reads produce seven main model requests')
+  assert.equal(main.length, 8, 'two Slim turns with PTC echo + five history reads produce eight main model requests')
   assert.equal(compressions.length, 2, 'each normal Slim turn triggers exactly one compression update')
   for (const call of main) {
     assert.deepEqual(call.tools.map(tool => tool.name), ['run_code'], 'real Slim preset keeps the PTC root tool')
@@ -440,6 +444,11 @@ function assertSlimCapture(records) {
   assert.match(savedResult, /第 1 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
   assert.match(savedResult, /echo:hello-sdk-slim/)
   assert.doesNotMatch(savedResult, /调用参数|const r = await tools\.probe_echo|原始调用标识/)
+  const list = messageText(main[7].messages.at(-1))
+  assert.match(list, /当前会话共 2 轮/)
+  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜1 次工具调用｜正常完成/)
+  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜\d+ 次工具调用｜进行中/)
+  assert.doesNotMatch(list, /SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
 
   // Both real compression requests know that the final reply is already sent and see the previous memory.
   for (const call of compressions) {

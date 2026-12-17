@@ -227,16 +227,88 @@ function historyToolsFor(round) {
   if (round.closed) events.push({
     type: 'turn/end', seq: events.at(-1).seq + 1, data: { turn: round.turn, reason: round.endReason },
   })
+  const { chat, call } = sessionHistoryTools(events)
+  return {
+    chat: args => chat({ turn: round.turn, ...args }),
+    call: args => call({ turn: round.turn, ...args }),
+  }
+}
+
+function sessionHistoryTools(events, state = {}) {
   const session = { snapshotEvents: () => events }
   const tools = new Map()
   registerSlimTools({ tools: { register: tool => tools.set(tool.name, tool) } }, normalizeConfig(),
-    current => (current === session ? {} : undefined))
+    current => (current === session ? { state } : undefined))
   const exec = { agent: { session } }
+  const chatTool = tools.get('read_chat_turn')
   return {
-    chat: args => tools.get('read_chat_turn').execute({ turn: round.turn, ...args }, exec),
-    call: args => tools.get('read_tool_call').execute({ turn: round.turn, ...args }, exec),
+    chatTool,
+    chat: args => chatTool.execute(args, exec),
+    call: args => tools.get('read_tool_call').execute(args, exec),
   }
 }
+
+test('list mode finds archived, interrupted and live turns without leaking other messages or requiring turn', async () => {
+  const first = fabricatePtcRound()
+  const events = [{ type: 'turn/start', seq: 0, data: { turn: first.turn } }, ...first.events]
+  const add = (type, data) => events.push({ type, seq: events.length, data })
+  const message = (kind, text) => add('user/message', {
+    role: 'user', source: { kind }, content: [{ type: 'text', text }],
+  })
+  add('turn/end', { turn: 8, reason: first.endReason })
+  add('turn/start', { turn: 9 })
+  message('runtime-context', 'HIDDEN_RUNTIME')
+  message('user', '核对\n构建结果。')
+  message('user', 'LATER_INPUT')
+  add('turn/end', { turn: 9, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+  add('turn/start', { turn: 10 })
+  message('goal', 'HIDDEN_GOAL')
+  const { chat: query, chatTool } = sessionHistoryTools(events, {
+    archive: { throughTurn: 8, throughSeq: first.endSeq },
+  })
+  const result = await query({ mode: 'list' })
+  assert.equal(result.totalTurns, 3)
+  assert.equal(result.turn, undefined)
+  assert.equal(result.text, [
+    '当前会话共 3 轮',
+    '第 8 轮｜请检查依赖。｜4 次工具调用｜正常完成',
+    '第 9 轮｜核对 构建结果。｜0 次工具调用｜用户中断',
+    '第 10 轮｜[无用户消息]｜0 次工具调用｜进行中',
+    '',
+  ].join('\n'))
+  assert.equal(chatTool.presentCall({ mode: 'list' }).title, '查看会话轮次目录')
+  for (const args of [{}, { mode: 'full' }, { mode: 'tools' }]) {
+    await assert.rejects(query(args), /turn 必须是正整数/)
+  }
+  assert.match((await query({ turn: 8 })).text, /最终回复原文/)
+  assert.match((await query({ turn: 8, mode: 'tools' })).text, /\[001\] 读取 AGENTS.md/)
+  events.length = 0
+  assert.equal((await query({ mode: 'list' })).text, '当前会话共 0 轮\n')
+})
+
+test('list mode uses short previews, handles attachments and paginates by the directory length', async () => {
+  const events = []
+  const add = (type, data) => events.push({ type, seq: events.length, data })
+  for (let turn = 1; turn <= 25; turn++) {
+    add('turn/start', { turn })
+    const content = turn === 1 ? [{ type: 'image', attachmentId: 'private-image' }]
+      : [{ type: 'text', text: '问'.repeat(80) + 'PRIVATE_TAIL' }]
+    add('user/message', { role: 'user', source: { kind: 'user' }, content })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const { chat } = sessionHistoryTools(events)
+  const list = args => chat({ mode: 'list', ...args })
+  const all = await list()
+  assert.match(all.text, /第 1 轮｜\[无文本内容\]/)
+  assert.match(all.text, /第 2 轮｜问{59}…｜/)
+  assert.doesNotMatch(all.text, /private-image|PRIVATE_TAIL/)
+  const first = await list({ limit: 1000 })
+  assert.equal(first.nextOffset, 1000)
+  const rest = await list({ offset: first.nextOffset })
+  assert.equal(rest.totalTurns, 25)
+  assert.equal(first.text.slice(0, first.nextOffset) + rest.text, all.text)
+  assert.match((await list({ offset: all.totalChars + 1 })).text, /越界/)
+})
 
 test('tools mode lists statuses and explicit nested PTC relationships without conversation or result text', async () => {
   const round = fabricatePtcRound()

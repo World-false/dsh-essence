@@ -109,6 +109,7 @@ export function summarizeInvocation(record) {
   }
   if (lower === 'job_output') return args.job_id ? `读取后台任务 ${args.job_id}` : '读取后台任务'
   if (lower === 'job_kill') return args.job_id ? `停止后台任务 ${args.job_id}` : '停止后台任务'
+  if (lower === 'read_chat_turn' && args.mode === 'list') return '查看会话轮次目录'
   if (lower === 'read_chat_turn' || lower === 'history_turn') return `读取第 ${args.turn ?? '?'} 轮对话`
   if (lower === 'read_tool_call' || lower === 'history_tool') {
     const call = String(args.call ?? '?')

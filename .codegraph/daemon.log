@@ -298,3 +298,66 @@
 [2026-12-17T05:15:00.362Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 27932, v1.6.4). Idle timeout 300000ms.
 [2026-12-17T05:15:02.096Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
 [2026-12-17T05:15:02.101Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T05:34:52.412Z] [CodeGraph MCP] Auto-synced 7 file(s) in 16019ms
+[2026-12-17T06:12:26.913Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T06:12:27.910Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 23920, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T06:12:29.648Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T06:12:29.653Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T06:31:45.427Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T06:31:46.589Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 24952, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T06:31:47.345Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T06:31:47.349Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T06:37:35.020Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T06:37:36.063Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 7132, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T06:37:36.928Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T06:37:36.933Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T06:39:14.877Z] [CodeGraph MCP] Auto-synced 2 file(s) in 19526ms
+[2026-12-17T06:55:36.726Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T06:55:37.709Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 25036, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T06:55:38.954Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T06:55:38.959Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T12:25:49.312Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:25:50.002Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:25:50.034Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:25:53.576Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:25:53.626Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:25:53.626Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:00.756Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:00.813Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:26:00.813Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:16.175Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:16.186Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:26:16.186Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:42.110Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:26:42.113Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:26:42.113Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:27:28.180Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:27:28.182Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:27:28.182Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:28:54.178Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:28:54.180Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:28:54.180Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:31:40.230Z] [CodeGraph daemon] CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:31:40.232Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:31:40.233Z] [ERR] Failed to start server: CodeGraph writer lock held by PID 13848 (fallback mode). Only one live MCP writer may serve a project (auto-sync / index). Stop the other server (if it is the shared daemon, pick it in `codegraph daemon` to stop it; otherwise end the other MCP session), or unset CODEGRAPH_NO_DAEMON so additional clients proxy to the shared daemon. If this is stale, delete G:\DSH 插件开发\dsh-slim\.codegraph\writer.pid
+[2026-12-17T12:36:46.228Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:36:46.252Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 20276, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T12:36:46.686Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T12:36:46.688Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T12:41:27.375Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T12:41:28.337Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 24892, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T12:41:29.351Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T12:41:29.356Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T13:02:00.350Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T13:02:01.922Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 14380, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T13:02:03.398Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T13:02:03.403Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T13:03:26.614Z] [CodeGraph MCP] Auto-synced 5 file(s) in 22275ms
+[2026-12-17T13:16:07.129Z] [CodeGraph MCP] Auto-synced 4 file(s) in 18456ms
+[2026-12-17T13:16:18.763Z] [CodeGraph MCP] Auto-synced 1 file(s) in 11288ms
+[2026-12-17T13:16:56.910Z] [CodeGraph MCP] Auto-synced 1 file(s) in 14575ms
+[2026-12-17T13:19:20.586Z] [CodeGraph MCP] Auto-synced 1 file(s) in 14431ms
+[2026-12-17T13:28:58.923Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T13:29:00.236Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 18352, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T13:29:02.418Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T13:29:02.423Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.

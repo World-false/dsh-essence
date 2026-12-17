@@ -52,6 +52,18 @@ function renderOperationLine(record) {
   return `${indent}[${record.displayId}] ${summarizeInvocation(record)}${wrapperNote}${statusHint(record)}`
 }
 
+/** One short preview per native turn, including archived and in-progress turns. */
+export function formatTurnList(rounds) {
+  const lines = [`当前会话共 ${rounds.length} 轮`]
+  for (const round of rounds) {
+    const user = round.events.find(event => event.type === 'user/message' && isRealUserMessage(event.data))
+    const preview = user ? singleLine(textOf(user.data), 60) || '[无文本内容]' : '[无用户消息]'
+    const status = round.closed ? singleLine(describeEndReason(round.endReason)) : '进行中'
+    lines.push(`第 ${round.turn} 轮｜${preview}｜${round.operations.toolCallCount} 次工具调用｜${status}`)
+  }
+  return lines.join('\n') + '\n'
+}
+
 function lookupHintForRound(round, resultOnly = false) {
   const records = round.operations.records
   const example = records.find(record => !record.isWrapper) ?? records[0]
