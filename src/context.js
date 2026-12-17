@@ -18,7 +18,6 @@ const CONTEXT_SOURCE = 'slim-context'
 // They are not standing environment facts: keep their native position and do
 // not promote an old copy over later state (for example, a newer todo/write).
 const NATIVE_SNAPSHOT_KINDS = new Set(['latest-reminder', 'todo-reminder', 'ptc-mode'])
-const TIME_SNAPSHOT_KINDS = new Set(['time-context'])
 
 function syntheticMessage(role, id, text, extraSource = {}) {
   return {
@@ -41,8 +40,8 @@ function prefixedMessage(message, { role = message.role, id = message.id, source
 
 export function isHoistedSource(source) {
   if (!source || typeof source !== 'object') return false
-  if (NATIVE_SNAPSHOT_KINDS.has(source.kind)) return false
-  if (source.kind === 'agent-instructions' || source.kind === 'runtime-context' || source.kind === 'tmux-context' || source.kind === 'time-context' || source.kind === 'skill-catalog' || source.kind === 'skill-invocation') return true
+  if (source.kind === 'runtime-context' || NATIVE_SNAPSHOT_KINDS.has(source.kind)) return false
+  if (source.kind === 'agent-instructions' || source.kind === 'tmux-context' || source.kind === 'skill-catalog' || source.kind === 'skill-invocation') return true
   return source.form === 'snapshot' || source.form === 'catalog' || source.form === 'instructions'
 }
 
@@ -131,8 +130,8 @@ function collectLoadedSkills(surfaceEvents, allEvents, projectedBySeq) {
 
 /**
  * Build the stable leading context (after the consolidated system prompt):
- * instructions, latest catalogs and loaded skills. Dynamic environment/time
- * snapshots belong after the compression memory and are built separately.
+ * instructions, latest catalogs and loaded skills. Runtime and other snapshots
+ * are handled separately from this stable leading context.
  */
 function buildBaseContext(surfaceEvents, allEvents, projectedBySeq, sessionId) {
   const output = []
@@ -148,8 +147,8 @@ function buildBaseContext(surfaceEvents, allEvents, projectedBySeq, sessionId) {
       instructionEntries.push({ seq: event.seq, message, kind: 'workspace-instructions' })
     } else if (source.kind === 'skill-invocation') {
       // Represented below as a persistent loaded skill, not as a historical user turn.
-    } else if (source.form === 'snapshot') {
-      // Handled by buildDynamicContext after the memory block.
+    } else if (source.kind === 'runtime-context' || source.form === 'snapshot') {
+      // Taken from the retained context or left inline in the live turn.
     } else if (source.form === 'catalog') {
       catalogs.set(source.kind ?? 'catalog', { seq: event.seq, message })
     } else if (source.form === 'instructions') {
@@ -198,40 +197,34 @@ function buildBaseContext(surfaceEvents, allEvents, projectedBySeq, sessionId) {
 }
 
 /**
- * Build the late dynamic context that sits between the single compression
- * memory and the current live turn: latest standing environment snapshots
- * first, then the latest time snapshot. Only known environment/time sources
- * are promoted; reminders and PTC notices stay native in the live turn.
+ * Keep the latest native runtime snapshot from before the live turn as a
+ * baseline. The host won't resend unchanged context after a turn or restart.
+ * Never replace this baseline mid-turn: native runtime updates (including
+ * an explicit clear) stay where DSH appends them in the live turn.
  */
-function buildDynamicContext(surfaceEvents, projectedBySeq) {
+function buildRetainedContext(surfaceEvents, projectedBySeq, liveStartSeq) {
+  let priorRuntime
   const snapshots = new Map()
   for (const event of surfaceEvents) {
     if (event.type !== 'user/message') continue
     const message = projectedBySeq.get(event.seq) ?? event.data
     const source = message?.source
-    if (!source || typeof source !== 'object' || source.form !== 'snapshot') continue
-    if (NATIVE_SNAPSHOT_KINDS.has(source.kind)) continue
-    const kind = source.kind ?? 'snapshot'
-    snapshots.set(kind, { seq: event.seq, message })
+    if (!source || typeof source !== 'object') continue
+    if (source.kind === 'runtime-context') {
+      if (event.seq < liveStartSeq) priorRuntime = message
+    } else if (source.form === 'snapshot' && !NATIVE_SNAPSHOT_KINDS.has(source.kind)) {
+      snapshots.set(source.kind ?? 'snapshot', { seq: event.seq, message })
+    }
   }
-  const entries = [...snapshots.entries()]
-  const environment = entries
-    .filter(([kind]) => !TIME_SNAPSHOT_KINDS.has(kind))
-    .sort(([a], [b]) => {
-      if (a === 'runtime-context') return -1
-      if (b === 'runtime-context') return 1
-      return a < b ? -1 : a > b ? 1 : 0
-    })
-  const time = entries.filter(([kind]) => TIME_SNAPSHOT_KINDS.has(kind))
-  const output = []
-  for (const [kind, entry] of [...environment, ...time]) {
-    const isTime = TIME_SNAPSHOT_KINDS.has(kind)
-    const label = isTime
-      ? `[Slim 动态上下文 · 最新时间（${kind}）]\n以下是当前最新的时间快照，仅此快照有效；此前同类快照已过期，不再适用。\n\n`
-      : `[Slim 动态上下文 · 最新运行环境（${kind}）]\n以下是当前最新的运行环境快照，仅此快照有效；此前同类快照已过期，不再适用。\n\n`
+
+  // Unrelated snapshot sources keep their existing Slim projection.
+  const output = priorRuntime ? [priorRuntime] : []
+  const entries = [...snapshots.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  for (const [kind, entry] of entries) {
+    const label = `[Slim 动态上下文 · 最新运行环境（${kind}）]\n以下是当前最新的运行环境快照，仅此快照有效；此前同类快照已过期，不再适用。\n\n`
     output.push(prefixedMessage(entry.message, {
       id: `slim:ctx:dynamic:${kind}:${entry.seq}`,
-      source: { kind: CONTEXT_SOURCE, slot: isTime ? 'dynamic-time' : 'dynamic-environment', originalKind: kind },
+      source: { kind: CONTEXT_SOURCE, slot: 'dynamic-environment', originalKind: kind },
       label,
     }))
   }
@@ -283,7 +276,12 @@ export function buildSlimMessages({
   const surfaceEvents = []
   for (const seq of [...surfaceNodes].sort((a, b) => a - b)) {
     const event = events[seq]
-    if (event) surfaceEvents.push(event)
+    if (!event) continue
+    // Old Slim session logs may still contain the now-disabled clock plugin's
+    // messages. Suppress those only in the model-facing projection.
+    if (event.type === 'user/message' && (event.data.source?.kind === 'time-context'
+      || projectedBySeq.get(seq)?.source?.kind === 'time-context')) continue
+    surfaceEvents.push(event)
   }
   const messages = []
 
@@ -408,14 +406,12 @@ export function buildSlimMessages({
     })
   }
 
-  // Latest standing environment and time are deliberately late: after the
-  // single memory, immediately before the current user input and process.
-  messages.push(...buildDynamicContext(surfaceEvents, projectedBySeq))
-
-  // Current live turn: native order and full fidelity, apart from context
-  // messages already promoted to the stable/late layers and explicit
-  // emergency offloads. Per-step reminders and PTC notices stay here.
   const open = transcript.openRound
+  messages.push(...buildRetainedContext(surfaceEvents, projectedBySeq, open?.startSeq ?? Infinity))
+
+  // Current live turn: native order for runtime-context, reminders, tool
+  // activity and user input, apart from the stable layers and explicit
+  // emergency offloads.
   if (open) {
     const spill = state?.spill && state.spill.turn === open.turn ? state.spill : null
     const spilledResults = new Set(Array.isArray(spill?.resultSeqs) ? spill.resultSeqs : [])

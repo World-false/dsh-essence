@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 import { createHost, tempDir } from './helpers/host.mjs'
 
@@ -18,7 +15,7 @@ function textOf(message) {
   return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-test('rules, catalog and loaded skill precede history, then memory, latest environment, time and live messages', async t => {
+test('rules, catalog and loaded skill precede history and memory; runtime stays native and legacy time is hidden', async t => {
   const dir = tempDir(t, 'dsh-slim-layers-')
   const host = await createHost({
     slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1 },
@@ -53,7 +50,7 @@ test('rules, catalog and loaded skill precede history, then memory, latest envir
           ...decision.messages,
           message('<system-reminder>\nRULE-BASELINE-V1\n</system-reminder>', { kind: 'agent-instructions', form: 'instructions', baseline: true, baselineIdentity: 'b1', changes: [] }),
           message('<system-reminder>\nCATALOG-OLD-V1\n</system-reminder>', { kind: 'skill-catalog', form: 'catalog', update: true, entries: [] }),
-          message('TIME-OLD-V1', { kind: 'time-context', form: 'snapshot', sections: [] }),
+          message('LEGACY-CLOCK-OLD-V1', { kind: 'time-context', form: 'snapshot', sections: [] }),
         ],
       }
     }
@@ -64,7 +61,7 @@ test('rules, catalog and loaded skill precede history, then memory, latest envir
           ...decision.messages,
           message('<system-reminder>\nRULE-UPDATE-V2 (replaces the changed file only)\n</system-reminder>', { kind: 'agent-instructions', form: 'instructions', changes: [] }),
           message('<system-reminder>\nCATALOG-NEW-V2\n</system-reminder>', { kind: 'skill-catalog', form: 'catalog', update: true, entries: [] }),
-          message('TIME-NEW-V2', { kind: 'time-context', form: 'snapshot', sections: [] }),
+          message('LEGACY-CLOCK-NEW-V2', { kind: 'time-context', form: 'snapshot', sections: [] }),
         ],
       }
     }
@@ -94,19 +91,20 @@ test('rules, catalog and loaded skill precede history, then memory, latest envir
   // First step of the first turn: the base context is already at the top and
   // the current user input is native.
   const first = main[0].messages
-  assert.deepEqual(first.map(item => item.role), ['system', 'user', 'user', 'user', 'user', 'user'])
+  assert.deepEqual(first.map(item => item.role), ['system', 'user', 'user', 'user', 'user'])
   assert.ok(textOf(first[1]).includes('RULE-BASELINE-V1'))
   assert.ok(textOf(first[2]).includes('CATALOG-OLD-V1'))
-  assert.ok(textOf(first[3]).includes('RUNTIME-OLD-V1'))
-  assert.match(textOf(first[4]), /TIME-OLD-V1/)
-  assert.equal(textOf(first[5]), '第一轮问题。')
-  assert.equal(first[5].source.kind, 'user')
+  assert.equal(textOf(first[3]), '第一轮问题。')
+  assert.equal(first[3].source.kind, 'user')
+  assert.match(textOf(first[4]), /RUNTIME-OLD-V1/)
+  assert.equal(first[4].source.kind, 'runtime-context')
 
   // The live turn after loading the skill keeps the native tool call/result.
   const liveAfterSkill = main[1].messages
   assert.ok(liveAfterSkill.some(item => item.role === 'tool' && textOf(item).includes('UNIQUE-SKILL-BODY-ALPHA')))
 
-  // Second-turn request: stable base -> historical Q&A -> memory -> current input.
+  // Second turn: the previous snapshot stays at the boundary, and the host's
+  // fresh snapshot is appended after the current input, where it supersedes it.
   const second = main[2].messages
   const texts = second.map(textOf)
   const find = needle => second.findIndex((item, index) => item.role !== 'system' && texts[index].includes(needle))
@@ -117,9 +115,8 @@ test('rules, catalog and loaded skill precede history, then memory, latest envir
 
   const rule1 = find('RULE-BASELINE-V1')
   const rule2 = find('RULE-UPDATE-V2')
+  const priorRuntime = find('RUNTIME-OLD-V1')
   const runtime = find('RUNTIME-NEW-V2')
-  const time = second.findIndex(item => item.source?.slot === 'dynamic-time')
-  assert.match(texts[time], /TIME-NEW-V2/)
   const catalog = find('CATALOG-NEW-V2')
   const skill = find('UNIQUE-SKILL-BODY-ALPHA')
   const historyUser = find('[第 1 轮 · 用户]\n第一轮问题。')
@@ -130,20 +127,92 @@ test('rules, catalog and loaded skill precede history, then memory, latest envir
     assert.ok(index > 0, `${name} missing`)
   }
   assert.ok(rule1 < rule2 && rule2 < catalog && catalog < skill && skill < historyUser && historyUser < historyAssistant && historyAssistant < memory)
-  assert.deepEqual([runtime, time, currentUser], [memory + 1, memory + 2, memory + 3])
+  assert.deepEqual([priorRuntime, currentUser, runtime], [memory + 1, memory + 2, memory + 3])
+  assert.deepEqual(second[priorRuntime], first[4], 'the carried snapshot retains original text and identity')
+  assert.equal(second[runtime].source.kind, 'runtime-context')
+  assert.match(texts[runtime], /replaces earlier versions/)
   assert.equal(second.filter(item => item.source?.kind === 'slim-memory').length, 1)
   assert.equal(texts[currentUser], '第二轮问题。')
   assert.equal(second[currentUser].source.kind, 'user')
 
-  // Stale snapshots/catalogs and the old inline context copies are gone.
-  const joined = texts.join('\n')
-  for (const stale of ['RUNTIME-OLD-V1', 'TIME-OLD-V1', 'CATALOG-OLD-V1']) {
-    assert.equal(joined.includes(stale), false, `stale context survived: ${stale}`)
+  // Time messages from the older plugin stay in the event log, not in any
+  // request (including compaction). Skill and catalog behavior is unchanged.
+  const oldTimeEvents = handle.agent.session.snapshotEvents()
+    .filter(event => event.type === 'user/message' && event.data.source?.kind === 'time-context')
+  assert.deepEqual(oldTimeEvents.map(event => textOf(event.data)), ['LEGACY-CLOCK-OLD-V1', 'LEGACY-CLOCK-NEW-V2'])
+  for (const { messages } of [...main, ...compressions]) {
+    assert.ok(messages.every(message => message.source?.kind !== 'time-context'))
+    assert.doesNotMatch(messages.map(textOf).join('\n'), /LEGACY-CLOCK-(?:OLD-V1|NEW-V2)/)
   }
+  assert.equal(texts.some(text => text.includes('CATALOG-OLD-V1')), false)
   assert.equal(texts.filter(text => text.includes('UNIQUE-SKILL-BODY-ALPHA')).length, 1, 'loaded skill appears once, at the top, not again in history or current')
   assert.equal(texts.filter(text => text.includes('RULE-BASELINE-V1')).length, 1)
   assert.equal(texts.filter(text => text.includes('RULE-UPDATE-V2')).length, 1)
   assert.equal(texts.filter(text => text.includes('第一轮问题。')).length, 1, 'historical user text appears only in historical Q&A')
-  assert.equal(second.filter(item => item.source?.kind === 'agent-instructions' || item.source?.kind === 'runtime-context' || item.source?.kind === 'skill-catalog').length, 0)
+  assert.equal(second.filter(item => item.source?.kind === 'agent-instructions' || item.source?.kind === 'skill-catalog').length, 0)
   assert.equal(second.some(item => item.role === 'tool'), false, 'historical skill load tool result/args not retained as tool protocol')
+})
+
+test('native runtime updates and clears append after consecutive tool steps without changing the request prefix', async t => {
+  const dir = tempDir(t, 'dsh-slim-runtime-prefix-')
+  let runtime = 'ENVIRONMENT-START'
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0 },
+    includeRuntimeContext: true,
+    extraTools: [{
+      name: 'probe_runtime',
+      description: 'Simulate an environment change between requests.',
+      parameters: { action: { type: 'string', required: true } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute({ action }) {
+        if (action === 'update') runtime = 'ENVIRONMENT-CHANGED'
+        if (action === 'clear') runtime = ''
+        return `probe:${action}`
+      },
+    }],
+  })
+  t.after(async () => { await host.dispose() })
+  host.ctx.systemPrompt.context({ name: 'test-runtime', order: 100, text: () => runtime, interpolate: false })
+  host.adapter.compressionHandler = async () => ({ kind: 'text', text: '## 记忆\nPREFIX-TEST-MEMORY' })
+
+  const sessionId = 'session-runtime-prefix'
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  host.adapter.pending.push(
+    ...['first', 'update', 'third', 'clear'].map(action => ({
+      kind: 'tool-call',
+      calls: [{ name: 'probe_runtime', args: { action }, id: `probe-${action}` }],
+    })),
+    { kind: 'text', text: 'All four tool calls complete.' },
+  )
+  host.followup(handle.agent, 'Run the four synthetic tool calls.')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 1)
+
+  const main = () => host.adapter.calls.filter(call => call.purpose !== 'compaction')
+  const runtimeMessages = messages => messages.filter(message => message.source?.kind === 'runtime-context')
+  const calls = main()
+  assert.equal(calls.length, 5)
+  for (let i = 1; i < calls.length; i++) {
+    const prefix = calls[i].messages.slice(0, calls[i - 1].messages.length)
+    assert.deepEqual(prefix, calls[i - 1].messages, `prefix changed at step ${i + 1}`)
+    assert.deepEqual(calls[i].tools, calls[i - 1].tools)
+  }
+  assert.deepEqual(calls.map(call => runtimeMessages(call.messages).length), [1, 1, 2, 2, 3])
+  assert.match(textOf(calls[0].messages.at(-1)), /ENVIRONMENT-START/)
+  assert.equal(textOf(calls[2].messages.at(-2)), 'probe:update')
+  assert.match(textOf(calls[2].messages.at(-1)), /ENVIRONMENT-CHANGED/)
+  assert.equal(textOf(calls[4].messages.at(-2)), 'probe:clear')
+  const cleared = calls[4].messages.at(-1)
+  assert.match(textOf(cleared), /Current runtime context: none/)
+  assert.deepEqual(cleared.source.sections, [])
+
+  // Cross-turn compression can drop both old snapshots, but must carry the
+  // clear marker. The native host need not send another when still cleared.
+  host.followup(handle.agent, 'Start the next round after the environment was cleared.')
+  await handle.agent.whenIdle()
+  const next = main().at(-1).messages
+  assert.deepEqual(runtimeMessages(next), [cleared])
+  assert.doesNotMatch(next.map(textOf).join('\n'), /ENVIRONMENT-(?:START|CHANGED)/)
+  assert.match(next.map(textOf).join('\n'), /PREFIX-TEST-MEMORY/)
 })

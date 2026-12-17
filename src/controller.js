@@ -190,7 +190,7 @@ export function makeController({ agent, session, store, config, logger, state })
           })
         } catch (error) {
           ctl.logger.warn(`dsh-slim: context derivation failed for ${session.id}; using native context for this request: ${String(error)}`)
-          return ctl.originalDerive()
+          return ctl.originalDerive().filter(message => message.source?.kind !== 'time-context')
         }
       }
       Object.defineProperty(session, 'deriveMessages', {

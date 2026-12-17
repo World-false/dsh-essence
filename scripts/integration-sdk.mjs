@@ -382,16 +382,23 @@ function assertSlimCapture(records) {
   assert.equal(compressions.length, 2, 'each normal Slim turn triggers exactly one compression update')
   for (const call of main) {
     assert.deepEqual(call.tools.map(tool => tool.name), ['run_code'], 'real Slim preset keeps the PTC root tool')
+    assert.ok(call.messages.every(message => !['time-context', 'dynamic-time'].includes(message.source?.kind)
+      && message.source?.slot !== 'dynamic-time'), 'no automatic time snapshot reaches the Slim adapter')
   }
-  assert.match(messageText(main[0].messages[0]), /Slim context policy/)
-  assert.match(messageText(main[0].messages[0]), /run_code/)
-  assert.equal(main[0].messages.at(-1).source.kind, 'user')
+  const first = main[0].messages
+  assert.match(messageText(first[0]), /Slim context policy/)
+  assert.match(messageText(first[0]), /run_code/)
+  const input = first.findLastIndex(message => message.source?.kind === 'user')
+  const runtime = first.findIndex(message => message.source?.kind === 'runtime-context')
+  assert.ok(input > 0 && runtime > input, 'the first native runtime snapshot is appended after the prompt')
+  assert.deepEqual(main[1].messages.slice(0, first.length), first)
 
   // The live process remains native inside turn one, including the real PTC tool result.
   assert.ok(main[1].messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && block.name === 'run_code')))
   assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-slim')))
 
-  // The next Slim turn has verbatim Q&A, the latest memory, and the current user prompt only.
+  // The next Slim turn has verbatim Q&A, the latest memory, retained runtime
+  // context, and the current prompt, but no completed turn's tool process.
   const second = main[2]
   const secondText = second.messages.map(messageText).join('\n')
   assert.match(secondText, /\[第 1 轮 · 用户\]\n请完成第一轮：先调用工具，然后给出最终答复。/)
@@ -399,8 +406,9 @@ function assertSlimCapture(records) {
   assert.match(secondText, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
   assert.match(secondText, /SDK-MEMORY-1/)
   assert.ok(second.messages.some(message => message.source?.kind === 'slim-memory'))
-  assert.equal(second.messages.at(-1).source.kind, 'user')
-  assert.equal(messageText(second.messages.at(-1)), '请找回第一轮内部调用的准确记录。')
+  const currentUser = second.messages.findLast(message => message.source?.kind === 'user')
+  assert.equal(messageText(currentUser), '请找回第一轮内部调用的准确记录。')
+  assert.ok(second.messages.some(message => message.id === first[runtime].id))
   assert.equal(second.messages.some(message => message.role === 'tool'), false, 'completed-turn PTC tool process is absent from the ordinary second-turn request')
   assert.equal(secondText.includes('echo:hello-sdk-slim'), false, 'completed-turn tool result body is absent from verbatim history')
 
@@ -442,6 +450,7 @@ function assertPtcCapture(records) {
   assert.equal(records.filter(record => record.purpose === 'compaction').length, 0)
   assert.deepEqual(main[0].tools.map(tool => tool.name), ['run_code'])
   assert.equal(messageText(main[0].messages[0]).includes('Slim context policy'), false)
+  assert.ok(main[0].messages.some(message => message.source?.kind === 'time-context'), 'ordinary PTC still gets native time')
   const all = main.map(call => call.messages.map(messageText).join('\n')).join('\n')
   assert.equal(all.includes('[Slim 压缩记忆'), false)
   assert.equal(all.includes('[第 1 轮 · 用户]'), false)

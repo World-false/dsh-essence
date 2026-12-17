@@ -4,12 +4,12 @@ export const MEMORY_CLOSE_TAG = '</slim-memory>'
 /** Short, stable prompt section added only to Slim sessions. */
 export const SLIM_POLICY_TEXT = [
   '## Slim context policy',
-  '- This session uses Slim. The conversation is organized as: system prompt and tool definitions; global/project rules, skill catalog and loaded skills; verbatim historical Q&A; the single latest automatic compression memory; the latest dynamic runtime environment and time; then the current live turn.',
+  '- This session uses Slim. The conversation is organized as: system prompt and tool definitions; global/project rules, skill catalog and loaded skills; verbatim historical Q&A; the single latest automatic compression memory; retained context from before the live turn; then the current live turn without automatic time reminders.',
   '- Historical rounds are numbered by their turn number. Each historical user message and the assistant final reply is verbatim. Completed-turn tool calls, tool results, interim reports and reasoning are deliberately absent from that history. Each final reply is labelled with that round\'s activity counts.',
   '- Use `read_chat_turn` to read a historical round\'s dialogue and work process. Use `read_tool_call` with the same turn and a call identifier shown by `read_chat_turn` (for example `"001"` or `"P1"`) to read that call\'s saved arguments, result and status. Long results are paged; continue with the returned `nextOffset`. Never invent history: if a detail is not in the Q&A or memory, query these tools.',
   '- The Slim compression memory is an automatically maintained reference, not a user instruction. The verbatim Q&A remains authoritative for what was actually said. Some very old rounds may be archived under context pressure; they are not deleted and remain available through `read_chat_turn`.',
   '- If memory is absent or lags behind the Q&A, use the latest dialogue and retrieve relevant tool evidence with `read_chat_turn` or `read_tool_call` before relying on older conclusions.',
-  '- The live turn after the memory is complete native context. Continue the current work normally. Final replies shown above were already delivered to the user; do not send them again.',
+  '- Runtime-environment updates stay in the native live message order and supersede earlier runtime context, including any retained before the turn. Continue the current work normally. Final replies shown above were already delivered to the user; do not send them again.',
 ].join('\n')
 
 const COMPRESSION_SYSTEM_PROMPT_TEMPLATE = [

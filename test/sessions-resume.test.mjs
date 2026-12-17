@@ -111,7 +111,24 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   const slimConfig = { storageDir: join(root, 'state'), compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
   const sessionRoot = join(root, 'sessions')
   const sessionId = 'session-restart-1'
-  let host = await createHost({ slimConfig, sessionRoot, extraTools: tools() })
+  const registerRuntime = host => host.ctx.systemPrompt.context({
+    name: 'restart-runtime',
+    order: 100,
+    text: 'RESTART-NATIVE-RUNTIME',
+    interpolate: false,
+  })
+  let host = await createHost({ slimConfig, sessionRoot, extraTools: tools(), includeRuntimeContext: true })
+  registerRuntime(host)
+  // Model a native clock snapshot already present in a pre-update session.
+  host.ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || payload.step !== 1) return decision
+    const legacy = host.createUserMessage({
+      content: [{ type: 'text', text: 'RESTART-LEGACY-CLOCK' }],
+      source: { kind: 'time-context', form: 'snapshot', sections: [] },
+    })
+    return { ...decision, messages: [...decision.messages, legacy] }
+  })
   let compressions = 0
   host.adapter.compressionHandler = async () => { compressions += 1; return { kind: 'text', text: '## 记忆\nRESTART-MEMORY' } }
   let handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -123,10 +140,15 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   await handle.agent.whenIdle()
   await host.waitMemory(sessionId, 1)
   assert.equal(compressions, 1)
+  const previousUserEvents = handle.agent.session.snapshotEvents().filter(event => event.type === 'user/message')
+  const previousRuntime = previousUserEvents.find(event => event.data.source?.kind === 'runtime-context')
+  const previousClock = previousUserEvents.find(event => event.data.source?.kind === 'time-context')
+  assert.ok(previousRuntime && previousClock)
   await handle.dispose()
   await host.dispose()
 
-  host = await createHost({ slimConfig, sessionRoot, extraTools: tools() })
+  host = await createHost({ slimConfig, sessionRoot, extraTools: tools(), includeRuntimeContext: true })
+  registerRuntime(host)
   t.after(async () => { await host.dispose() })
   compressions = 0
   host.adapter.compressionHandler = async () => { compressions += 1; return { kind: 'text', text: '## 记忆\nRESTART-MEMORY-2' } }
@@ -148,6 +170,12 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   assert.match(resumedRequest, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\n重启前的最终回复。/)
   assert.match(resumedRequest, /\[Slim 压缩记忆 · 已覆盖至第 1 轮\]/)
   assert.match(resumedRequest, /RESTART-MEMORY/)
+  assert.match(resumedRequest, /RESTART-NATIVE-RUNTIME/)
+  assert.doesNotMatch(resumedRequest, /RESTART-LEGACY-CLOCK/)
+  const resumedEvents = handle.agent.session.snapshotEvents().filter(event => event.type === 'user/message')
+  assert.deepEqual(resumedEvents.filter(event => event.data.source?.kind === 'runtime-context'), [previousRuntime])
+  assert.deepEqual(resumedEvents.find(event => event.seq === previousClock.seq), previousClock)
+  assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'runtime-context'), [previousRuntime.data])
   const overview = textOf(main[1].messages.at(-1))
   assert.match(overview, /\[001\] 调用 echo：\{"text":"before-restart"\}/)
   assert.match(overview, /助手最终回复：\n重启前的最终回复。/)
