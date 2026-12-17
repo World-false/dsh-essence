@@ -60,7 +60,7 @@ function recoveryFixture(options = {}) {
     return events.length - 1
   }
   function restart(outcome, overrides = {}) {
-    const config = normalizeConfig({ compressionRetryDelayMs: 0, ...options, ...overrides })
+    const config = normalizeConfig({ compressionRetryDelayMs: 0, summaryMaxTokens: 4096, compressionMaxOutputTokens: 16384, ...options, ...overrides })
     const ctl = makeController({ session, config, logger: {}, store, state: normalizeState(persisted, session.id, events, null, proofsFor(events)) })
     ctl.ctx = { llm: {
       resolveModelInfo: async () => ({ context: { contextWindow: 1000000 } }),
@@ -187,7 +187,7 @@ test('/compact resets exhausted plans once per command and reports only committe
   const sessionId = 'session-manual-reset'
   const store = new SlimStore(dir)
   const host = await createHost({ slimConfig: {
-    storageDir: dir, compressionRetries: 1, compressionRetryDelayMs: 0, compressionMaxOutputTokens: 8192,
+    storageDir: dir, compressionRetries: 1, compressionRetryDelayMs: 0, summaryMaxTokens: 4096, compressionMaxOutputTokens: 8192,
   } })
   t.after(async () => { await host.dispose() })
   const limits = []
@@ -317,8 +317,9 @@ test('overflow from an irreducibly huge current user input does not archive old 
   })
   t.after(async () => { await host.dispose() })
   host.adapter.compressionHandler = async (options) => {
-    const rounds = roundsIn(options)
-    return { kind: 'text', text: `## 记忆\nGUARD-${rounds.join('-')}` }
+    // Large inputs span batches. Only the first fragment has the body heading.
+    const turn = /\[新增记录 · 第 (\d+) 轮/.exec(promptText(options))[1]
+    return { kind: 'text', text: `## 记忆\nGUARD-${turn}` }
   }
   const handle = await host.ctx.agents.create({ sessionId: 'session-overflow-unfixable-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(async () => { await handle.dispose() })

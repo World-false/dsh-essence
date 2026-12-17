@@ -18,7 +18,7 @@ test('a huge completed round is sent to the compression model in sequential batc
   const host = await createHost({
     slimConfig: {
       storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000,
-      compressionInputChars: 30000, summaryMaxTokens: 512,
+      compressionInputChars: 15000, summaryMaxTokens: 512,
     },
     extraTools: [{
       name: 'echo',

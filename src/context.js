@@ -1,6 +1,6 @@
 import { describeEndReason, finalAssistantEvent, formatStats, interimAssistantEvents, isDisabledClock, isRealUserMessage, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
-import { MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
+import { isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
 function note(slot, id, text) {
   return { id, role: 'user', source: { kind: 'slim-context', slot }, content: [{ type: 'text', text }] }
@@ -21,7 +21,7 @@ function label(message, heading, blocks = message.content) {
 }
 
 function memoryMessage(memory, sessionId, closed) {
-  if (!memory?.summary?.trim()) return null
+  if (!memory?.summary?.trim() || isEmptyMemory(memory.summary)) return null
   const uncovered = closed.find(r => r.endSeq > memory.coversThroughSeq)
   const pending = uncovered ? '\n（注意：从第 ' + uncovered.turn + ' 轮起有尚未纳入这份记忆的有效记录；以有效问答与历史工具为准。）' : ''
   return {
@@ -93,6 +93,46 @@ function unfinished(round, hasReply) {
     '[Slim 第 ' + round.turn + ' 轮状态]\n' + status + ' 有效过程可用 read_chat_turn({turn:' + round.turn + '}) 查看。')
 }
 
+function appendDialogue(result, { message, turn, seq }, round, history) {
+  if (isRealUserMessage(message)) {
+    if (history.overflow) {
+      if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口，不重复正文；可用 read_chat_turn({turn:' + turn + '}) 分页查看。'))
+    } else result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
+    history.userCount++
+  } else if (message.role === 'assistant') {
+    const visible = visibleBlocks(message.content)
+    if (visible.length && !message.content.some(b => b.type === 'tool-call')) {
+      const final = seq === history.finalSeq
+      const title = !final ? '助手先行回复（已发送给用户，随后同一轮继续）'
+        : round.endReason?.kind === 'completed' ? '助手最终回复' + history.suffix
+          : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + history.suffix
+      result.push(label(message, '[第 ' + turn + ' 轮 · ' + title + ']', visible))
+    } else if (round.endReason?.kind !== 'completed' && visible.length) {
+      result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
+    }
+  }
+}
+
+// Reuse the main request's exact dialogue projection. No system, environment,
+// skills, plugin context, closed-turn tools or live/future turns enter here.
+export function compressionHistory(view, targetSeq, archiveThrough = -1) {
+  const { byTurn } = view.transcript
+  const info = new Map()
+  const lines = []
+  for (const entry of view.entries) {
+    const round = byTurn.get(entry.turn)
+    if (!round?.closed || round.endSeq >= targetSeq || round.endSeq <= archiveThrough) continue
+    if (!isRealUserMessage(entry.message) && entry.message.role !== 'assistant') continue
+    if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
+    const messages = []
+    appendDialogue(messages, entry, round, info.get(round.turn))
+    for (const message of messages) {
+      lines.push({ turn: round.turn, text: textOf(message) })
+    }
+  }
+  return lines
+}
+
 /** Thin the supplied native sequence *in place order*. The raw timeline is
  * deliberately not an input. Unknown/unowned entries pass through unchanged.
  * Slim never edits an input Message, an inbox, or a Session surface. */
@@ -159,22 +199,8 @@ export function buildSlimMessages({ view, state, sessionId }) {
           '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
         archiveShown = true
       }
-    } else if (realUser) {
-      if (history.overflow) {
-        if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口，不重复正文；可用 read_chat_turn({turn:' + turn + '}) 分页查看。'))
-      } else result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
-      history.userCount++
-    } else if (message.role === 'assistant') {
-      const visible = visibleBlocks(message.content)
-      if (visible.length && !message.content.some(b => b.type === 'tool-call')) {
-        const final = seq === history.finalSeq
-        const title = !final ? '助手先行回复（已发送给用户，随后同一轮继续）'
-          : round.endReason?.kind === 'completed' ? '助手最终回复' + history.suffix
-            : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + history.suffix
-        result.push(label(message, '[第 ' + turn + ' 轮 · ' + title + ']', visible))
-      } else if (round.endReason?.kind !== 'completed' && visible.length) {
-        result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
-      }
+    } else {
+      appendDialogue(result, entry, round, history)
     }
     if (round?.closed && round.endSeq > archiveThrough && last.get(turn) === i
       && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {

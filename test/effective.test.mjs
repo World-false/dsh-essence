@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { captureEffective, registerNativeSource } from '../src/effective.js'
+import { buildSlimMessages, compressionHistory } from '../src/context.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview } from '../src/history.js'
 import { createHost } from './helpers/host.mjs'
 
@@ -32,7 +33,8 @@ async function openSession(t) {
 test('nested positional replacements after turn/end and across turns belong to their surface slot, never to a cited or later turn', async t=>{
   const {s,user,addUser,assistant,start,end,replace,take,text}=await openSession(t)
   const context=addUser('ENV_ORIGINAL','fixture-env')
-  const boundary=start(1), old=addUser('OLD_A'), a=assistant(1,1,text('OLD_B')); end(1)
+  const boundary=start(1), old=addUser('OLD_A'), a=assistant(1,1,text('OLD_B'))
+  addUser('STILL_PRESENT'); assistant(1,2,text('STILL_ANSWERED')); end(1)
   start(2); const other=addUser('Q2'); assistant(2,1,text('A2')); end(2)
   const checkpoint=replace(context,a,'user/message',user('FIRST_REPLACEMENT','extension-checkpoint'),[other.seq])
   let view=take()
@@ -47,6 +49,39 @@ test('nested positional replacements after turn/end and across turns belong to t
   assert.equal(view.transcript.byTurn.get(2).events.find(e=>e.type==='user/message'),undefined)
   assert.doesNotMatch(buildCompressionMaterial(view.transcript.rounds).join(''),/FIRST_REPLACEMENT|OLD_A|OLD_B|Q2/)
   assert.equal(s.snapshotEvents().find(e=>e.seq===old.seq).data.content[0].text,'OLD_A')
+})
+
+test('a plugin-only replacement of completed turns stays native without creating a false chat or summary',async t=>{
+  const {s,user,addUser,assistant,start,end,replace,take,text}=await openSession(t)
+  start(1); const q=addUser('RETIRED_1'); assistant(1,1,text('REPLY_1')); end(1)
+  start(2); addUser('RETIRED_2'); const answer=assistant(2,1,text('REPLY_2')); end(2)
+  replace(q,answer,'user/message',user('PLUGIN_MARKER','any-extension'))
+  start(3); addUser('VISIBLE'); assistant(3,1,text('VISIBLE_ANSWER')); end(3)
+  const view=take()
+  assert.deepEqual(view.transcript.closedRounds.map(r=>r.turn),[3])
+  const main=JSON.stringify(buildSlimMessages({view,state:{},sessionId:s.id}))
+  assert.match(main,/PLUGIN_MARKER/)
+  assert.doesNotMatch(main,/RETIRED_|REPLY_|第 [12] 轮/)
+  assert.doesNotMatch(buildCompressionMaterial(view.transcript.closedRounds).join(''),/PLUGIN_MARKER|RETIRED_|REPLY_/)
+})
+
+test('reference mirrors effective Q&A before the target only, excluding archive, base context, interim work and live input',async t=>{
+  const {user,addUser,assistant,start,end,replace,take,text}=await openSession(t)
+  start(1); addUser('ARCHIVED'); assistant(1,1,text('PAST')); const archive=end(1)
+  start(2)
+  for (const source of ['agent-instructions','skill-catalog','skill-invocation','runtime-context','extension']) addUser('HIDDEN_'+source,source)
+  const q=addUser('OLD')
+  assistant(2,1,[...text('PROGRESS'),{type:'tool-call',name:'echo',id:'c1',arguments:'{}'}])
+  assistant(2,2,text('EARLY'))
+  addUser('STEER')
+  assistant(2,3,[{type:'reasoning',text:'PRIVATE'},...text('FINAL')]);end(2)
+  start(3); addUser('TARGET'); const target=end(3)
+  start(4); addUser('FUTURE');end(4)
+  replace(q,q,'user/message',user('UPDATED'))
+  start(5);addUser('LIVE')
+  const lines=compressionHistory(take(),target.seq,archive.seq)
+  assert.deepEqual(lines.map(x=>x.turn),[2,2,2,2])
+  assert.deepEqual(lines.map(x=>x.text.split('\n').at(-1)),['UPDATED','EARLY','STEER','FINAL'])
 })
 
 test('latest upstream same-ID content, reordering and removal drive every index; unknown inserted messages are not fabricated user turns', async t=>{
@@ -181,7 +216,9 @@ test('a changed checkpoint or partial result rewrite cannot launder old read_cha
   round=transcript.byTurn.get(2)
   assert.notEqual(transcript.lookupBasis,basis)
   assert.doesNotMatch(formatCallDetail(round,round.operations.byDisplayId.get('001')),/CHECKPOINT_BEFORE/)
-  assert.match(buildCompressionMaterial(transcript.closedRounds).join(''),/CHECKPOINT_AFTER/)
+  assert.equal(transcript.byTurn.has(1),false,'a replacement containing only plugin context is not an exchange')
+  assert.match(JSON.stringify(buildSlimMessages({view:{transcript,entries},state:{},sessionId:s.id})),/CHECKPOINT_AFTER/)
+  assert.doesNotMatch(buildCompressionMaterial(transcript.closedRounds).join(''),/CHECKPOINT_AFTER/)
   assert.doesNotMatch(buildCompressionMaterial(transcript.closedRounds).join(''),/CHECKPOINT_BEFORE/)
   assert.doesNotMatch(JSON.stringify(entries.map(e=>e.message)),/CHECKPOINT_BEFORE/)
   assert.match(JSON.stringify(s.snapshotEvents()),/CHECKPOINT_BEFORE/)

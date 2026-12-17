@@ -2,7 +2,7 @@
 // declaration + recording fake model adapter. This does not touch the user's
 // profile or installation. Run with the DSH Electron executable as Node.
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -146,7 +146,10 @@ function setupProfile(root, mode) {
   cpSync(source, destination, { recursive: true })
   const modules = join(destination, 'node_modules')
   mkdirSync(modules, { recursive: true })
-  symlinkSync(PROJECT, join(modules, 'dsh-slim'), 'junction')
+  const files = JSON.parse(readFileSync(join(PROJECT, 'package.json'), 'utf8')).files
+  for (const entry of ['package.json', ...files]) {
+    cpSync(join(PROJECT, entry), join(modules, 'dsh-slim', entry), { recursive: true })
+  }
   const fake = join(root, 'fake-bundle')
   mkdirSync(fake, { recursive: true })
   const capture = join(root, 'captured.jsonl')
@@ -175,7 +178,7 @@ function setupProfile(root, mode) {
     '',
   ].join('\n'))
   writeFileSync(join(fake, 'index.js'), fakeIndex)
-  symlinkSync(fake, join(modules, FAKE_NAME), 'junction')
+  cpSync(fake, join(modules, FAKE_NAME), { recursive: true })
   const pkgPath = join(destination, 'package.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
   pkg.dsh = pkg.dsh || {}
@@ -372,12 +375,6 @@ try {
       }
     }
     if (cleanupError) {
-      // Junction-linked bundles + still-closing PTC worker processes can make
-      // Node's rmSync fail on Windows; the native directory removal handles
-      // junctions reliably once the SDK parent has exited.
-      if (process.platform === 'win32') {
-        spawnSync('cmd.exe', ['/d', '/c', 'rmdir', '/s', '/q', root], { stdio: 'ignore', timeout: 15000 })
-      }
       if (existsSync(root)) console.error('temporary SDK test directory could not be removed:', root, String(cleanupError))
     }
   }
@@ -453,9 +450,9 @@ function assertSlimCapture(records) {
   // Both real compression requests know that the final reply is already sent and see the previous memory.
   for (const call of compressions) {
     assert.equal(call.messages[0].role, 'system')
-    assert.equal(call.maxTokens, 4096, 'default summaryMaxTokens reaches the real SDK adapter boundary')
-    assert.match(messageText(call.messages[0]), /ALREADY been sent to the user/)
-    assert.match(messageText(call.messages[0]), /Never describe it as unanswered/)
+    assert.equal(call.maxTokens, null, 'respect adapter defaults instead of imposing a 4096 token ceiling')
+    assert.match(messageText(call.messages[0]), /已发送的回复无需再次作答/)
+    assert.match(messageText(call.messages[0]), /助手的建议不代表用户已决定/)
   }
   const firstInput = messageText(compressions[0].messages[1])
   assert.match(firstInput, /\[P1\] · run_code/)
@@ -464,6 +461,9 @@ function assertSlimCapture(records) {
   assert.match(firstInput, /SDK-SLIM-FIRST-FINAL/)
   assert.match(firstInput, /echo:hello-sdk-slim/)
   const secondInput = messageText(compressions[1].messages[1])
+  const reference = secondInput.split('<conversation-history>')[1].split('</conversation-history>')[0]
+  assert.match(reference, /请完成第一轮[\s\S]*SDK-SLIM-FIRST-FINAL/)
+  assert.doesNotMatch(reference, /请找回第一轮|echo:hello-sdk-slim|Slim context policy|SDK-MEMORY/)
   assert.match(secondInput, /<previous-memory>\n## 记忆\nSDK-MEMORY-1\n<\/previous-memory>/)
   assert.match(secondInput, /## 第 2 轮/)
   assert.match(secondInput, /read_tool_call|read_chat_turn/)

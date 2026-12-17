@@ -1,6 +1,8 @@
 import { captureEffective } from './effective.js'
+import { compressionHistory } from './context.js'
+import { estimateTextTokens } from './guard.js'
 import { buildCompressionMaterial, packCompressionFragments } from './history.js'
-import { buildCompressionSystemPrompt, buildCompressionUserPrompt } from './prompts.js'
+import { buildCompressionSystemPrompt, buildCompressionUserPrompt, escapeMaterial } from './prompts.js'
 import { matchesDigest, historyChangedError } from './store.js'
 
 function routeFrom(value) {
@@ -43,6 +45,7 @@ export async function collectStreamText(stream, signal) {
   const partials = new Map()
   const order = []
   let finish
+  let outputTokens
   const ensure = (index) => {
     let entry = partials.get(index)
     if (!entry) {
@@ -73,6 +76,10 @@ export async function collectStreamText(stream, signal) {
         }
         break
       }
+      case 'usage': {
+        outputTokens = chunk.usage?.outputTokens ?? outputTokens
+        break
+      }
       case 'finish': {
         finish = chunk.reason
         break
@@ -96,6 +103,7 @@ export async function collectStreamText(stream, signal) {
   if (finish?.kind === 'max-tokens') {
     const error = new Error('压缩模型输出达到长度上限，未提交不完整记忆')
     error.code = 'MAX_TOKENS'
+    error.outputTokens = outputTokens
     throw error
   }
   if (finish?.kind !== 'stop') {
@@ -180,7 +188,7 @@ export function collapseDuplicatedSummary(raw) {
   }
 }
 
-function compressorMessages({ systemPrompt, previousMemory, records, batchIndex, batchCount }) {
+function compressorMessages({ systemPrompt, history, previousMemory, records, turn, batchIndex, batchCount }) {
   return [
     {
       role: 'system',
@@ -194,7 +202,7 @@ function compressorMessages({ systemPrompt, previousMemory, records, batchIndex,
       source: { kind: 'slim-compressor' },
       content: [{
         type: 'text',
-        text: buildCompressionUserPrompt({ previousMemory, records, batchIndex, batchCount }),
+        text: buildCompressionUserPrompt({ history, previousMemory, records, turn, batchIndex, batchCount }),
       }],
     },
   ]
@@ -219,6 +227,22 @@ async function abortableDelay(ms, signal) {
 export const MAX_RECOVERY_LEVELS = 6
 const MIN_CHUNK_CHARS = 1200
 
+// The optional reference gets only the space left by the previous memory
+// and this batch. Drop complete older turns, never half of a question/reply.
+function historyWithin(lines, budget) {
+  let start = lines.length
+  while (start > 0) {
+    const turn = lines[start - 1].turn
+    let i = start
+    while (i > 0 && lines[i - 1].turn === turn) {
+      budget -= lines[--i].chars
+    }
+    if (budget < 0) break
+    start = i
+  }
+  return lines.slice(start).map(line => line.text).join('\n')
+}
+
 function failureCode(error) {
   return typeof error?.code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.code)
     ? error.code
@@ -227,11 +251,11 @@ function failureCode(error) {
 
 // Only build smaller batches when needed. Halve the actual largest batch,
 // not the model's often much larger context window.
-function nextPlan(plan, chunks, config) {
+function nextPlan(plan, chunks, outputLimit) {
   if (plan.level >= MAX_RECOVERY_LEVELS) return null
   const level = plan.level + 1
-  if (plan.maxTokens < config.compressionMaxOutputTokens) {
-    return { ...plan, level, maxTokens: Math.min(config.compressionMaxOutputTokens, plan.maxTokens * 2) }
+  if (plan.maxTokens < outputLimit) {
+    return { ...plan, level, maxTokens: Math.min(outputLimit, plan.maxTokens * 2) }
   }
   const largest = chunks.reduce((size, chunk) => Math.max(size, chunk.length), 0)
   if (largest <= MIN_CHUNK_CHARS) return null
@@ -295,31 +319,42 @@ async function compressOnce(ctl, task, signal) {
   const saved = ctl.state.compression?.retry
   let retry = matchesRetry(saved, targetSeq, route) && saved.historyDigest === historyDigest ? saved : null
 
-  let window
+  let info
   try {
-    const info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
-    window = info?.context?.contextWindow
+    info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
   } catch (error) {
     if (signal.aborted) throw abortError(signal)
     // Stream dispatch will still give a precise failure if the route is gone.
   }
-  const summaryMaxTokens = config.summaryMaxTokens
-  const systemPrompt = buildCompressionSystemPrompt(summaryMaxTokens)
-  const previousLength = previous?.summary?.length ?? 0
+  const systemPrompt = buildCompressionSystemPrompt()
+  const header = session.requestHeader?.()?.config
+  const sameRoute = header?.provider === route.provider && header?.model === route.model
+  const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
+  const window = info?.context?.contextWindow
+  const knownWindow = Number.isFinite(window) && window > 0
+  // Without a declared output budget let the adapter choose its own. The
+  // estimate below is for packing input, never a target sent to the model.
+  const room = knownWindow ? Math.floor(window * 0.9 - estimateTextTokens(systemPrompt) - 256) : Infinity
+  const previousTokens = Math.ceil(estimateTextTokens(escapeMaterial(previous?.summary ?? '')))
+  const remaining = Math.max(1, room - previousTokens)
+  const outputLimit = Math.min(config.compressionMaxOutputTokens ?? Infinity,
+    Math.max(Math.floor(remaining / 2), remaining - MIN_CHUNK_CHARS, 1))
+  const initial = preferred ?? config.compressionMaxOutputTokens
+  const historyLines = compressionHistory(view, targetSeq, ctl.state.archive?.throughSeq)
+    .map(line => ({ ...line, chars: escapeMaterial(line.text).length + 1 }))
   const fragments = buildCompressionMaterial([targetRound])
   const inputChars = fragments.reduce((sum, fragment) => sum + fragment.length, 0)
   // A fresh turn may probe an exhausted round once. Background polling and
   // reload never repeat that probe. /compact explicitly resets exhaustion.
   const attempts = retry?.exhausted ? 1 : config.compressionRetries + 1
-  let plan = retry?.plan ?? { level: 1, maxTokens: summaryMaxTokens, chunkBudget: null }
+  let plan = retry?.plan ?? { level: 1, maxTokens: initial, chunkBudget: null }
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     assertCurrent()
-    const maxTokens = Math.max(summaryMaxTokens, Math.min(plan.maxTokens, config.compressionMaxOutputTokens))
-    const computed = Number.isFinite(window) ? Math.floor((window - maxTokens - 5000) * 0.9) : 100000
-    const totalBudget = config.compressionInputChars ?? Math.max(3000, Math.min(computed, config.maxCompressionInputChars))
-    const overhead = systemPrompt.length + 4700 + Math.max(previousLength, maxTokens * 4)
-    const chunkBudget = Math.max(MIN_CHUNK_CHARS, Math.min(totalBudget - overhead, plan.chunkBudget ?? Infinity))
+    const maxTokens = plan.maxTokens ? Math.min(plan.maxTokens, outputLimit) : undefined
+    const reserve = maxTokens ?? Math.min(outputLimit, Math.max(4096, Math.ceil(previousTokens * 1.25)))
+    const inputBudget = config.compressionInputChars ?? (knownWindow ? config.maxCompressionInputChars : Math.min(100000, config.maxCompressionInputChars))
+    const chunkBudget = Math.max(MIN_CHUNK_CHARS, Math.min(inputBudget, remaining - reserve, plan.chunkBudget ?? Infinity))
     const chunks = packCompressionFragments(fragments, chunkBudget)
     if (chunks.length === 0) throw new Error('没有可送入压缩模型的新记录')
     const diagnostic = {
@@ -329,13 +364,26 @@ async function compressOnce(ctl, task, signal) {
     ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
       inputChars, maxTokens, chunkCount: chunks.length,
     })
+    let includedHistory = false
     try {
       let workingMemory = previous?.summary ?? ''
       let calls = 0
       for (let index = 0; index < chunks.length; index += 1) {
         assertCurrent() // including retries and every later chunk
+        const memoryTokens = index === 0 ? previousTokens : Math.ceil(estimateTextTokens(escapeMaterial(workingMemory)))
+        const available = Math.min(inputBudget, room - reserve - memoryTokens)
+        // A working summary can grow between batches. Repack only unsent text.
+        if (chunks[index].length > Math.max(MIN_CHUNK_CHARS, available)) {
+          const parts = packCompressionFragments([chunks[index]], Math.max(MIN_CHUNK_CHARS, available))
+          chunks.splice(index, 1, ...parts)
+          diagnostic.chunkCount = chunks.length
+        }
+        const history = plan.omitHistory ? '' : historyWithin(historyLines, available - escapeMaterial(chunks[index]).length)
+        includedHistory = Boolean(history)
         const messages = compressorMessages({
           systemPrompt,
+          history,
+          turn: targetTurn,
           previousMemory: workingMemory,
           records: chunks[index],
           batchIndex: index + 1,
@@ -345,7 +393,7 @@ async function compressOnce(ctl, task, signal) {
           provider: route.provider,
           model: route.model,
           messages,
-          maxTokens,
+          ...(maxTokens && { maxTokens }),
           sessionId: session.id,
           purpose: 'compaction',
           signal,
@@ -353,7 +401,7 @@ async function compressOnce(ctl, task, signal) {
         calls += 1
         workingMemory = cleanSummary(await collectStreamText(stream, signal))
         if (workingMemory.length === 0) throw new Error('压缩模型没有返回文本记忆')
-        if (workingMemory.length > config.maxMemoryChars) {
+        if (config.maxMemoryChars && workingMemory.length > config.maxMemoryChars) {
           throw new Error(`压缩记忆超过 ${config.maxMemoryChars} 字符上限，未提交本次结果`)
         }
       }
@@ -394,9 +442,15 @@ async function compressOnce(ctl, task, signal) {
       assertCurrent()
       lastError = error
       if (error?.code === 'MAX_TOKENS') {
-        const next = nextPlan({ ...plan, maxTokens }, chunks, config)
-        retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? plan }
+        const used = maxTokens ?? Math.min(outputLimit, error.outputTokens || reserve)
+        const current = { ...plan, maxTokens: used }
+        const next = nextPlan(current, chunks, outputLimit)
+        retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? current }
         plan = retry.plan
+      } else if (error?.code === 'CONTEXT_WINDOW_EXCEEDED') {
+        const smaller = Math.max(MIN_CHUNK_CHARS,
+          Math.floor(chunks.reduce((size, chunk) => Math.max(size, chunk.length), 0) / 2))
+        plan = { ...plan, omitHistory: true, chunkBudget: includedHistory ? plan.chunkBudget : smaller }
       }
       await recordFailure(ctl, diagnostic, error, retry)
       assertCurrent()

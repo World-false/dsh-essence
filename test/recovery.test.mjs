@@ -411,8 +411,9 @@ test('a very long live round spills old tool-result bulk to pointers, then read_
   )
   host.followup(handle.agent, '请处理一个超大的工具输出。')
   await handle.agent.whenIdle()
-  await waitFor(() => compressions === 1)
   await host.waitMemory('session-pressure-1', memory => memory?.coversThroughTurn === 1)
+  const firstBatches = compressions
+  assert.ok(firstBatches > 0)
 
   const calls = mainCalls(host)
   assert.equal(calls.length, 2)
@@ -437,8 +438,8 @@ test('a very long live round spills old tool-result bulk to pointers, then read_
   )
   host.followup(handle.agent, '请把刚才被移出上下文的大结果逐字取回。')
   await handle.agent.whenIdle()
-  await waitFor(() => compressions === 2)
-  await sleep(20)
+  await host.waitMemory('session-pressure-1', memory => memory?.coversThroughTurn === 2)
+  assert.ok(compressions > firstBatches)
   const afterRetrieval = mainCalls(host).at(-1)
   const retrievalResult = afterRetrieval.messages.at(-1)
   assert.equal(retrievalResult.role, 'tool')

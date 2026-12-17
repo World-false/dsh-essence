@@ -31,9 +31,9 @@ const CONFIG_DEFAULTS = {
   safetyTokens: 1024,
   reserveOutputTokens: undefined,
   coldStartToolsReserveTokens: 6000,
-  summaryMaxTokens: 4096,
-  compressionMaxOutputTokens: 16384,
-  maxMemoryChars: 60000,
+  summaryMaxTokens: undefined,
+  compressionMaxOutputTokens: undefined,
+  maxMemoryChars: undefined,
   compressionRetries: 1,
   compressionRetryDelayMs: 500,
   catchupBackoffMs: 15000,
@@ -65,8 +65,10 @@ export function normalizeConfig(input = {}) {
   config.safetyTokens = integerOr(config.safetyTokens, CONFIG_DEFAULTS.safetyTokens, 0)
   config.coldStartToolsReserveTokens = integerOr(config.coldStartToolsReserveTokens, CONFIG_DEFAULTS.coldStartToolsReserveTokens, 0)
   config.summaryMaxTokens = integerOr(config.summaryMaxTokens, CONFIG_DEFAULTS.summaryMaxTokens, 256)
-  config.compressionMaxOutputTokens = Math.max(config.summaryMaxTokens,
-    integerOr(config.compressionMaxOutputTokens, CONFIG_DEFAULTS.compressionMaxOutputTokens, 256))
+  config.compressionMaxOutputTokens = integerOr(config.compressionMaxOutputTokens, undefined, 256)
+  if (config.compressionMaxOutputTokens && config.summaryMaxTokens) {
+    config.compressionMaxOutputTokens = Math.max(config.summaryMaxTokens, config.compressionMaxOutputTokens)
+  }
   config.maxMemoryChars = integerOr(config.maxMemoryChars, CONFIG_DEFAULTS.maxMemoryChars, 4000)
   config.compressionRetries = integerOr(config.compressionRetries, CONFIG_DEFAULTS.compressionRetries, 0)
   config.compressionRetryDelayMs = integerOr(config.compressionRetryDelayMs, CONFIG_DEFAULTS.compressionRetryDelayMs, 0)

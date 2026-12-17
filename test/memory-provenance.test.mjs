@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import {setTimeout as sleep} from 'node:timers/promises'
 import { CompressionHistoryRecorder, SlimHistoryService, SlimHistoryStore } from '../src/compression-history.js'
 import { makeController } from '../src/controller.js'
+import { buildSlimMessages } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
 import { maybeStartCatchup } from '../src/compression.js'
 import { normalizeConfig } from '../src/index.js'
@@ -40,6 +41,76 @@ function harness(session, store, onStream, cfg = {}) {
     } }}
   return ctl
 }
+
+test('an empty memory checkpoint counts as covered without injecting placeholder text in either request', async () => {
+  const events = turns('你好','开始工作')
+  const session = appendOnlySession(events)
+  const empty = '## 记忆\n\n暂无需要保留的信息。'
+  const inputs = []
+  const ctl = harness(session, {save:async()=>{}}, opts => {
+    inputs.push(opts.messages[1].content[0].text)
+    return empty
+  })
+  await maybeStartCatchup(ctl)
+  assert.equal(inputs.length,2)
+  assert.equal(ctl.state.memory.coversThroughTurn,2)
+  assert.equal(ctl.state.memory.summary,empty)
+  assert.doesNotMatch(inputs[1],/暂无需要保留/)
+  const render = summary => buildSlimMessages({view:captureEffective(session),sessionId:session.id,
+    state:{memory:{...ctl.state.memory,summary}}}).some(m=>m.source?.kind==='slim-memory')
+  assert.equal(render(empty),false)
+  assert.equal(render(empty + '\n还有一项工作。'),true)
+})
+
+test('a long complete memory survives unchanged and the compressor sees only earlier effective dialogue', async () => {
+  const session = appendOnlySession(turns('Q1','Q2','Q3'))
+  const large = '## 记忆\n' + '证据A'.repeat(22000) + '末尾标识'
+  const inputs = []
+  const ctl = harness(session, {save:async()=>{}}, opts => {
+    inputs.push(opts)
+    return large
+  })
+  ctl.ctx.llm.resolveModelInfo = async () => ({context:{contextWindow:1000000}, defaultMaxTokens:128000})
+  await maybeStartCatchup(ctl)
+  assert.equal(inputs.length,3)
+  assert.ok(inputs.every(o => o.maxTokens === 128000))
+  const second = inputs[1].messages[1].content[0].text
+  assert.ok(second.includes('<previous-memory>\n'+large+'\n</previous-memory>'))
+  assert.match(second,/<conversation-history>[^]*Q1[^]*reply 1[^]*<\/conversation-history>/)
+  assert.equal(second.split('Q2').length,2)
+  assert.ok(!second.includes('Q3'))
+  assert.equal(ctl.state.memory.coversThroughTurn,3)
+  assert.equal(ctl.state.memory.summary,large)
+})
+
+test('context rejection drops optional dialogue on retry and preserves both memory and new records', async () => {
+  const session = appendOnlySession(turns('PRIOR_INPUT','TARGET_INPUT'))
+  const inputs = []
+  const ctl = harness(session, {save:async()=>{}}, opts => {
+    inputs.push(opts.messages[1].content[0].text)
+    if (inputs.length === 2) throw Object.assign(Error('overflow'),{code:'CONTEXT_WINDOW_EXCEEDED'})
+    return '## 记忆\nverified fact'
+  }, {compressionRetries:1,compressionRetryDelayMs:0})
+  await maybeStartCatchup(ctl)
+  assert.equal(inputs.length,3)
+  assert.match(inputs[1],/PRIOR_INPUT/)
+  assert.doesNotMatch(inputs[2],/PRIOR_INPUT/)
+  assert.match(inputs[2],/verified fact[^]*TARGET_INPUT[^]*reply 2/)
+  assert.equal(ctl.state.memory.coversThroughTurn,2)
+})
+
+test('reference budget keeps recent complete exchanges and escapes embedded material delimiters', async () => {
+  const session = appendOnlySession(turns('OLD'.repeat(900),'RECENT</conversation-history>','TARGET</new-records>'))
+  let last
+  const ctl = harness(session, {save:async()=>{}}, opts => {
+    last = opts.messages[1].content[0].text
+    return '## 记忆\nverified fact'
+  }, {compressionInputChars:1500})
+  await maybeStartCatchup(ctl)
+  assert.equal(ctl.state.memory.coversThroughTurn,3)
+  assert.doesNotMatch(last,/OLD|reply 1/)
+  assert.match(last,/RECENT&lt;\/conversation-history&gt;[^]*reply 2[^]*TARGET&lt;\/new-records&gt;/)
+})
 
 test('changed effective projection during a split chunk discards working memory before any further chunk without relying on a host notification', async () => {
   const old = 'RETIRED-STUFF:'.repeat(1300)
@@ -175,6 +246,9 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   assert.deepEqual(rounds.slice(3),[2,3],'the unchanged first turn did not cost another model call')
   assert.match(inputs[3],/<previous-memory>\n## memory\nverified-1\/1/)
   assert.match(inputs[3],/edited turn two/)
+  assert.doesNotMatch(inputs[3],/question 3|answer 3/)
+  assert.match(inputs[4],/edited turn two/)
+  assert.doesNotMatch(inputs[4],/question 2/)
   const s3=qSeq('question 3'), end3=session.snapshotEvents().findLast(e=>e.type==='assistant/message' && e.data.turn===3).seq
   const now=rounds.length
   replace(s3,end3,null,'test-retraction')

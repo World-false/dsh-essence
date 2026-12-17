@@ -361,3 +361,40 @@
 [2026-12-17T13:29:00.236Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 18352, v1.6.4). Idle timeout 300000ms.
 [2026-12-17T13:29:02.418Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
 [2026-12-17T13:29:02.423Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T13:51:12.433Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T13:51:13.625Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 16648, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T13:51:14.849Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T13:51:14.854Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T14:18:56.600Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T14:18:56.755Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 27420, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T14:18:57.379Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T14:18:57.382Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T14:51:29.499Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T14:51:30.599Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 9888, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T14:51:32.814Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T14:51:32.819Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T14:51:35.738Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T14:51:35.738Z] [CodeGraph daemon] Another daemon (pid 9888) already holds the lock; exiting.
+[2026-12-17T14:53:23.423Z] [CodeGraph MCP] Auto-synced 31 file(s) in 30664ms
+[2026-12-17T14:54:51.181Z] [CodeGraph MCP] Auto-synced 1 file(s) in 16841ms
+[2026-12-17T14:55:48.798Z] [CodeGraph MCP] Auto-synced 1 file(s) in 14511ms
+[2026-12-17T14:56:34.536Z] [CodeGraph MCP] Auto-synced 1 file(s) in 12294ms
+[2026-12-17T14:57:46.163Z] [CodeGraph MCP] Auto-synced 1 file(s) in 14601ms
+[2026-12-17T14:59:18.496Z] [CodeGraph MCP] Auto-synced 1 file(s) in 10137ms
+[2026-12-17T14:59:31.976Z] [CodeGraph MCP] Auto-synced 1 file(s) in 10846ms
+[2026-12-17T15:00:06.729Z] [CodeGraph MCP] Auto-synced 1 file(s) in 16049ms
+[2026-12-17T15:00:22.796Z] [CodeGraph MCP] Auto-synced 1 file(s) in 15716ms
+[2026-12-17T15:00:57.920Z] [CodeGraph MCP] Auto-synced 1 file(s) in 15382ms
+[2026-12-17T15:01:42.238Z] [CodeGraph MCP] Auto-synced 5 file(s) in 22793ms
+[2026-12-17T15:04:08.086Z] [CodeGraph MCP] Auto-synced 5 file(s) in 20327ms
+[2026-12-17T15:04:33.939Z] [CodeGraph MCP] Auto-synced 1 file(s) in 15573ms
+[2026-12-17T15:05:51.533Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T15:05:52.852Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 15388, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T15:05:55.674Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T15:05:55.774Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T15:05:57.107Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T15:05:57.108Z] [CodeGraph daemon] Another daemon (pid 15388) already holds the lock; exiting.
+[2026-12-17T15:07:20.575Z] [CodeGraph MCP] Auto-synced 1 file(s) in 13180ms
+[2026-12-17T15:10:20.549Z] [CodeGraph MCP] Auto-synced 1 file(s) in 14016ms
+[2026-12-17T15:10:53.352Z] [CodeGraph MCP] Auto-synced 2 file(s) in 14499ms
+[2026-12-17T15:13:09.905Z] [CodeGraph MCP] Auto-synced 3 file(s) in 19009ms

@@ -291,7 +291,7 @@ test('blank session created as PTC then switched to Slim through the real regist
   const compressions = host.compressionCalls()
   assert.equal(compressions.length, 2)
   for (const call of compressions) {
-    assert.equal(call.maxTokens, 4096, 'default summaryMaxTokens reaches the real DSH LLM adapter boundary')
+    assert.equal(call.maxTokens, undefined, 'no plugin output cap for an adapter with no advertised limit')
     assert.match(textOf(call.messages[0]), /read_chat_turn/)
     assert.match(textOf(call.messages[0]), /read_tool_call/)
   }
@@ -417,7 +417,7 @@ test('after a live switch to Slim, restart with real persistence restores the re
   assert.match(requestText, /PRESET-MEMORY-1/)
   assert.equal(textOf(request.messages.at(-1)), 'RESTART-SLIM-QUESTION-TWO')
   const compression = host.compressionCalls()[0]
-  assert.equal(compression.maxTokens, 4096)
+  assert.equal(compression.maxTokens, undefined)
   assert.match(textOf(compression.messages[1]), /<previous-memory>\n## 记忆\nPRESET-MEMORY-1\n<\/previous-memory>/)
 })
 

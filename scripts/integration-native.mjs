@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -20,7 +20,7 @@ const pkg = p => JSON.parse(readFileSync(p,'utf8'))
 const version = pkg(join(install,'package.json')).version
 assert.equal(version, '0.3.0-rc.3', 'these tests target the published rc.3 SDK')
 const sdkResolve = createRequire(join(install,'package.json'))
-const root = realpathSync(mkdtempSync(join(process.env.DSH_TEST_TMPDIR || repo,'.native-sdk-')))
+const root = realpathSync.native(mkdtempSync(join(process.env.DSH_TEST_TMPDIR || repo,'.native-sdk-')))
 const file = join(root,'capture.jsonl'), work = join(root,'work'), home = join(root,'dsh-home')
 const keep = process.argv.includes('--keep')
 const stateDir = join(home,'storages','dsh-slim','sessions')
@@ -46,20 +46,20 @@ function setup() {
   const profile = join(home,'profiles','compat')
   cpSync(join(home,'profiles','sdk-preset'),profile,{recursive:true})
   mkdirSync(join(profile,'node_modules'),{recursive:true})
-  symlinkSync(repo,join(profile,'node_modules','dsh-slim'),'junction')
+  const bundle = join(profile,'node_modules','dsh-slim')
+  for (const entry of ['package.json', ...pkg(join(repo,'package.json')).files]) {
+    cpSync(join(repo,entry),join(bundle,entry),{recursive:true})
+  }
   const pkgPath = join(profile,'package.json'), config = pkg(pkgPath)
   config.dsh.profile.bundles.push('dsh-slim')
   writeFileSync(pkgPath,JSON.stringify(config))
   // Give the companion the *same* released package instances as the CLI, also
   // when dependencies are hoisted under pnpm or bundled into a desktop install.
-  const fixture = join(root,'fixture')
-  mkdirSync(join(fixture,'node_modules','@deepseek-ai'),{recursive:true})
-  for (const name of ['dsh-llm','dsh-tools','dsh-session']) {
-    const packagePath = sdkResolve.resolve('@deepseek-ai/' + name + '/package.json')
-    symlinkSync(dirname(packagePath),join(fixture,'node_modules','@deepseek-ai',name),'junction')
-  }
-  const companion = join(fixture,'companion.mjs')
-  copyFileSync(join(repo,'scripts','fixtures','native-companion.mjs'),companion)
+  // A Windows junction cannot point inside Electron's virtual app.asar.
+  const companion = join(root,'companion.mjs')
+  const fixture = readFileSync(join(repo,'scripts','fixtures','native-companion.mjs'),'utf8')
+  writeFileSync(companion,fixture.replace(/from '(@deepseek-ai\/dsh-[\w-]+)'/g,
+    (_, name) => 'from ' + JSON.stringify(pathToFileURL(sdkResolve.resolve(name)).href)))
   writeFileSync(join(profile,'cordis.patch.yml'), [
     '- id: agent-preset-registry','  config:','    default: slim',
     '- insert:', '    - id: native-test-companion','      name: ' + JSON.stringify(companion.replaceAll('\\','/')), '',
@@ -126,7 +126,7 @@ const state = (id,turn) => eventually('saved memory for ' + id + '/'+turn, () =>
 const run = (id,txt) => instance.prompt(id,txt)
 const output = r => {
   const tool = r.messages.findLast(m=>m.role==='tool')
-  assert.ok(tool && tool.isError !== true,'expected a successful real PTC result')
+  assert.ok(tool && tool.isError !== true,'expected a successful real PTC result: '+JSON.stringify(tool?.content)?.slice(0,450))
   const text = tool.content.map(b=>b.text??'').join('\n')
   assert.doesNotMatch(text,/is not a function|SyntaxError|unknown tool "run_code"|Unhandled exception/)
   return text
@@ -330,6 +330,15 @@ try {
   if (failures.length && instance?.stderr) console.error(instance.stderr.slice(-2500))
   try {await instance?.close()} finally {
     if(keep) console.log('Isolated fixture retained: '+root)
-    else rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100})
+    else {
+      // DSH marks image objects read-only. Windows refuses to unlink them.
+      const objects = join(home,'attachments','v1','objects')
+      if (process.platform === 'win32' && existsSync(objects)) {
+        for (const file of readdirSync(objects,{recursive:true,withFileTypes:true})) {
+          if (file.isFile()) chmodSync(join(file.parentPath,file.name),0o600)
+        }
+      }
+      rmSync(root,{recursive:true,force:true,maxRetries:8,retryDelay:150})
+    }
   }
 }

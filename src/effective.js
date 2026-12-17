@@ -298,7 +298,9 @@ function keepRound(round) {
   if (round.endReason?.kind === 'aborted' || round.endReason?.kind === 'interrupted') {
     return users.length > 1 || (users.length > 0 && round.dispatched)
   }
-  return users.length > 0 || round.events.some(e => e.replacesDialogue && meaningful(e.data.content))
+  // A replacement consisting solely of plugin context stays in the native
+  // request. It does not by itself constitute a user turn to remember.
+  return users.length > 0
 }
 
 /** Native request order plus a narrower, provenance-checked index for Slim. */
