@@ -321,3 +321,190 @@ test('active /compact persists across restart and invalidates on native retracti
   assert.match(afterEdit, /被改写后的第一轮问题。/)
   assert.equal(store.load(sessionId).compaction, null)
 })
+
+test('active /compact follows DSH runMaintenance: rejects while busy, queues messages without mid-turn prefix flip, and handles agent.cancel', async t => {
+  const dir = tempDir(t, 'dsh-slim-active-maint-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  const compactStarted = Promise.withResolvers()
+  const compactGate = Promise.withResolvers()
+  let holdActive = false
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      if (holdActive) {
+        compactStarted.resolve()
+        await Promise.race([
+          compactGate.promise,
+          new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+        ])
+      }
+      return { kind: 'text', text: '## 历史摘要\nMAINT-SUMMARY-1-2' }
+    }
+    return { kind: 'text', text: '## 记忆\nAUTO-MEM' }
+  }
+
+  const sessionId = 'session-active-maint'
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  // Turn 1 normal
+  host.adapter.pending.push({ kind: 'text', text: '第一轮答复。' })
+  host.followup(handle.agent, '第一轮提问。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 1)
+
+  // Turn 2 blocked in-flight -> /compact must be rejected as busy
+  const turn2Gate = Promise.withResolvers()
+  const turn2Entered = Promise.withResolvers()
+  host.adapter.handler = async () => {
+    turn2Entered.resolve()
+    await turn2Gate.promise
+    return { kind: 'text', text: '第二轮答复。' }
+  }
+  host.followup(handle.agent, '第二轮提问。')
+  await turn2Entered.promise
+  const busyRes = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(busyRes.result.kind, 'error')
+  assert.match(busyRes.result.text, /正在运行|主动压缩/)
+  turn2Gate.resolve()
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 2)
+
+  // Start /compact while idle and hold it; send Turn 3 while /compact is running
+  holdActive = true
+  const compactPromise = host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  await compactStarted.promise
+
+  const callsBeforeTurn3 = mainCalls(host).length
+  host.adapter.pending.push({
+    kind: 'tool-call',
+    calls: [{ id: 'tc-maint', name: 'echo', arguments: '{"text":"maint"}' }],
+  })
+  host.adapter.pending.push({ kind: 'text', text: '第三轮答复。' })
+  host.followup(handle.agent, '第三轮提问。')
+  // Turn 3 must NOT start while /compact is still in maintenance
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(mainCalls(host).length, callsBeforeTurn3, 'user turn must wait until /compact finishes')
+
+  compactGate.resolve()
+  const compactRes = await compactPromise
+  assert.equal(compactRes.result.kind, 'success')
+  await handle.agent.whenIdle()
+
+  const turn3Calls = mainCalls(host).slice(callsBeforeTurn3)
+  assert.equal(turn3Calls.length, 2, 'Turn 3 should have step 1 (tool call) and step 2 (final reply)')
+  for (const call of turn3Calls) {
+    const body = contentsOf(call)
+    assert.match(body, /\[Slim 历史摘要 · 已覆盖至第 2 轮\]/)
+    assert.match(body, /MAINT-SUMMARY-1-2/)
+    assert.doesNotMatch(body, /第一轮提问。/)
+  }
+
+  // Verify agent.cancel() cleanly cancels in-flight /compact
+  await host.waitMemory(sessionId, 3)
+  const cancelStarted = Promise.withResolvers()
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      cancelStarted.resolve()
+      await new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('agent-cancelled')), { once: true }))
+    }
+    return { kind: 'text', text: '## 记忆\nAUTO' }
+  }
+  const cancelPromise = host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  await cancelStarted.promise
+  handle.agent.cancel({ kind: 'user' })
+  const cancelRes = await cancelPromise
+  assert.equal(cancelRes.result.kind, 'error')
+  assert.match(cancelRes.result.text, /已取消/)
+  assert.equal(new SlimStore(dir).load(sessionId).compaction.coversThroughTurn, 2)
+})
+
+test('active /compact takeover failure recovers superseded auto-compression, while user cancel does not restart it', async t => {
+  const dir = tempDir(t, 'dsh-slim-takeover-recover-')
+  const store = new SlimStore(dir)
+  const host = await createHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+  })
+  t.after(async () => { await host.dispose() })
+
+  let autoAttempt = 0
+  let holdAuto = false
+  let activeMode = 'fail'
+  let autoStarted = Promise.withResolvers()
+  let activeStarted = Promise.withResolvers()
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeStarted.resolve()
+      if (activeMode === 'fail') {
+        const err = new Error('simulated active failure')
+        err.code = 'PROVIDER_ERROR'
+        throw err
+      }
+      if (activeMode === 'cancel') {
+        await new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }))
+      }
+      return { kind: 'text', text: '## 历史摘要\nOK' }
+    }
+    autoAttempt += 1
+    if (holdAuto) {
+      holdAuto = false
+      autoStarted.resolve()
+      await new Promise((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error('superseded')), { once: true }))
+    }
+    return { kind: 'text', text: `## 记忆\nRECOVERED-AUTO-${autoAttempt}` }
+  }
+
+  const sessionId = 'session-takeover-recover'
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  // Turn 1 succeeds normally
+  host.adapter.pending.push({ kind: 'text', text: '第一轮完成。' })
+  host.followup(handle.agent, '第一轮。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 1)
+
+  // Turn 2 auto-compression is held in-flight; /compact takes over and FAILS -> Turn 2 auto must automatically recover
+  holdAuto = true
+  autoStarted = Promise.withResolvers()
+  activeMode = 'fail'
+  host.adapter.pending.push({ kind: 'text', text: '第二轮完成。' })
+  host.followup(handle.agent, '第二轮。')
+  await handle.agent.whenIdle()
+  await autoStarted.promise
+
+  const failRes = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(failRes.result.kind, 'error')
+  assert.match(failRes.result.text, /主动压缩失败/)
+
+  // Without sending any new user message, Turn 2 auto-compression must automatically resume and commit
+  await host.waitMemory(sessionId, 2)
+  assert.equal(store.load(sessionId).memory?.coversThroughTurn, 2)
+  assert.match(store.load(sessionId).memory?.summary ?? '', /RECOVERED-AUTO/)
+
+  // Turn 3 auto-compression is held in-flight; /compact takes over and USER CANCELS -> Turn 3 auto must NOT auto-restart
+  holdAuto = true
+  autoStarted = Promise.withResolvers()
+  activeStarted = Promise.withResolvers()
+  activeMode = 'cancel'
+  host.adapter.pending.push({ kind: 'text', text: '第三轮完成。' })
+  host.followup(handle.agent, '第三轮。')
+  await handle.agent.whenIdle()
+  await autoStarted.promise
+
+  const attemptsBeforeCancel = autoAttempt
+  const abort = new AbortController()
+  const cancelPromise = host.ctx.commands.execute(handle.agent, '/compact', [], abort.signal)
+  await activeStarted.promise
+  abort.abort()
+  await assert.rejects(cancelPromise, error => error?.name === 'AbortError')
+
+  await new Promise(r => setTimeout(r, 80))
+  assert.equal(autoAttempt, attemptsBeforeCancel, 'user-cancelled /compact must not automatically restart superseded auto-compression')
+  assert.equal(store.load(sessionId).memory?.coversThroughTurn, 2)
+})

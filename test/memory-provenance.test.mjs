@@ -6,7 +6,7 @@ import { CompressionHistoryRecorder, SlimHistoryService, SlimHistoryStore } from
 import { makeController } from '../src/controller.js'
 import { buildSlimMessages } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
-import { maybeStartCatchup, runActiveCompaction } from '../src/compression.js'
+import { enqueueTurnCompression, maybeStartCatchup, runActiveCompaction } from '../src/compression.js'
 import { normalizeConfig } from '../src/index.js'
 import { effectiveDigests, emptyState, SlimStore } from '../src/store.js'
 import { appendOnlySession } from './helpers/memory-fixture.mjs'
@@ -336,4 +336,83 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
     assert.deepEqual(rounds.slice(before),[1,2],defect+' checkpoint must restart at the first safe source')
     assert.ok(inputs.slice(before).every(input=>!input.includes('FORGED_SIDECAR_BODY')))
   }
+})
+
+test('pending auto-compression queued during active compaction drains automatically on completion', async () => {
+  const events = turns('ONE_USER')
+  const session = appendOnlySession(events)
+  const activeStarted = Promise.withResolvers()
+  const activeGate = Promise.withResolvers()
+  const autoDone = Promise.withResolvers()
+  const ctl = harness(session, { save: async () => true }, async opts => {
+    if (opts.messages[1].source.kind === 'slim-active-compaction') {
+      activeStarted.resolve()
+      await activeGate.promise
+      return '## 历史摘要\n第一轮摘要'
+    }
+    autoDone.resolve()
+    return '## 记忆\n第二轮自动记忆'
+  })
+  ctl.detached = new AbortController()
+
+  const activePromise = runActiveCompaction(ctl)
+  await activeStarted.promise
+
+  // Simulate a new closed round arriving and queueing while active compaction is in flight
+  const base = events.length
+  events.push(
+    { type: 'turn/start', data: { turn: 2 }, seq: base },
+    { type: 'user/message', data: { role: 'user', id: 'u2', source: { kind: 'user' }, content: [{ type: 'text', text: 'TWO_USER' }] }, seq: base + 1 },
+    { type: 'assistant/message', data: { turn: 2, step: 1, message: { role: 'assistant', id: 'a2', source: { kind: 'model', provider: 'fake', model: 'f' }, content: [{ type: 'text', text: 'reply 2' }] } }, seq: base + 2 },
+    { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } }, seq: base + 3 },
+  )
+  assert.equal(enqueueTurnCompression(ctl, 2, base + 3), null)
+  assert.equal(ctl.worker.queue.length, 1)
+
+  activeGate.resolve()
+  await activePromise
+  await autoDone.promise
+  await ctl.worker.running
+  assert.equal(ctl.state.compaction?.coversThroughTurn, 1)
+  assert.equal(ctl.state.memory?.coversThroughTurn, 2)
+})
+
+test('active takeover failure respects retry exhaustion and catchup backoff without infinite retries', async () => {
+  const events = turns('ONE_USER')
+  const session = appendOnlySession(events)
+  const autoStarted = Promise.withResolvers()
+  let autoCalls = 0
+  const ctl = harness(session, { save: async () => true }, async opts => {
+    if (opts.messages[1].source.kind === 'slim-active-compaction') {
+      const err = new Error('active boom')
+      err.code = 'PROVIDER_ERROR'
+      throw err
+    }
+    autoCalls += 1
+    autoStarted.resolve()
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+    return 'aborted'
+  }, { catchupBackoffMs: 60000 })
+  ctl.detached = new AbortController()
+
+  const pending = maybeStartCatchup(ctl, { ignoreThrottle: true })
+  await autoStarted.promise
+  // Simulate an exhausted retry state already recorded for turn 1 before active compaction fails
+  const endSeq = events.at(-1).seq
+  ctl.state.compression.retry = {
+    targetTurn: 1,
+    targetSeq: endSeq,
+    historyDigest: ctl.digests().get(endSeq),
+    provider: 'fake',
+    model: 'f',
+    exhausted: true,
+    plan: { level: 6 },
+  }
+  ctl.worker.lastFailureAt = Date.now()
+
+  await assert.rejects(runActiveCompaction(ctl), /active boom/)
+  await pending
+  await sleep(40)
+  assert.equal(autoCalls, 1, 'exhausted/backed-off catch-up task must not be re-enqueued after active failure')
+  assert.equal(ctl.worker.queue.length, 0)
 })

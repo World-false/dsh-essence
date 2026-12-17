@@ -297,7 +297,10 @@ export function apply(ctx, inputConfig = {}) {
             text: `已完成主动压缩，历史摘要已覆盖至第 ${result.coversThroughTurn} 轮；后续对话将基于该摘要继续，自动压缩记忆将从下一轮重新累积，原始对话与工具记录完整保留。`,
           }
         } catch (error) {
-          if (signal.aborted) {
+          if (error?.code === 'AGENT_BUSY') {
+            return { kind: 'error', text: '当前对话正在运行或已有主动压缩正在执行，请等待当前操作完成后再执行 /compact。' }
+          }
+          if (signal.aborted || error?.code === 'CANCELLED' || error?.name === 'AbortError') {
             return { kind: 'error', text: '主动压缩已取消，原有历史摘要、有效记忆和历史问答原文均保留，可以继续对话。' }
           }
           const compactionTurn = ctl.state.compaction?.coversThroughTurn

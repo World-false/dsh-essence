@@ -110,9 +110,11 @@ export function apply(ctx) {
       await handle.agent.whenIdle()
       record({kind:'rewind',id:childId, origin:handle.agent.session.header.origin, parent:handle.agent.session.header.parentSession})
     } else if (trigger === 'COMPAT:RUN_COMPACT') {
-      const cmdRes = await (agent.ctx.get?.('commands') ?? ctx.commands).execute(agent, '/compact', [], new AbortController().signal)
-      record({kind:'compact-command', id:s.id, result:cmdRes?.result})
       agent.cancel({kind:'user'})
+      void agent.whenIdle().then(async () => {
+        const cmdRes = await (agent.ctx.get?.('commands') ?? ctx.commands).execute(agent, '/compact', [], new AbortController().signal)
+        record({kind:'compact-command', id:s.id, result:cmdRes?.result})
+      })
       return next()
     } else if (trigger === 'COMPAT:PROJECT') {
       const seq = find(s,'COMPAT:IMAGE_SOURCE'), event = s.snapshotEvents()[seq]

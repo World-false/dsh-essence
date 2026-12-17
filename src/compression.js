@@ -539,32 +539,85 @@ async function compressOnce(ctl, task, signal) {
  * latest valid auto-memory + any uncovered closed turns' full work records
  * into one fixed historical summary covering through the latest closed round.
  */
+function activeCancelledError(signal) {
+  const base = abortError(signal)
+  if (base.name === 'AbortError' && base.code === 'CANCELLED') return base
+  const error = new Error(base.message || 'compression aborted', { cause: base })
+  error.name = 'AbortError'
+  error.code = 'CANCELLED'
+  return error
+}
+
+function canRecoverSupersededTask(ctl, view, task) {
+  if (!task || !Number.isInteger(task.targetSeq) || !Number.isInteger(task.targetTurn)) return false
+  if (memoryCovers(ctl, task.targetSeq)) return false
+  if (!view.transcript.closedRounds.some(round => round.turn === task.targetTurn && round.endSeq === task.targetSeq)) {
+    return false
+  }
+  const retry = ctl.state.compression?.retry
+  if (task.reason !== 'manual' && retry?.exhausted &&
+    matchesRetry(retry, task.targetSeq, resolveCompressionRoute(ctl.session, ctl.config, view, task.targetSeq))) {
+    return false
+  }
+  if (task.reason !== 'turn' && task.reason !== 'manual' &&
+    Date.now() - ctl.worker.lastFailureAt < ctl.config.catchupBackoffMs) {
+    return false
+  }
+  return true
+}
+
+function resumeAutoCompressionAfterActive(ctl, supersededTask) {
+  if (ctl.disposed || ctl.compacting) return
+  const view = ctl.view()
+  ctl.refresh(view)
+  const validSeqs = new Set(view.transcript.closedRounds.map(round => round.endSeq))
+  ctl.worker.queue = ctl.worker.queue.filter(item =>
+    validSeqs.has(item.targetSeq) && !memoryCovers(ctl, item.targetSeq))
+  if (supersededTask && canRecoverSupersededTask(ctl, view, supersededTask)) {
+    enqueueTask(ctl, supersededTask)
+  }
+  if (ctl.worker.queue.length > 0) {
+    startWorker(ctl)
+  }
+}
+
 export async function runActiveCompaction(ctl, signal) {
   if (ctl.disposed) throw new Error('Slim 会话已关闭，无法执行主动压缩')
-  if (ctl.compacting) throw new Error('已有主动压缩正在执行，请等待当前操作完成')
-  const { config, session, ctx, logger } = ctl
-  const activeController = new AbortController()
-  ctl.activeAbort = activeController
-  const combinedSignal = signal
-    ? AbortSignal.any([signal, ctl.detached.signal, activeController.signal])
-    : AbortSignal.any([ctl.detached.signal, activeController.signal])
+  if (ctl.compacting) {
+    throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
+  }
+  if (signal?.aborted) throw activeCancelledError(signal)
 
-  const run = (async () => {
-    // Stop any in-flight automatic worker cleanly before reading state so it
-    // cannot race with active compaction. Active compaction never depends on
-    // automatic compression succeeding.
-    if (ctl.worker.running) {
-      const supersede = Object.assign(new Error('active compaction started'), { code: 'ACTIVE_COMPACTION' })
-      ctl.worker.abort?.abort(supersede)
-      await Promise.race([
-        ctl.worker.running.catch(() => {}),
-        new Promise((_, reject) => {
-          if (combinedSignal.aborted) reject(abortError(combinedSignal))
-          else combinedSignal.addEventListener('abort', () => reject(abortError(combinedSignal)), { once: true })
-        }),
-      ])
-    }
-    if (combinedSignal.aborted) throw abortError(combinedSignal)
+  const execute = (operationSignal) => {
+    const { config, session, ctx, logger } = ctl
+    const activeController = new AbortController()
+    ctl.activeAbort = activeController
+    const combinedSignal = operationSignal
+      ? AbortSignal.any([operationSignal, ctl.detached.signal, activeController.signal])
+      : AbortSignal.any([ctl.detached.signal, activeController.signal])
+
+    let supersededTask = null
+    let failed = false
+    let cancelled = false
+
+    const run = (async () => {
+      try {
+        // Stop any in-flight automatic worker cleanly before reading state so it
+        // cannot race with active compaction. Active compaction never depends on
+        // automatic compression succeeding.
+        if (ctl.worker.running) {
+          if (ctl.worker.current) supersededTask = { ...ctl.worker.current }
+          const supersede = Object.assign(new Error('active compaction started'), { code: 'ACTIVE_COMPACTION' })
+          ctl.worker.abort?.abort(supersede)
+          await Promise.race([
+            ctl.worker.running.catch(() => {}),
+            new Promise((_, reject) => {
+              if (combinedSignal.aborted) reject(activeCancelledError(combinedSignal))
+              else combinedSignal.addEventListener('abort', () => reject(activeCancelledError(combinedSignal)), { once: true })
+            }),
+          ])
+        }
+        if (combinedSignal.aborted) throw activeCancelledError(combinedSignal)
 
     const view = ctl.view()
     const { transcript } = view
@@ -706,7 +759,7 @@ export async function runActiveCompaction(ctl, signal) {
     } catch (error) {
       if (combinedSignal.aborted || ctl.disposed) {
         ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active')
-        throw abortError(combinedSignal)
+        throw activeCancelledError(combinedSignal)
       }
       ctl.history?.failAttempt(targetTurn, targetSeq, error, true, {
         kind: 'active', inputChars, maxTokens, chunkCount: 1,
@@ -714,13 +767,45 @@ export async function runActiveCompaction(ctl, signal) {
       logger.warn?.(`dsh-slim: active compaction failed turn=${targetTurn} code=${failureCode(error)} inputChars=${inputChars}`)
       throw error
     }
-  })().finally(() => {
-    if (ctl.compacting === run) ctl.compacting = null
-    if (ctl.activeAbort === activeController) ctl.activeAbort = null
-  })
+      } catch (error) {
+        if (combinedSignal.aborted || ctl.disposed) {
+          cancelled = true
+          throw activeCancelledError(combinedSignal)
+        }
+        failed = true
+        throw error
+      }
+    })().finally(() => {
+      if (ctl.compacting === run) ctl.compacting = null
+      if (ctl.activeAbort === activeController) ctl.activeAbort = null
+      if (ctl.disposed || cancelled || combinedSignal.aborted) return
+      resumeAutoCompressionAfterActive(ctl, failed ? supersededTask : null)
+    })
 
-  ctl.compacting = run
-  return run
+    ctl.compacting = run
+    return run
+  }
+
+  if (typeof ctl.agent?.runMaintenance === 'function') {
+    let maintenancePromise
+    try {
+      maintenancePromise = ctl.agent.runMaintenance(async (agentSignal) => {
+        const operationSignal = signal
+          ? AbortSignal.any([agentSignal, signal])
+          : agentSignal
+        if (operationSignal.aborted) throw activeCancelledError(operationSignal)
+        return await execute(operationSignal)
+      })
+    } catch (error) {
+      throw Object.assign(
+        new Error('当前对话正在运行或已有主动压缩正在执行，请等待当前操作完成后再执行 /compact'),
+        { code: 'AGENT_BUSY', cause: error },
+      )
+    }
+    return maintenancePromise
+  }
+
+  return execute(signal)
 }
 
 function memoryCovers(ctl, targetSeq) {
