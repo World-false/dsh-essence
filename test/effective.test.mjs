@@ -189,7 +189,7 @@ test('withdrawn text cannot reenter from a free-form turn-end diagnostic, and an
   start(2);addUser('ACTUAL_DATE: 2026-01-02');end(2)
   const {transcript}=take()
   const mat=buildCompressionMaterial(transcript.closedRounds).join('')
-  assert.match(mat,/VISIBLE_PREFIX/); assert.match(mat,/被扩展中止/); assert.match(mat,/ACTUAL_DATE: 2026-01-02/)
+  assert.match(mat,/VISIBLE_PREFIX/); assert.match(mat,/aborted by hook/); assert.match(mat,/ACTUAL_DATE: 2026-01-02/)
   assert.doesNotMatch(mat,/NO_CLOCK_IN_HISTORY|WITHDRAWN_IN_DIAGNOSTIC/)
   assert.doesNotMatch(formatTurnOverview(transcript.byTurn.get(1)),/NO_CLOCK_IN_HISTORY|WITHDRAWN_IN_DIAGNOSTIC/)
 })

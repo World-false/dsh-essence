@@ -14,9 +14,9 @@ const end = '<!-- END COMPRESSION PROMPT -->'
 const from = readme.indexOf(start)
 const to = readme.indexOf(end)
 if (from < 0 || to < from) throw new Error('README compression prompt markers are missing')
-const historySummary = '…第 1～30 轮固定历史摘要…'
+const historySummary = '…Fixed historical summary through turn 30…'
 const history = '…第 31 轮用户原话和助手已发送的回复，带轮次标签…'
-const previousMemory = '…第 31 轮结束后的有效工作记忆…'
+const previousMemory = '…Working memory through turn 31…'
 const records = '…第 32 轮的用户输入、工具调用和结果、进度与已发送回复…'
 const automatic = buildCompressionUserPrompt({
   historySummary, history, previousMemory, records,

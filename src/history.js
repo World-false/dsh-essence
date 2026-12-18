@@ -1,4 +1,5 @@
 import {
+  compressionEndReason,
   describeEndReason,
   finalAssistantEvent,
   formatResultBlocks,
@@ -8,7 +9,6 @@ import {
 } from './events.js'
 import {
   resultContentOfRecord,
-  resultTextOfRecord,
   singleLine,
   spillInfoForContent,
   statusHint,
@@ -228,12 +228,17 @@ function trimSurrogatePair(text, end, total) {
 }
 
 function compressionArgs(record) {
-  if (record.validJson === false) return `原始参数（非法 JSON，原样保留）：\n${record.rawArguments}`
+  if (record.validJson === false) return `Raw arguments (invalid JSON):\n${record.rawArguments}`
   try {
     return JSON.stringify(record.arguments, null, 2)
   } catch {
     return String(record.rawArguments ?? '')
   }
+}
+
+function compressionResult(record) {
+  const content = resultContentOfRecord(record)
+  return content === undefined ? undefined : formatResultBlocks(content, { compression: true })
 }
 
 function normalizedResultForComparison(text) {
@@ -257,7 +262,7 @@ function findExactWrapperChildResultDuplicates(round) {
     // requiring a wrapper parent here excluded every real PTC entry.
     if (!record.isWrapper) continue
     if (record.resultEvent === undefined) continue
-    const normalized = normalizedResultForComparison(resultTextOfRecord(record))
+    const normalized = normalizedResultForComparison(compressionResult(record))
     if (normalized.length === 0) continue
     wrappers.set(record.displayId, normalized)
   }
@@ -266,7 +271,7 @@ function findExactWrapperChildResultDuplicates(round) {
     if (!parent?.isWrapper || record.isWrapper || record.resultEvent === undefined) continue
     const wrapperText = wrappers.get(parent.displayId)
     if (wrapperText === undefined) continue
-    const normalized = normalizedResultForComparison(resultTextOfRecord(record))
+    const normalized = normalizedResultForComparison(compressionResult(record))
     if (normalized.length > 0 && normalized === wrapperText) {
       duplicates.set(record.displayId, parent.displayId)
     }
@@ -283,42 +288,41 @@ export function buildCompressionMaterial(rounds) {
   for (const round of rounds) {
     const { items, finalEvent, closed } = timelineForRound(round)
     const duplicateResults = findExactWrapperChildResultDuplicates(round)
-    fragments.push(`## 第 ${round.turn} 轮\n状态：${closed ? describeEndReason(round.endReason) : '尚未结束'}\n`)
+    fragments.push(`## Turn ${round.turn}\nStatus: ${closed ? compressionEndReason(round.endReason) : 'in progress'}\n`)
     for (const item of items) {
       if (item.kind === 'user') {
-        fragments.push(`${item.first ? '### 用户原话（用户真实输入，原样保留）' : '### 用户追加原话（本轮进行中追加，原样保留）'}\n${textOf(item.message) || '（无文本；可能只有附件）'}\n`)
+        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${textOf(item.message) || '(No text, possibly attachments only)'}\n`)
       } else if (item.kind === 'replacement-context') {
-        fragments.push(`### 原生替换上下文（不是用户原话）\n${formatResultBlocks(item.message.content)}\n`)
+        fragments.push(`### Native replacement context (not user text)\n${formatResultBlocks(item.message.content, { compression: true })}\n`)
       } else if (item.kind === 'interim') {
-        fragments.push(`### 助手中途汇报（已发送给用户；不是待发送草稿）\n${textOf(item.message)}\n`)
+        fragments.push(`### Assistant progress (delivered, not a draft)\n${textOf(item.message)}\n`)
       } else if (item.kind === 'prior-reply') {
-        fragments.push(`### 助手先行回复（已发送给用户；不是最终回复，同一轮随后继续）\n${textOf(item.message)}\n`)
+        fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${textOf(item.message)}\n`)
       } else if (item.kind === 'operation') {
         const record = item.record
-        const resultText = resultTextOfRecord(record)
+        const resultText = compressionResult(record)
         const duplicateOf = duplicateResults.get(record.displayId)
         const resultSection = duplicateOf !== undefined
-          ? `返回结果：与上方 [${duplicateOf}] 的返回结果完全相同（仅统一换行并去掉首尾空白），此处只引用一次，不重复正文；原记录未改动。`
-          : (resultText === undefined ? '（没有保存到结束记录；调用结果未知）' : (resultText || '（空内容）'))
+          ? `Same result as [${duplicateOf}] above after normalizing line endings and trimming outer whitespace. Original record unchanged.`
+          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText || '(Empty)'))
         fragments.push([
-          `### 工具调用 [${record.displayId}] · ${record.name}`,
-          `状态：${record.statusLabel}${record.error?.code ? `（${record.error.code}）` : ''}`,
-          `说明：${summarizeInvocation(record)}`,
-          '调用参数：',
+          `### Tool call [${record.displayId}] · ${record.name}`,
+          `Status: ${record.status}${record.error?.code ? ` (${record.error.code})` : ''}`,
+          'Arguments:',
           compressionArgs(record),
-          '返回结果（会话保存内容）：',
+          'Recorded result:',
           resultSection,
           '',
         ].join('\n'))
       } else if (item.kind === 'final') {
         const abnormal = round.endReason?.kind !== 'completed'
-        fragments.push(`${abnormal ? '### 助手最后已发送内容（本轮未正常完成；已发送给用户）' : '### 助手最终回复（已经发送给用户；不要再次发送或重新作答）'}\n${textOf(item.message)}\n`)
+        fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${textOf(item.message)}\n`)
       }
     }
     if (!finalEvent) {
       fragments.push(closed
-        ? '### 本轮结束状态\n本轮没有保存到最终助手回复，不能视为已经回答完成。\n'
-        : '### 当前记录结尾\n本轮仍在进行中。\n')
+        ? '### End of turn\nNo final reply recorded. Do not assume completion.\n'
+        : '### End of available records\nTurn still in progress.\n')
     }
   }
   return fragments
@@ -337,7 +341,7 @@ export function createCompressionQueue(fragments) {
 }
 
 function takeFragmentPrefix(text, part, maxChars) {
-  const suffix = `\n（同一段材料续，第 ${part} 片）\n`
+  const suffix = `\n(continued, part ${part})\n`
   let cut = maxChars - suffix.length
   const newline = text.lastIndexOf('\n', cut - 1)
   if (newline >= Math.floor(cut * 0.5)) cut = newline + 1

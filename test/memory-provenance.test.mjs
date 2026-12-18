@@ -265,7 +265,7 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   const session = handle.agent.session, inputs = [], rounds = []
   host.adapter.compressionHandler = async opts => {
     const input = opts.messages[1].content[0].text
-    const turn = Number(input.match(/^## 第 (\d+) 轮$/m)?.[1])
+    const turn = Number(input.match(/^## Turn (\d+)$/m)?.[1])
     inputs.push(input); rounds.push(turn)
     return {kind:'text',text:'## memory\nverified-' + turn + '/' + inputs.length}
   }

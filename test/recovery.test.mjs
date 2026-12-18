@@ -84,17 +84,17 @@ test('compression failure preserves old memory and Q&A; the next normal round re
 
   await host.waitMemory('session-fail-1', memory => memory?.coversThroughTurn === 2)
   const retryInput = textOf(compressionCalls[1].messages[1])
-  assert.match(retryInput, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
-  assert.match(retryInput, /## 第 1 轮/)
+  assert.match(retryInput, /<previous-memory>\n\(No previous memory.\)/)
+  assert.match(retryInput, /## Turn 1/)
   assert.match(retryInput, /第一轮回答保留。/)
-  assert.equal(retryInput.includes('## 第 2 轮'), false, 'the failed round is retried alone, never merged with the later round')
+  assert.equal(retryInput.includes('## Turn 2'), false, 'the failed round is retried alone, never merged with the later round')
   assert.equal(retryInput.includes('第二轮回答。'), false)
   assert.equal(compressionCalls.length, 3, 'round 2 is a separate task after the round-1 catch-up commits')
   const secondRoundInput = textOf(compressionCalls[2].messages[1])
   assert.match(secondRoundInput, /<previous-memory>\n## 记忆\nMEMORY-2/)
-  assert.match(secondRoundInput, /## 第 2 轮/)
+  assert.match(secondRoundInput, /## Turn 2/)
   assert.match(secondRoundInput, /第二轮回答。/)
-  assert.equal(secondRoundInput.includes('## 第 1 轮'), false)
+  assert.equal(secondRoundInput.includes('## Turn 1'), false)
 
   host.adapter.pending.push({ kind: 'text', text: '第三轮回答。' })
   host.followup(handle.agent, '第三轮问题。')
@@ -394,12 +394,12 @@ test('a sent unanswered turn keeps its real question and error, compresses immed
   // The first update was already made at the end of the failed turn.
   // Turn two gets its own update with the previous validated memory.
   const catchup = textOf(compressionCalls[0].messages[1])
-  assert.match(catchup, /## 第 1 轮\n状态：模型或工具执行出错（NETWORK）/)
+  assert.match(catchup, /## Turn 1\nStatus: error \(NETWORK\)/)
   assert.match(catchup, /第一问：中断的问题。/)
-  assert.match(catchup, /本轮没有保存到最终助手回复，不能视为已经回答完成。/)
+  assert.match(catchup, /No final reply recorded. Do not assume completion./)
   const packed = textOf(compressionCalls[1].messages[1])
   assert.match(packed, /<previous-memory>\n## 记忆\nMEMORY-AFTER-RECOVERY/)
-  assert.match(packed, /## 第 2 轮\n状态：正常完成/)
+  assert.match(packed, /## Turn 2\nStatus: completed/)
   assert.match(packed, /恢复后的回答。/)
 })
 

@@ -52,9 +52,9 @@ test('a huge completed round is sent to the compression model in sequential batc
     const options = compressions[index]
     assert.equal(options.purpose, 'compaction')
     const user = textOf(options.messages[1])
-    assert.match(user, new RegExp(`本批 第 ${index + 1}/${compressions.length} 批`))
+    assert.match(user, new RegExp(`Batch ${index + 1}/${compressions.length}`))
     if (previousIsEmpty) {
-      assert.match(user, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
+      assert.match(user, /<previous-memory>\n\(No previous memory.\)/)
     } else {
       assert.match(user, new RegExp(`<previous-memory>\\n## 记忆\\nFINAL-MEMORY-${index}\\n</previous-memory>`))
     }
@@ -63,14 +63,14 @@ test('a huge completed round is sent to the compression model in sequential batc
     assert.ok(records.length > 0)
     packedRecords += `${records}\n`
   }
-  const normalized = packedRecords.replace(/（同一段材料续，第 \d+ 片）/g, '')
-  assert.match(normalized, /用户原话（用户真实输入，原样保留）\n用户的问题完整保留CHUNK-USER-MARKER。/)
+  const normalized = packedRecords.replace(/\(continued, part \d+\)/g, '')
+  assert.match(normalized, /User \(verbatim\)\n用户的问题完整保留CHUNK-USER-MARKER。/)
   assert.match(normalized, /\[001\] · echo/)
   assert.match(normalized, /"text": "BIG"/)
   assert.match(normalized, /HUGE_START_/)
   assert.match(normalized, /_HUGE_END/)
   assert.ok((normalized.match(/Z/g) ?? []).length >= 20000, 'all Z bytes from the saved tool result reached the compression batches')
-  assert.match(normalized, /助手最终回复（已经发送给用户；不要再次发送或重新作答）\n最终回复完整保留CHUNK-FINAL-MARKER。/)
+  assert.match(normalized, /Final assistant reply \(delivered, do not answer again\)\n最终回复完整保留CHUNK-FINAL-MARKER。/)
 
   // A subsequent main request carries only one latest memory, not intermediate batch memories.
   host.adapter.pending.push({ kind: 'text', text: '第二轮回答。' })
@@ -121,7 +121,7 @@ test('growing working memory between batches repacks remaining material cleanly 
   for (let i = 0; i < batchRecords.length - 1; i += 1) {
     assert.ok(batchRecords[i].length >= 1000, `non-final batch ${i} should not be a tiny orphan tail (${batchRecords[i].length} chars)`)
   }
-  const combined = batchRecords.join('\n').replace(/\n（同一段材料续，第 \d+ 片）\n/g, '')
+  const combined = batchRecords.join('\n').replace(/\n\(continued, part \d+\)\n/g, '')
   assert.ok(combined.includes('PACK_START_') && combined.includes('_PACK_END'))
   assert.ok((combined.match(/K/g) ?? []).length >= 20000)
   assert.ok(combined.includes('REPACK_FINAL_REPLY'))

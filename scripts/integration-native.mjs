@@ -322,7 +322,7 @@ try {
     const turn4 = main(id,4)
     contains(body(turn4),'[Slim 历史摘要 · 已替代第 1–2 轮原始问答]','ACTIVE_SUMMARY:','COMPACT_T3_M3')
     excludes(body(turn4),'COMPAT:KEEP COMPACT_T1_M1','COMPAT:KEEP COMPACT_T2_M2')
-    const turn4Auto = reqs(id,'compaction').find(r=>body(r).includes('## 第 4 轮'))
+    const turn4Auto = reqs(id,'compaction').find(r=>body(r).includes('## Turn 4'))
     assert.ok(turn4Auto,'missing turn 4 auto-compression request')
     contains(body(turn4Auto),'<history-summary>','ACTIVE_SUMMARY:')
     await run(id,'COMPAT:RUN_COMPACT')

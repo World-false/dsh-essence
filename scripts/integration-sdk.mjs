@@ -451,21 +451,21 @@ function assertSlimCapture(records) {
   for (const call of compressions) {
     assert.equal(call.messages[0].role, 'system')
     assert.equal(call.maxTokens, null, 'respect adapter defaults instead of imposing a 4096 token ceiling')
-    assert.match(messageText(call.messages[0]), /已发送的回复无需再次作答/)
-    assert.match(messageText(call.messages[0]), /助手的建议不代表用户已决定/)
+    assert.match(messageText(call.messages[0]), /delivered reply needs no repeat answer/)
+    assert.match(messageText(call.messages[0]), /Suggestions are not user decisions/)
   }
   const firstInput = messageText(compressions[0].messages[1])
   assert.match(firstInput, /\[P1\] · run_code/)
   assert.match(firstInput, /\[001\] · probe_echo/)
-  assert.match(firstInput, /### 助手最终回复（已经发送给用户；不要再次发送或重新作答）\nSDK-SLIM-FIRST-FINAL/)
+  assert.match(firstInput, /### Final assistant reply \(delivered, do not answer again\)\nSDK-SLIM-FIRST-FINAL/)
   assert.match(firstInput, /SDK-SLIM-FIRST-FINAL/)
   assert.match(firstInput, /echo:hello-sdk-slim/)
   const secondInput = messageText(compressions[1].messages[1])
   const reference = secondInput.split('<conversation-history>')[1].split('</conversation-history>')[0]
-  assert.match(reference, /\[第 1 轮 · 用户\]\n请完成第一轮[\s\S]*\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\nSDK-SLIM-FIRST-FINAL/)
+  assert.match(reference, /\[Turn 1 · User\]\n请完成第一轮[\s\S]*\[Turn 1 · Final assistant reply \(1 tool call\(s\)\)\]\nSDK-SLIM-FIRST-FINAL/)
   assert.doesNotMatch(reference, /请找回第一轮|echo:hello-sdk-slim|Slim context policy|SDK-MEMORY/)
   assert.match(secondInput, /<previous-memory>\n## 记忆\nSDK-MEMORY-1\n<\/previous-memory>/)
-  assert.match(secondInput, /## 第 2 轮/)
+  assert.match(secondInput, /## Turn 2/)
   assert.match(secondInput, /read_tool_call|read_chat_turn/)
   assert.match(secondInput, /hello-sdk-slim/)
 }

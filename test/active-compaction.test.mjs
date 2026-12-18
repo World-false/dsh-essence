@@ -64,19 +64,19 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.equal(activeCalls.length, 1)
 
   // Independent prompts: active compaction uses its own system prompt and omits main system policy/rules/runtime
-  assert.match(activeCalls[0].sys, /主动上下文压缩/)
-  assert.match(activeCalls[0].sys, /按主题整理/)
-  assert.match(activeCalls[0].sys, /不要按轮次逐条复述问答/)
-  assert.match(activeCalls[0].sys, /用户最新的明确纠正/)
-  assert.match(activeCalls[0].sys, /重要结论只出现在问答原文/)
-  assert.match(activeCalls[0].sys, /选项与编号的对应关系/)
-  assert.match(activeCalls[0].sys, /授权的范围和条件/)
+  assert.match(activeCalls[0].sys, /active context compaction/)
+  assert.match(activeCalls[0].sys, /Organize by topic/)
+  assert.match(activeCalls[0].sys, /Do not retell the dialogue turn by turn/)
+  assert.match(activeCalls[0].sys, /user's latest explicit corrections/)
+  assert.match(activeCalls[0].sys, /important conclusions even if found only in the dialogue/)
+  assert.match(activeCalls[0].sys, /option numbers and their meanings/)
+  assert.match(activeCalls[0].sys, /scope and conditions of authorization/)
   assert.doesNotMatch(activeCalls[0].sys, /4096|16384|尽可能精简|尽可能详细/)
   assert.notEqual(activeCalls[0].sys, autoCalls[0].sys)
   assert.doesNotMatch(activeCalls[0].user, /Slim context policy/)
   // Natural order: Q&A (turns 1–2) followed by auto-memory below it
-  assert.match(activeCalls[0].user, /\[第 1 轮 · 用户\]\n第一轮问题-Q1。/)
-  assert.match(activeCalls[0].user, /\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\n第一轮完成回答-A1。/)
+  assert.match(activeCalls[0].user, /\[Turn 1 · User\]\n第一轮问题-Q1。/)
+  assert.match(activeCalls[0].user, /\[Turn 1 · Final assistant reply \(1 tool call\(s\)\)\]\n第一轮完成回答-A1。/)
   const q1Pos = activeCalls[0].user.indexOf('第一轮问题-Q1。')
   const q2Pos = activeCalls[0].user.indexOf('第二轮问题-Q2。')
   const memPos = activeCalls[0].user.indexOf('AUTO-MEMORY-2')
@@ -102,10 +102,10 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   // Auto-compression after Turn 3 starts fresh and sees historical summary as read-only background
   await host.waitMemory(sessionId, 3)
   assert.equal(autoCalls.length, 3)
-  assert.match(autoCalls[2].sys, /不要重写历史摘要/)
-  assert.match(autoCalls[2].sys, /哪项旧信息已被什么取代/)
+  assert.match(autoCalls[2].sys, /Do not rewrite or repeat that summary/)
+  assert.match(autoCalls[2].sys, /state what changed and which version applies/)
   assert.match(autoCalls[2].user, /<history-summary>\n## 历史摘要\nACTIVE-SUMMARY-1/)
-  assert.match(autoCalls[2].user, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
+  assert.match(autoCalls[2].user, /<previous-memory>\n\(No previous memory.\)/)
   // Fixed historical summary was NOT modified by auto-compression
   assert.equal(store.load(sessionId).compaction.summary, '## 历史摘要\nACTIVE-SUMMARY-1')
   assert.equal(store.load(sessionId).memory.coversThroughTurn, 3)
@@ -129,8 +129,8 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.match(secondCompact.result.text, /已覆盖至第 4 轮/)
   assert.equal(activeCalls.length, 2)
   const secondInput = activeCalls[1].user
-  assert.match(secondInput, /\[已有历史摘要 · 截至第 2 轮\]/)
-  assert.match(secondInput, /\[补充记忆 · 更新至第 4 轮\]/)
+  assert.match(secondInput, /\[Previous historical summary · Through turn 2\]/)
+  assert.match(secondInput, /\[Working memory · Through turn 4\]/)
   const prevSumIdx = secondInput.indexOf('ACTIVE-SUMMARY-1')
   const s3Idx = secondInput.indexOf('第三轮问题-Q3。')
   const s4Idx = secondInput.indexOf('第四轮问题-Q4。')
@@ -171,7 +171,7 @@ test('active /compact after auto-compression failure preserves valid memory and 
       activeInput = user
       return { kind: 'text', text: '## 历史摘要\nCOMPACTED-WITH-UNCOVERED-T2' }
     }
-    if (user.includes('## 第 2 轮')) {
+    if (user.includes('## Turn 2')) {
       return { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'turn 2 auto compression failed' } }
     }
     return { kind: 'text', text: '## 记忆\nAUTO-MEMORY-TURN-1' }
@@ -209,7 +209,7 @@ test('active /compact after auto-compression failure preserves valid memory and 
   assert.equal(activeInput.split('第二轮问题-USER-T2。').length - 1, 1, 'uncovered turn must appear exactly once')
   assert.ok(activeInput.indexOf('AUTO-MEMORY-TURN-1') < activeInput.indexOf('第二轮问题-USER-T2。'))
   assert.equal(activeInput.split('第二轮最终回复-FINAL-T2。').length - 1, 1)
-  assert.match(activeInput, /截至第 2 轮的历史按主题整合/)
+  assert.match(activeInput, /history through turn 2 by topic/)
 
   // Failure & retry state for Turn 2 is cleared
   const saved = store.load(sessionId)

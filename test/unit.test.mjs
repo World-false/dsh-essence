@@ -12,7 +12,8 @@ import { parseTranscript } from '../src/events.js'
 import { reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
 import {
-  buildActiveCompactionSystemPrompt, buildCompressionSystemPrompt, isEmptyMemory, SLIM_POLICY_TEXT,
+  buildActiveCompactionSystemPrompt, buildActiveCompactionUserPrompt,
+  buildCompressionSystemPrompt, buildCompressionUserPrompt, isEmptyMemory, SLIM_POLICY_TEXT,
 } from '../src/prompts.js'
 import { proofsFor } from './helpers/memory-fixture.mjs'
 import { emptyState } from '../src/store.js'
@@ -154,10 +155,10 @@ test('a text-only reply sent before a steering message stays a complete reply, n
   const view = projectedFixture({ events, surfaceNodes, projectedBySeq })
   const reference = compressionHistory(view, events.length).map(line => line.text)
   assert.deepEqual(reference, [
-    '[第 3 轮 · 用户]\nU1-初始提问',
-    '[第 3 轮 · 助手先行回复（已发送给用户，随后同一轮继续）]\nREPLY-1-完整回复',
-    '[第 3 轮 · 用户追加]\nU2-同一轮追加',
-    '[第 3 轮 · 助手最终回复]\nREPLY-2-最终回复',
+    '[Turn 3 · User]\nU1-初始提问',
+    '[Turn 3 · Earlier assistant reply (delivered, turn continued)]\nREPLY-1-完整回复',
+    '[Turn 3 · User follow-up]\nU2-同一轮追加',
+    '[Turn 3 · Final assistant reply]\nREPLY-2-最终回复',
   ])
   assert.equal(compactionDialogue(view), reference.join('\n\n'))
 
@@ -170,9 +171,9 @@ test('a text-only reply sent before a steering message stays a complete reply, n
   assert.match(overview, /助手最终回复：\nREPLY-2-最终回复/)
   assert.equal(overview.includes('中途汇报：'), false, 'a text-only reply is not a tool-step interim report')
   const packed = buildCompressionMaterial([round]).join('\n')
-  assert.match(packed, /助手先行回复（已发送给用户；不是最终回复，同一轮随后继续）\nREPLY-1-完整回复/)
-  assert.match(packed, /助手最终回复（已经发送给用户；不要再次发送或重新作答）\nREPLY-2-最终回复/)
-  assert.match(packed, /用户追加原话（本轮进行中追加，原样保留）\nU2-同一轮追加/)
+  assert.match(packed, /Earlier assistant reply \(delivered, turn continued\)\nREPLY-1-完整回复/)
+  assert.match(packed, /Final assistant reply \(delivered, do not answer again\)\nREPLY-2-最终回复/)
+  assert.match(packed, /User follow-up \(verbatim, same turn\)\nU2-同一轮追加/)
 })
 
 test('interrupted text is verbatim, even if it quotes a label, and the status stays separate', () => {
@@ -225,36 +226,55 @@ test('compression stream requires an explicit successful stop and rejects missin
 
 test('compression prompt distinguishes evidence and visible Q&A without imposing length or bullet quotas', () => {
   const prompt = buildCompressionSystemPrompt()
-  assert.match(prompt, /中文 Markdown/)
-  assert.match(prompt, /原样沿用/)
-  assert.match(prompt, /旧记忆和助手回复本身不能证实/)
-  assert.match(prompt, /read_chat_turn 和 read_tool_call/)
-  assert.match(prompt, /问答清楚表达的内容通常无需复述/)
-  assert.match(prompt, /本轮新增记录.*下一轮通常也会作为问答原文保留/)
-  assert.match(prompt, /无需为本轮新增条目/)
-  assert.match(prompt, /不要还原已撤回的内容/)
-  assert.match(prompt, /也不要自动新增核验任务/)
+  assert.match(prompt, /English Markdown/)
+  assert.match(prompt, /Reuse accurate unchanged English memory verbatim/)
+  assert.match(prompt, /Prior memory and replies cannot substantiate/)
+  assert.match(prompt, /read_chat_turn and read_tool_call/)
+  assert.match(prompt, /Avoid repeating facts clear from the summary or dialogue/)
+  assert.match(prompt, /new records.*remain visible verbatim next turn/)
+  assert.match(prompt, /needs no new entry/)
+  assert.match(prompt, /Never restore withdrawn content/)
+  assert.match(prompt, /do not automatically add verification tasks/)
   assert.doesNotMatch(prompt, /4096|1–4|精简|尽可能详细|token|字数/)
   assert.doesNotMatch(prompt, /^## 历史索引$/m)
 })
 
+test('both compressors issue English instructions and preserve Chinese source material', () => {
+  const source = '请保留「原文」和 v1.2.3，见 https://example.org/a'
+  const previous = { summary: source, coversThroughTurn: 1 }
+  const auto = buildCompressionUserPrompt({
+    historySummary: source, history: source, previousMemory: source, records: source, turn: 3, batchIndex: 1, batchCount: 2,
+  })
+  const active = buildActiveCompactionUserPrompt({
+    previousCompaction: previous, dialogueHistory: source, previousMemory: previous,
+    uncoveredRecords: source, uncoveredFromTurn: 2, throughTurn: 3,
+  })
+  for (const [system, input] of [[buildCompressionSystemPrompt(), auto], [buildActiveCompactionSystemPrompt(), active]]) {
+    assert.match(system, /English Markdown/)
+    assert.match(input, /English/)
+    assert.equal(input.split(source).length, 5)
+    assert.doesNotMatch(system + input.replaceAll(source, ''), /\p{Script=Han}/u)
+  }
+  assert.equal(isEmptyMemory('## 记忆\n暂无需要保留的信息。'), true)
+})
+
 test('both compressors prefer turn-level references and require evidence for tool IDs', () => {
   for (const prompt of [buildCompressionSystemPrompt(), buildActiveCompactionSystemPrompt()]) {
-    assert.match(prompt, /优先写明第几轮、要查什么/)
-    assert.match(prompt, /原始工具调用记录中核对轮次、编号和调用内容/)
-    assert.match(prompt, /不要根据调用顺序或数量推算/)
-    assert.match(prompt, /无法核实就省略编号/)
+    assert.match(prompt, /prefer the turn number and what to check/)
+    assert.match(prompt, /original tool records confirm the turn, ID and call content/)
+    assert.match(prompt, /Never infer IDs from order or counts/)
+    assert.match(prompt, /If unverified, omit the ID/)
   }
 })
 
 test('the automatic prompt ends with a two-line empty response recognized by Slim', () => {
   const prompt = buildCompressionSystemPrompt()
-  const example = prompt.slice(prompt.lastIndexOf('## 记忆'))
-  assert.equal(example, '## 记忆\n暂无需要保留的信息。')
+  const example = prompt.slice(prompt.lastIndexOf('## Memory'))
+  assert.equal(example, '## Memory\nNothing to retain.')
   assert.equal(isEmptyMemory(example), true)
   assert.equal(isEmptyMemory(example + '\n（本轮只是问候。）'), false)
-  assert.match(prompt, /整份工作记忆.*不得附加/)
-  assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /暂无需要保留的信息/)
+  assert.match(prompt, /entire memory.*no explanation/)
+  assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /Nothing to retain/)
 })
 
 test('the main policy separates memory coverage from replacement of Q&A by /compact', () => {
@@ -341,14 +361,14 @@ test('compression only references matching PTC results, preserving both historic
   const round = parseTranscript(events).rounds[0]
   const material = buildCompressionMaterial([round]).join('\n')
   assert.equal(material.match(/UNIQUE-OUTPUT/g)?.length, 1)
-  assert.match(material, /与上方 \[P1\]/)
+  assert.match(material, /Same result as \[P1\]/)
   assert.match(material, /child-input/)
   assert.equal(round.operations.records.length, 2)
   for (const record of round.operations.records) assert.match(formatCallDetail(round, record), /UNIQUE-OUTPUT/)
   output.text += 'extra details'
   const distinct = buildCompressionMaterial(parseTranscript(events).rounds).join('\n')
   assert.equal(distinct.match(/UNIQUE-OUTPUT/g)?.length, 2)
-  assert.doesNotMatch(distinct, /与上方 \[P1\]/)
+  assert.doesNotMatch(distinct, /Same result as \[P1\]/)
 })
 
 test('long compression fragments keep the same usable budget across batches and preserve every character', () => {
@@ -356,7 +376,7 @@ test('long compression fragments keep the same usable budget across batches and 
   const chunks = packCompressionFragments([body], 1200)
   assert.ok(chunks.length < 55)
   assert.ok(chunks.every(chunk => chunk.length <= 1200 && chunk.isWellFormed()))
-  assert.equal(chunks.join('').replace(/\n（同一段材料续，第 \d+ 片）\n/g, ''), body)
+  assert.equal(chunks.join('').replace(/\n\(continued, part \d+\)\n/g, ''), body)
 })
 
 test('PTC history query pressure trimming protects both the inner read_tool_call result and its outer run_code wrapper', async () => {

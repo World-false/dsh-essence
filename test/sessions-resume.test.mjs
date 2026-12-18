@@ -286,7 +286,7 @@ test('restart catches up three uncovered rounds as three serial per-round tasks 
   t.after(async () => { await host.dispose() })
   const recovered = []
   host.adapter.compressionHandler = async (options) => {
-    const rounds = [...textOf(options.messages[1]).matchAll(/^## 第 (\d+) 轮$/gm)].map(match => Number(match[1]))
+    const rounds = [...textOf(options.messages[1]).matchAll(/^## Turn (\d+)$/gm)].map(match => Number(match[1]))
     recovered.push({ rounds, options })
     return { kind: 'text', text: `## 记忆\nRECOVERED-ROUND-${rounds.join('-')}` }
   }

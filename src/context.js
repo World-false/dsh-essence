@@ -1,4 +1,4 @@
-import { describeEndReason, formatStats, hasToolCall, isDisabledClock, isRealUserMessage, statsForRound, textOf, visibleBlocks } from './events.js'
+import { compressionEndReason, describeEndReason, formatStats, hasToolCall, isDisabledClock, isRealUserMessage, statsForRound, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
@@ -116,9 +116,11 @@ function unfinished(round, hasReply) {
 function appendDialogue(result, { message, turn, seq }, round, history, target) {
   if (isRealUserMessage(message)) {
     if (history.overflow) {
-      if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。'))
+      if (!history.userCount && target === 'compression') {
+        result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[Turn ' + turn + ' · User input exceeded context capacity and was not sent]'))
+      } else if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。'))
     } else if (target === 'compression') {
-      result.push(label(message, '[第 ' + turn + ' 轮 · 用户' + (history.userCount ? '追加' : '') + ']'))
+      result.push(label(message, '[Turn ' + turn + ' · User' + (history.userCount ? ' follow-up' : '') + ']'))
     } else if (history.userCount) {
       result.push(message)
     } else {
@@ -133,13 +135,13 @@ function appendDialogue(result, { message, turn, seq }, round, history, target) 
     if (target === 'main') {
       result.push(withContent(message, visible))
     } else if (progress) {
-      result.push(label(message, '[第 ' + turn + ' 轮 · 中断前已发送的进度]', visible))
+      result.push(label(message, '[Turn ' + turn + ' · Progress delivered before interruption]', visible))
     } else {
       const final = seq === history.finalSeq
-      const title = !final ? '助手先行回复（已发送给用户，随后同一轮继续）'
-        : round.endReason?.kind === 'completed' ? '助手最终回复' + formatStats(history)
-          : '助手最后已发送内容（本轮未正常完成：' + describeEndReason(round.endReason) + '）' + formatStats(history)
-      result.push(label(message, '[第 ' + turn + ' 轮 · ' + title + ']', visible))
+      const title = !final ? 'Earlier assistant reply (delivered, turn continued)'
+        : round.endReason?.kind === 'completed' ? 'Final assistant reply' + formatStats(history)
+          : 'Last delivered assistant text (incomplete turn, ' + compressionEndReason(round.endReason) + ')' + formatStats(history)
+      result.push(label(message, '[Turn ' + turn + ' · ' + title + ']', visible))
     }
   }
 }
@@ -190,7 +192,8 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
       for (const message of messages) lines.push(textOf(message))
     }
     if (last.get(round.turn) === i && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
-      lines.push(textOf(unfinished(round, history.finalSeq !== undefined)))
+      lines.push('[Turn ' + round.turn + ' · ' + compressionEndReason(round.endReason) + '] ' +
+        (history.finalSeq === undefined ? 'No final reply recorded.' : 'Partial reply only.') + ' Do not assume completion.')
     }
   })
   return lines.join('\n\n')
