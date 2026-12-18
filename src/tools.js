@@ -1,6 +1,6 @@
 import { normalizeCallToken } from './events.js'
 import { effectiveTranscript, ORIGINAL_BASIS } from './effective.js'
-import { formatCallDetail, formatTurnList, formatTurnOverview, formatTurnToolCatalog } from './history.js'
+import { formatCallDetail, formatHistorySearch, formatTurnList, formatTurnOverview, formatTurnToolCatalog, normalizeSearchKeywords } from './history.js'
 
 const historyOutputSchema = {
   type: 'object',
@@ -85,31 +85,32 @@ function useCompactMode(args, compactMode) {
   const input = args && typeof args === 'object' ? args : {}
   if (input.mode === undefined || input.mode === 'full') return false
   if (input.mode === compactMode) return true
-  throw new Error(compactMode === 'tools' ? 'mode 必须是 "full"、"tools" 或 "list"。' : 'mode 必须是 "full" 或 "result"。')
+  throw new Error(compactMode === 'tools' ? 'mode 必须是 "full"、"tools"、"list" 或 "search"。' : 'mode 必须是 "full" 或 "result"。')
 }
 
 export function registerSlimTools(ctx, config, getController) {
   ctx.tools.register({
     name: 'read_chat_turn',
     description: [
-      '查找当前 Slim 会话中的轮次、对话和工作过程。',
-      '不知道轮次号时用 read_chat_turn({ mode: "list" })，无需 turn。按顺序列出所有轮次的用户消息预览、工具调用次数和状态，含已归档轮次和当前轮。',
-      '只想定位编程操作时，使用 mode:"tools"：只看调用编号、简述、状态和 PTC 层级，不读取问答或中途汇报。需要核对原话与工作过程时用默认 mode:"full"。',
-      '按实际发生顺序列出调用。[NNN] 是真实工具操作（含 run_code 内部调用）；[P编号] 是程序入口。两种编号均可传给 read_tool_call，不在此工具中展开结果正文。',
-      '一次返回所选视图的完整文本，totalChars 是文本长度。',
+      '查找当前 Slim 会话中的有效轮次、对话、工具目录与关键词证据（含已主动压缩或归档但仍可合法回查的轮次）。',
+      '只记得部分内容或不确定发生在哪一轮时，优先用 read_chat_turn({ mode: "search", keywords: [...] }) 按关键词搜索有效问答、助手进度、工具名、参数、PTC 代码和已保存结果。支持中英文混合关键词（英文不区分大小写，任意一个命中即返回）；可附加 turn 仅搜单轮。搜索只返回命中的轮次、来源、调用编号和简短片段，用于定位后再按需读全文。',
+      '需要了解整个会话结构时用 read_chat_turn({ mode: "list" })，无需 turn。',
+      '已知轮次、只想定位工具操作时用 mode:"tools"；需要核对原话与工作过程时用默认 mode:"full"。',
+      '按实际发生顺序列出调用。[NNN] 是真实工具操作（含 run_code 内部调用）；[P编号] 是程序入口。两种编号均可传给 read_tool_call。list/tools/full 均一次返回所选视图的完整文本，totalChars 是文本长度。',
     ].join('\n'),
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        turn: { type: 'integer', description: '从 1 开始的轮次号。full 和 tools 模式必填，list 模式无需提供。' },
-        mode: { type: 'string', enum: ['full', 'tools', 'list'], description: 'list：会话轮次目录；tools：单轮工具调用目录；full（默认）：单轮完整问答、过程和调用目录。' },
+        turn: { type: 'integer', description: '从 1 开始的轮次号。full 和 tools 模式必填；list 模式无需提供；search 模式可选（传入则只搜该轮）。' },
+        mode: { type: 'string', enum: ['full', 'tools', 'list', 'search'], description: 'search：按关键词搜索有效历史；list：会话轮次目录；tools：单轮工具调用目录；full（默认）：单轮完整问答、过程和调用目录。' },
+        keywords: { type: 'array', items: { type: 'string' }, description: 'search 模式必填。一个或多个关键词，支持中英文混合与近义词（英文不区分大小写，命中任意一个即返回）。' },
       },
     },
     output: {
       schema: {
         ...historyOutputSchema,
-        properties: { ...historyOutputSchema.properties, totalTurns: { type: 'integer' } },
+        properties: { ...historyOutputSchema.properties, totalTurns: { type: 'integer' }, matchCount: { type: 'integer' } },
         required: ['text', 'totalChars'],
       },
       render: renderHistory, presentationMeta,
@@ -119,6 +120,17 @@ export function registerSlimTools(ctx, config, getController) {
     presentCall(args) {
       const input = args && typeof args === 'object' ? args : {}
       if (input.mode === 'list') return { card: 'generic', title: '查看会话轮次目录', kind: 'read', rawInput: '全部轮次' }
+      if (input.mode === 'search') {
+        const terms = Array.isArray(input.keywords)
+          ? input.keywords.filter(item => typeof item === 'string' && item.trim().length > 0).map(item => item.trim())
+          : []
+        const scope = isValidTurn(input.turn) ? `第 ${input.turn} 轮 · ` : (input.turn !== undefined ? `无效轮次：${String(input.turn)} · ` : '')
+        if (terms.length === 0) {
+          const title = input.keywords === undefined ? '搜索历史记录（缺少关键词）' : '搜索历史记录（关键词无效）'
+          return { card: 'generic', title, kind: 'read', rawInput: `${scope}${input.keywords === undefined ? '未提供关键词' : '关键词无效'}` }
+        }
+        return { card: 'generic', title: '搜索历史记录', kind: 'read', rawInput: `${scope}${terms.join(' / ')}` }
+      }
       if (isValidTurn(input.turn)) {
         return { card: 'generic', title: `读取第 ${input.turn} 轮对话`, kind: 'read', rawInput: `第 ${input.turn} 轮` }
       }
@@ -133,6 +145,32 @@ export function registerSlimTools(ctx, config, getController) {
         const transcript = sessionTranscript(exec, config, getController)
         return { totalTurns: transcript.rounds.length, ...historyResult(transcript, formatTurnList(transcript.rounds)) }
       }
+      if (input.mode === 'search') {
+        if (!Array.isArray(input.keywords)) {
+          throw new Error('search 模式缺少必填参数 keywords（非空字符串数组，如 ["handlebar", "车把"]）。')
+        }
+        if (input.keywords.some(item => typeof item !== 'string')) {
+          throw new Error('参数 keywords 无效：数组中的每一项都必须是非空字符串。')
+        }
+        const terms = normalizeSearchKeywords(input.keywords)
+        if (terms.length === 0) {
+          throw new Error('参数 keywords 不能为空：请至少提供一个非空关键词（如 ["handlebar", "车把"]）。')
+        }
+        const transcript = sessionTranscript(exec, config, getController)
+        let rounds = transcript.rounds
+        let targetTurn
+        if (input.turn !== undefined) {
+          if (!isValidTurn(input.turn)) {
+            throw new Error(`参数 turn 无效（收到 ${JSON.stringify(input.turn)}）：必须是从 1 开始的正整数，或省略以搜索全部轮次。`)
+          }
+          const round = transcript.byTurn.get(input.turn)
+          if (!round) throw new Error(`未找到第 ${input.turn} 轮。当前会话存在的轮次：${availableTurns(transcript)}`)
+          rounds = [round]
+          targetTurn = round.turn
+        }
+        const { matchCount, text } = formatHistorySearch(rounds, input.keywords, { turn: targetTurn })
+        return { matchCount, ...(targetTurn !== undefined ? { turn: targetTurn } : {}), ...historyResult(transcript, text) }
+      }
       const toolsOnly = useCompactMode(input, 'tools')
       const { round, transcript } = resolveRound(exec, input, config, getController, 'read_chat_turn')
       const text = toolsOnly ? formatTurnToolCatalog(round) : formatTurnOverview(round)
@@ -144,7 +182,7 @@ export function registerSlimTools(ctx, config, getController) {
     name: 'read_tool_call',
     description: [
       '读取当前 Slim 会话中某一次工具调用的详细记录。',
-      '传入 read_chat_turn 在该轮实际列出的 turn 和调用标识 call，可查普通调用或 PTC 程序入口。',
+      '传入 read_chat_turn（含 mode:"search" / "tools" / "full"）实际列出的 turn 和调用标识 call，可查普通调用或 PTC 程序入口。',
       '只想找回输出时，使用 mode:"result"：返回会话实际保存的结果、状态、错误和截断说明，省略调用参数和 PTC 程序代码。需要检查参数、代码或调用元数据时用默认 mode:"full"。',
       '一次返回所选视图的完整文本，totalChars 是文本长度。',
       '如果结果在会话保存时已被宿主截断/卸载或根本没有结束记录，工具会明确说明；不会把未保存的内容冒充为完整结果。',

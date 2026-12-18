@@ -464,3 +464,16 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
   assert.ok(wrapper && text(wrapper).includes('INNER-HISTORY-PAYLOAD-'), 'the history answer remains readable in the live model context')
   assert.equal(text(wrapper).includes('[Slim 上下文保护]'), false)
 })
+
+
+test('main Slim policy guides proactive history lookup, narrowest query path including search, and live-state boundaries', () => {
+  assert.match(SLIM_POLICY_TEXT, /Proactively check original history/)
+  assert.match(SLIM_POLICY_TEXT, /why a past decision was made/)
+  assert.match(SLIM_POLICY_TEXT, /resumes interrupted work/)
+  assert.match(SLIM_POLICY_TEXT, /repeating a costly investigation/)
+  assert.match(SLIM_POLICY_TEXT, /read_chat_turn\(\{mode:"search", keywords:\[\.\.\.\]\}\)/)
+  assert.match(SLIM_POLICY_TEXT, /English and Chinese equivalents/)
+  assert.match(SLIM_POLICY_TEXT, /Skip history lookup when current context already answers/)
+  assert.match(SLIM_POLICY_TEXT, /inspect current files, environment or config when live state matters/)
+  assert.match(SLIM_POLICY_TEXT, /never re-execute completed, canceled or withdrawn instructions/)
+})

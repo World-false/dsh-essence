@@ -9,6 +9,7 @@ import {
 } from './events.js'
 import {
   resultContentOfRecord,
+  resultTextOfRecord,
   singleLine,
   spillInfoForContent,
   statusHint,
@@ -407,4 +408,266 @@ export function findRound(transcript, turn) {
   const round = transcript.byTurn.get(turn)
   if (!round) return undefined
   return round
+}
+
+const HISTORY_LOOKUP_TOOLS = new Set(['read_chat_turn', 'read_tool_call', 'history_turn', 'history_tool'])
+const MAX_SEARCH_HITS = 30
+const MAX_SEARCH_OUTPUT_CHARS = 8000
+const MAX_SNIPPETS_PER_HIT = 2
+const SNIPPET_RADIUS = 55
+const MAX_SNIPPET_CHARS = 140
+const MAX_OCCURRENCE_COUNT = 100
+
+function isHistoryLookupOperation(record) {
+  if (HISTORY_LOOKUP_TOOLS.has(record.name)) return true
+  return Boolean(record.isWrapper && record.hasChildren && record.children.every(child => isHistoryLookupOperation(child)))
+}
+
+export function normalizeSearchKeywords(keywords) {
+  const seen = new Set()
+  const terms = []
+  for (const item of keywords) {
+    const raw = item.trim()
+    if (!raw) continue
+    const lower = raw.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    terms.push({ raw, lower })
+  }
+  return terms
+}
+
+function buildSnippet(text, pos, len) {
+  let start = Math.max(0, pos - SNIPPET_RADIUS)
+  let end = Math.min(text.length, pos + len + SNIPPET_RADIUS)
+  if (start > 0) {
+    const code = text.charCodeAt(start)
+    if (code >= 0xDC00 && code <= 0xDFFF) start += 1
+  }
+  end = trimSurrogatePair(text, end, text.length)
+  const raw = text.slice(start, end).replace(/\s+/g, ' ').trim()
+  const clipped = raw.length > MAX_SNIPPET_CHARS ? `${raw.slice(0, MAX_SNIPPET_CHARS - 1)}…` : raw
+  return `${start > 0 ? '…' : ''}${clipped}${end < text.length ? '…' : ''}`
+}
+
+function matchText(text, terms) {
+  if (!text) return null
+  const lower = text.toLowerCase()
+  const matched = []
+  let occurrences = 0
+  for (const term of terms) {
+    const first = lower.indexOf(term.lower)
+    if (first === -1) continue
+    matched.push({ term, pos: first })
+    let count = 1
+    let cursor = first + term.lower.length
+    while (occurrences + count < MAX_OCCURRENCE_COUNT) {
+      const next = lower.indexOf(term.lower, cursor)
+      if (next === -1) break
+      count += 1
+      cursor = next + term.lower.length
+    }
+    occurrences = Math.min(MAX_OCCURRENCE_COUNT, occurrences + count)
+  }
+  if (matched.length === 0) return null
+  matched.sort((a, b) => a.pos - b.pos)
+  const snippets = []
+  const used = []
+  for (const hit of matched) {
+    if (snippets.length >= MAX_SNIPPETS_PER_HIT) break
+    if (used.some(p => Math.abs(p - hit.pos) < SNIPPET_RADIUS)) continue
+    used.push(hit.pos)
+    snippets.push(buildSnippet(text, hit.pos, hit.term.lower.length))
+  }
+  if (snippets.length < MAX_SNIPPETS_PER_HIT && matched.length === 1) {
+    const only = matched[0]
+    const second = lower.indexOf(only.term.lower, only.pos + SNIPPET_RADIUS * 2)
+    if (second !== -1) snippets.push(buildSnippet(text, second, only.term.lower.length))
+  }
+  return {
+    matchedTerms: matched.map(m => m.term.raw),
+    occurrences,
+    snippets,
+  }
+}
+
+function searchFieldsOfOperation(record, skipResult) {
+  const fields = [{ label: '工具名', text: record.name }]
+  if (record.isProgram && record.validJson && record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments) && typeof record.arguments.code === 'string') {
+    fields.push({ label: '程序代码', text: record.arguments.code })
+    const rest = Object.fromEntries(Object.entries(record.arguments).filter(([k]) => k !== 'code'))
+    if (Object.keys(rest).length > 0) fields.push({ label: '调用参数', text: JSON.stringify(rest) })
+  } else {
+    fields.push({ label: '调用参数', text: prettyArguments(record) })
+  }
+  if (record.error) {
+    const errText = [record.error.name, record.error.code, record.error.reason].filter(Boolean).join(' ')
+    if (errText) fields.push({ label: '错误信息', text: errText })
+  }
+  if (!skipResult) {
+    const resultText = resultTextOfRecord(record)
+    if (resultText) fields.push({ label: '返回结果', text: resultText })
+  }
+  return fields
+}
+
+function selectSearchHits(hits) {
+  if (hits.length <= MAX_SEARCH_HITS) return hits
+  const perTurnSeen = new Map()
+  const scored = hits.map((hit, order) => {
+    const rankInTurn = perTurnSeen.get(hit.turn) ?? 0
+    perTurnSeen.set(hit.turn, rankInTurn + 1)
+    const diversityBonus = rankInTurn < 2 ? 2 : 0
+    return { hit, order, score: hit.matchedTerms.length * 10 + diversityBonus }
+  })
+  scored.sort((a, b) => b.score - a.score || a.order - b.order)
+  return scored.slice(0, MAX_SEARCH_HITS).sort((a, b) => a.order - b.order).map(item => item.hit)
+}
+
+function formatRemainingDistribution(allHits, shownSet) {
+  const counts = new Map()
+  for (const hit of allHits) {
+    if (shownSet.has(hit)) continue
+    counts.set(hit.turn, (counts.get(hit.turn) ?? 0) + 1)
+  }
+  const parts = [...counts.entries()].slice(0, 12).map(([t, c]) => `第 ${t} 轮（${c} 条）`)
+  if (counts.size > 12) parts.push(`等共 ${counts.size} 个轮次`)
+  return parts.join('、')
+}
+
+/** Keyword search across effective history (dialogue, tool args/code, saved results). */
+export function formatHistorySearch(rounds, rawKeywords, { turn } = {}) {
+  const terms = normalizeSearchKeywords(rawKeywords)
+  const hits = []
+  for (const round of rounds) {
+    const { items } = timelineForRound(round)
+    const duplicates = findExactWrapperChildResultDuplicates(round)
+    const wrappersWithChildDuplicate = new Set()
+    for (const [childId, wrapperId] of duplicates.entries()) {
+      const child = round.operations.byDisplayId.get(childId)
+      if (child && !isHistoryLookupOperation(child)) wrappersWithChildDuplicate.add(wrapperId)
+    }
+    for (const item of items) {
+      if (item.kind === 'operation') {
+        const record = item.record
+        if (isHistoryLookupOperation(record)) continue
+        const fields = searchFieldsOfOperation(record, wrappersWithChildDuplicate.has(record.displayId))
+        const matchedFields = []
+        const matchedTermSet = new Set()
+        const snippets = []
+        let occurrences = 0
+        for (const field of fields) {
+          const res = matchText(field.text, terms)
+          if (!res) continue
+          matchedFields.push(field.label)
+          for (const t of res.matchedTerms) matchedTermSet.add(t)
+          occurrences = Math.min(MAX_OCCURRENCE_COUNT, occurrences + res.occurrences)
+          for (const snippet of res.snippets) {
+            if (snippets.length < MAX_SNIPPETS_PER_HIT) snippets.push(`[${field.label}] ${snippet}`)
+          }
+        }
+        if (matchedFields.length === 0) continue
+        const kindLabel = record.isWrapper ? '程序入口' : '工具调用'
+        const parentNote = record.parent ? `（父调用 [${record.parent.displayId}]）` : ''
+        hits.push({
+          turn: round.turn,
+          call: record.displayId,
+          sourceLabel: `${kindLabel} [${record.displayId}] ${record.name}${parentNote} · ${matchedFields.join('、')}`,
+          matchedTerms: [...matchedTermSet],
+          occurrences,
+          snippets,
+        })
+        continue
+      }
+      let sourceLabel
+      let text
+      if (item.kind === 'user') {
+        sourceLabel = item.first ? '用户消息' : '用户追加'
+        text = assistantText(item.message)
+      } else if (item.kind === 'replacement-context') {
+        sourceLabel = '原生替换上下文'
+        text = formatResultBlocks(item.message.content)
+      } else if (item.kind === 'interim') {
+        sourceLabel = '助手中途汇报'
+        text = assistantText(item.message)
+      } else if (item.kind === 'prior-reply') {
+        sourceLabel = '助手先行回复'
+        text = assistantText(item.message)
+      } else if (item.kind === 'live-assistant') {
+        sourceLabel = '助手已发送内容'
+        text = assistantText(item.message)
+      } else if (item.kind === 'final') {
+        sourceLabel = round.endReason?.kind !== 'completed' ? '助手最后已发送内容' : '助手最终回复'
+        text = assistantText(item.message)
+      }
+      if (!sourceLabel || !text) continue
+      const res = matchText(text, terms)
+      if (!res) continue
+      hits.push({
+        turn: round.turn,
+        call: null,
+        sourceLabel,
+        matchedTerms: res.matchedTerms,
+        occurrences: res.occurrences,
+        snippets: res.snippets,
+      })
+    }
+  }
+
+  const scope = turn !== undefined ? `第 ${turn} 轮` : `当前会话全部 ${rounds.length} 轮`
+  const header = [
+    `关键词搜索：${terms.map(t => t.raw).join(' / ')}`,
+    `范围：${scope}（英文不区分大小写，任意关键词命中即返回；已跳过历史查询工具自身记录）`,
+  ]
+  if (hits.length === 0) {
+    return {
+      matchCount: 0,
+      text: [
+        ...header,
+        '未找到匹配记录。可尝试中英文同义词、更短的词根，或调用 read_chat_turn({ mode: "list" }) 查看轮次目录。',
+      ].join('\n') + '\n',
+    }
+  }
+
+  const matchedTurns = [...new Set(hits.map(h => h.turn))]
+  header.push(`共命中 ${hits.length} 条记录（分布在 ${matchedTurns.length} 个轮次：第 ${matchedTurns.join('、')} 轮）`)
+
+  const candidates = selectSearchHits(hits)
+  const lines = [...header, '']
+  const shown = []
+  let charBudget = lines.join('\n').length
+  for (const hit of candidates) {
+    const countNote = hit.occurrences > 1 ? `（${hit.occurrences >= MAX_OCCURRENCE_COUNT ? '100+' : hit.occurrences} 处）` : ''
+    const block = [
+      `第 ${hit.turn} 轮 · ${hit.sourceLabel}｜命中：${hit.matchedTerms.join('、')}${countNote}`,
+      ...hit.snippets.map(s => `  片段：${s}`),
+    ]
+    const blockChars = block.reduce((sum, l) => sum + l.length + 1, 0)
+    if (shown.length > 0 && charBudget + blockChars > MAX_SEARCH_OUTPUT_CHARS) break
+    lines.push(...block)
+    shown.push(hit)
+    charBudget += blockChars
+  }
+
+  if (shown.length < hits.length) {
+    const shownSet = new Set(shown)
+    lines.push('', `仅展示 ${shown.length}/${hits.length} 条命中。其余命中分布：${formatRemainingDistribution(hits, shownSet)}。可传入 turn 缩小范围或换更精确的关键词。`)
+  }
+
+  const firstTool = shown.find(h => h.call) ?? hits.find(h => h.call)
+  const firstDialogue = shown.find(h => !h.call) ?? hits.find(h => !h.call)
+  lines.push('')
+  if (firstTool) {
+    lines.push(`读取完整工具记录：read_tool_call({ turn: ${firstTool.turn}, call: ${JSON.stringify(firstTool.call)}, mode: "result" })（省略 mode 可查看参数/代码）。`)
+  }
+  if (firstDialogue) {
+    lines.push(`读取整轮问答与工作概览：read_chat_turn({ turn: ${firstDialogue.turn} })。`)
+  } else if (firstTool) {
+    lines.push(`查看该轮完整上下文：read_chat_turn({ turn: ${firstTool.turn} })。`)
+  }
+
+  return {
+    matchCount: hits.length,
+    text: lines.join('\n').trimEnd() + '\n',
+  }
 }

@@ -416,3 +416,144 @@ test('active takeover failure respects retry exhaustion and catchup backoff with
   assert.equal(autoCalls, 1, 'exhausted/backed-off catch-up task must not be re-enqueued after active failure')
   assert.equal(ctl.worker.queue.length, 0)
 })
+
+
+test('retracting the last turn after earlier history lookups reuses valid memory with zero recompression calls, including after /compact and restart', async t => {
+  const id = 'retract-tail-with-lookups'
+  const dir = tempDir(t, 'slim-retract-lookups-')
+  const sessionRoot = tempDir(t, 'slim-retract-sessions-')
+  const host = await createHost({ sessionRoot, slimConfig: { storageDir: dir, compressionRetries: 0 } })
+  const store = new SlimStore(dir), hist = new SlimHistoryStore(dir)
+  const handle = await host.ctx.agents.create({ sessionId: id, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  const session = handle.agent.session
+  const compressedTargets = []
+  host.adapter.compressionHandler = async opts => {
+    const text = opts.messages[1].content[0].text
+    if (opts.messages[1].source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: '## Historical Summary\nCompacted through turn 2.' }
+    }
+    const turn = Number(text.match(/^## Turn (\d+)$/m)?.[1])
+    compressedTargets.push(turn)
+    return { kind: 'text', text: '## Memory\nverified-turn-' + turn + '-call-' + compressedTargets.length }
+  }
+
+  const ends = []
+  async function durable(turn, targetSession = session) {
+    const seq = ends[turn], digest = effectiveDigests(captureEffective(targetSession)).get(seq)
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const memory = store.load(id)?.memory, row = hist.load(id).records.find(r => r.seq === seq && r.kind === 'auto')
+      if (memory?.coversThroughSeq === seq && memory.historyDigest === digest && row?.status === 'success' &&
+          row.historyDigest === digest && row.summaryDigest && hist.readSummary(id, seq, digest, row.summaryDigest)) return
+      await sleep(10)
+    }
+    throw Error('missing checkpoint for turn ' + turn + '; targets=' + compressedTargets.join(','))
+  }
+
+  // Turns 1-2: plain + content with bilingual keyword
+  host.adapter.pending.push({ kind: 'text', text: 'Answer 1 about handlebar geometry.' })
+  host.followup(handle.agent, 'Turn 1: check handlebar 车把.')
+  await handle.agent.whenIdle(); ends[1] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(1)
+
+  host.adapter.pending.push({ kind: 'text', text: 'Answer 2.' })
+  host.followup(handle.agent, 'Turn 2 question.')
+  await handle.agent.whenIdle(); ends[2] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(2)
+
+  // Verify main-model request prompt and tool definitions exposed to the model
+  const mainReq = host.adapter.calls.find(c => c.purpose !== 'compaction')
+  const mainSys = mainReq.messages.filter(m => m.role === 'system').map(m => (Array.isArray(m.content) ? m.content.map(p => p.text || '').join('\n') : String(m.content || ''))).join('\n')
+  assert.match(mainSys, /Proactively check original history/)
+  assert.match(mainSys, /mode:"search"/)
+  const readTurnDef = mainReq.tools.find(tool => tool.name === 'read_chat_turn')
+  assert.ok(readTurnDef, 'read_chat_turn must be registered for the main model')
+  assert.deepEqual(readTurnDef.parameters.properties.mode.enum, ['full', 'tools', 'list', 'search'])
+  assert.ok(readTurnDef.parameters.properties.keywords, 'keywords parameter must be exposed')
+
+  // Active /compact through turn 2
+  const compactRes = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(compactRes.result.kind, 'success')
+  assert.equal(store.load(id).compaction.coversThroughTurn, 2)
+
+  // Turn 3: direct read_chat_turn lookup
+  host.adapter.pending.push(
+    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { turn: 1 }, id: 'lk-3' }] },
+    { kind: 'text', text: 'Checked turn 1.' },
+  )
+  host.followup(handle.agent, 'Turn 3: inspect turn 1.')
+  await handle.agent.whenIdle(); ends[3] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(3)
+
+  // Turn 4: keyword search lookup
+  host.adapter.pending.push(
+    { kind: 'tool-call', calls: [{ name: 'read_chat_turn', args: { mode: 'search', keywords: ['handlebar', '车把'] }, id: 'lk-4' }] },
+    { kind: 'text', text: 'Found handlebar in turn 1.' },
+  )
+  host.followup(handle.agent, 'Turn 4: search handlebar.')
+  await handle.agent.whenIdle(); ends[4] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(4)
+
+  // Turn 5: normal turn
+  host.adapter.pending.push({ kind: 'text', text: 'Turn 5 done.' })
+  host.followup(handle.agent, 'Turn 5 work.')
+  await handle.agent.whenIdle(); ends[5] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(5)
+
+  // Turn 6: tail turn that we will retract
+  host.adapter.pending.push({ kind: 'text', text: 'Turn 6 tail reply.' })
+  host.followup(handle.agent, 'Turn 6 tail question.')
+  await handle.agent.whenIdle(); ends[6] = session.snapshotEvents().findLast(e => e.type === 'turn/end').seq; await durable(6)
+
+  assert.deepEqual(compressedTargets, [1, 2, 3, 4, 5, 6])
+
+  const retractTurn = (turnNum) => {
+    const nodes = [...session.surface.nodes]
+    const round = captureEffective(session).transcript.byTurn.get(turnNum)
+    const seqs = round.events.filter(e => nodes.includes(e.seq)).map(e => e.seq)
+    const first = nodes.indexOf(seqs[0]), last = nodes.indexOf(seqs.at(-1))
+    assert.ok(first >= 0 && last >= first)
+    session.append('user/message', host.createUserMessage({ source: { kind: 'test-retraction' }, content: [] }),
+      { surfaceOp: { op: 'replace', startSeq: seqs[0], endSeq: seqs.at(-1) }, sourceEventSeqs: nodes.slice(first, last + 1) })
+  }
+
+  // Retract Turn 6 -> MUST restore Turn 5 memory with ZERO compression calls
+  const beforeRetract6 = compressedTargets.length
+  retractTurn(6)
+  await durable(5)
+  await sleep(60)
+  assert.deepEqual(compressedTargets.slice(beforeRetract6), [], 'retracting last turn must not recompress earlier lookup turns')
+  assert.equal(store.load(id).memory.coversThroughTurn, 5)
+  assert.equal(store.load(id).compaction.coversThroughTurn, 2)
+
+  // Consecutive retraction: retract Turn 5 -> MUST restore Turn 4 memory with ZERO compression calls
+  const beforeRetract5 = compressedTargets.length
+  retractTurn(5)
+  await durable(4)
+  await sleep(60)
+  assert.deepEqual(compressedTargets.slice(beforeRetract5), [], 'consecutive tail retraction must reuse turn 4 memory')
+  assert.equal(store.load(id).memory.coversThroughTurn, 4)
+
+  // Cold restart with persisted session -> MUST NOT trigger any recompression of turns 3-4
+  await handle.dispose()
+  await host.dispose()
+
+  const host2 = await createHost({ sessionRoot, slimConfig: { storageDir: dir, compressionRetries: 0 } })
+  t.after(() => host2.dispose())
+  const postRestartTargets = []
+  host2.adapter.compressionHandler = async opts => {
+    const text = opts.messages[1].content[0].text
+    const turn = Number(text.match(/^## Turn (\d+)$/m)?.[1])
+    postRestartTargets.push(turn)
+    return { kind: 'text', text: '## Memory\npost-restart-turn-' + turn }
+  }
+  const h2 = await host2.ctx.agents.resume({ resumeSessionId: id, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(() => h2.dispose())
+  await sleep(60)
+  assert.deepEqual(postRestartTargets, [], 'cold restart after tail retraction must not recompress valid lookup turns')
+  assert.equal(store.load(id).memory.coversThroughTurn, 4)
+  assert.equal(store.load(id).compaction.coversThroughTurn, 2)
+
+  // Normal follow-up turn after restart continues cleanly from Turn 4 memory with exactly 1 compression call
+  host2.adapter.pending.push({ kind: 'text', text: 'Turn 5 after restart.' })
+  host2.followup(h2.agent, 'Continue after restart.')
+  await h2.agent.whenIdle()
+  ends[7] = h2.agent.session.snapshotEvents().findLast(e => e.type === 'turn/end').seq
+  await durable(7, h2.agent.session)
+  assert.deepEqual(postRestartTargets, [7])
+})

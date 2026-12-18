@@ -223,3 +223,69 @@ test('a changed checkpoint or partial result rewrite cannot launder old read_cha
   assert.doesNotMatch(JSON.stringify(entries.map(e=>e.message)),/CHECKPOINT_BEFORE/)
   assert.match(JSON.stringify(s.snapshotEvents()),/CHECKPOINT_BEFORE/)
 })
+
+
+test('prefix-scoped lookup basis keeps earlier lookups valid after later retraction, while retiring direct, indirect, PTC and search lookups after earlier edits', async t => {
+  const { s, addUser, assistant, start, end, take, text, user, replace } = await openSession(t)
+  const addDirectLookup = (turn, id, name, args, resultText) => {
+    const basis = take().transcript.lookupBasis
+    assistant(turn, 1, [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }])
+    const beg = s.append('tool/call', { turn, step: 1, name, arguments: JSON.stringify(args), callId: id })
+    return s.append('tool/result', {
+      turn, step: 1, meta: { slimHistoryBasis: basis },
+      message: { role: 'tool', id: id + '-res', toolCallId: id, source: { kind: 'tool', callId: id }, content: text(resultText) },
+    }, { surfaceOp: 'append', sourceEventSeqs: [beg.seq] })
+  }
+  const addPtcLookup = (turn, rootId, childName, childArgs, childText, outerText) => {
+    const basis = take().transcript.lookupBasis
+    const args = JSON.stringify({ code: `return await tools.${childName}(${JSON.stringify(childArgs)})` })
+    assistant(turn, 1, [{ type: 'tool-call', id: rootId, name: 'run_code', arguments: args }])
+    const beg = s.append('tool/call', { turn, step: 1, name: 'run_code', arguments: args, callId: rootId })
+    const sub = { rootCallId: rootId, parentCallId: rootId, subCallId: rootId + ':ptc:1', name: childName, arguments: childArgs }
+    s.append('tool/ptc-dispatch-start', sub)
+    s.append('tool/ptc-dispatch', { ...sub, isError: false, meta: { slimHistoryBasis: basis }, content: text(childText) })
+    return s.append('tool/result', {
+      turn, step: 1,
+      message: { role: 'tool', id: rootId + '-res', toolCallId: rootId, source: { kind: 'tool', callId: rootId }, content: text(outerText) },
+    }, { surfaceOp: 'append', sourceEventSeqs: [beg.seq] })
+  }
+
+  // Turn 1: early lookup (before turn 2 exists)
+  start(1); addUser('TURN1_KEEP'); addDirectLookup(1, 'lk-t1', 'read_chat_turn', { mode: 'list' }, 'T1_LOOKUP_OK'); assistant(1, 2, text('A1')); end(1)
+  // Turn 2: target turn that will be referenced later
+  start(2); const q2 = addUser('TURN2_SECRET_ALPHA'); const a2 = assistant(2, 1, text('A2_SECRET_ALPHA')); end(2)
+  // Turn 3: direct lookup of turn 2
+  start(3); addUser('check t2'); addDirectLookup(3, 'lk-t3', 'read_chat_turn', { turn: 2 }, 'SAW_TURN2_SECRET_ALPHA'); assistant(3, 2, text('A3')); end(3)
+  // Turn 4: indirect lookup reading turn 3
+  start(4); addUser('check t3'); addDirectLookup(4, 'lk-t4', 'read_tool_call', { turn: 3, call: '001' }, 'INDIRECT_TURN2_SECRET_ALPHA'); assistant(4, 2, text('A4')); end(4)
+  // Turn 5: PTC nested lookup + search lookup
+  start(5); addUser('ptc search'); addPtcLookup(5, 'ptc-t5', 'read_chat_turn', { mode: 'search', keywords: ['ALPHA'] }, 'PTC_CHILD_ALPHA', 'PTC_OUTER_ALPHA'); assistant(5, 2, text('A5')); end(5)
+  // Turn 6: last turn to retract first
+  start(6); const q6 = addUser('TURN6_TAIL'); const a6 = assistant(6, 1, text('A6_TAIL')); end(6)
+
+  // Step 1: Retract turn 6 (the last turn). Lookups in turns 1, 3, 4, 5 MUST remain valid.
+  replace(q6, a6, 'user/message', user('', 'test-retraction'))
+  let view = take()
+  assert.deepEqual(view.transcript.closedRounds.map(r => r.turn), [1, 2, 3, 4, 5])
+  assert.match(formatCallDetail(view.transcript.byTurn.get(1), view.transcript.byTurn.get(1).operations.byDisplayId.get('001')), /T1_LOOKUP_OK/)
+  assert.match(formatCallDetail(view.transcript.byTurn.get(3), view.transcript.byTurn.get(3).operations.byDisplayId.get('001')), /SAW_TURN2_SECRET_ALPHA/)
+  assert.match(formatCallDetail(view.transcript.byTurn.get(4), view.transcript.byTurn.get(4).operations.byDisplayId.get('001')), /INDIRECT_TURN2_SECRET_ALPHA/)
+  assert.match(formatCallDetail(view.transcript.byTurn.get(5), view.transcript.byTurn.get(5).operations.byDisplayId.get('P1')), /PTC_OUTER_ALPHA/)
+  assert.match(formatCallDetail(view.transcript.byTurn.get(5), view.transcript.byTurn.get(5).operations.byDisplayId.get('001')), /PTC_CHILD_ALPHA/)
+
+  // Step 2: Retract turn 2. Turn 1's lookup (strictly before turn 2) stays valid,
+  // while turns 3, 4, 5 (direct, indirect, PTC wrapper + child) MUST all be retired!
+  replace(q2, a2, 'user/message', user('', 'test-retraction'))
+  view = take()
+  assert.match(formatCallDetail(view.transcript.byTurn.get(1), view.transcript.byTurn.get(1).operations.byDisplayId.get('001')), /T1_LOOKUP_OK/)
+  for (const turn of [3, 4]) {
+    const r = view.transcript.byTurn.get(turn)
+    assert.doesNotMatch(formatCallDetail(r, r.operations.byDisplayId.get('001')), /SECRET_ALPHA/)
+    assert.match(formatCallDetail(r, r.operations.byDisplayId.get('001')), /有效历史已更新/)
+  }
+  const r5 = view.transcript.byTurn.get(5)
+  assert.doesNotMatch(formatCallDetail(r5, r5.operations.byDisplayId.get('P1')), /PTC_OUTER_ALPHA/)
+  assert.match(formatCallDetail(r5, r5.operations.byDisplayId.get('P1')), /有效历史已更新/)
+  assert.equal(r5.operations.records.filter(op => op.kind === 'ptc').length, 0, 'PTC children of retired lookup wrapper must be hidden')
+  assert.doesNotMatch(buildCompressionMaterial(view.transcript.closedRounds).join(''), /SECRET_ALPHA|PTC_OUTER_ALPHA|PTC_CHILD_ALPHA/)
+})
