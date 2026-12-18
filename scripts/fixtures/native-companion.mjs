@@ -48,19 +48,24 @@ function *answer(text) {
   yield { type:'usage', usage:{ inputTokens:37, outputTokens:8 } }
   yield { type:'finish', reason:{ kind:'stop' } }
 }
-function *code(id, program) {
-  const args = JSON.stringify({ code:program, description:'Check synthetic test data' })
-  yield { type:'block-start', index:0, blockType:'tool-call' }
-  yield { type:'tool-call-delta', index:0, id, name:'run_code', argumentsDelta:args }
-  yield { type:'block-end', index:0, block:{ type:'tool-call', id, name:'run_code', arguments:args } }
+function *toolCalls(calls) {
+  let index = 0
+  for (const call of calls) {
+    const args = JSON.stringify(call.args ?? {})
+    yield { type:'block-start', index, blockType:'tool-call' }
+    yield { type:'tool-call-delta', index, id:call.id, name:call.name, argumentsDelta:args }
+    yield { type:'block-end', index, block:{ type:'tool-call', id:call.id, name:call.name, arguments:args } }
+    index += 1
+  }
   yield { type:'usage', usage:{ inputTokens:40, outputTokens:10 } }
   yield { type:'finish', reason:{ kind:'tool-calls' } }
 }
-const lookup = round => [
-  'tools.read_chat_turn({turn:1})', 'tools.read_chat_turn({turn:1,mode:"tools"})',
-  'tools.read_tool_call({turn:1,call:"001",mode:"result"})', 'tools.read_tool_call({turn:1,call:"P1"})',
-  'tools.read_chat_turn({mode:"list"})',
-].map(expr => 'try { inspect((await ' + expr.replace('turn:1','turn:' + round) + ').text) } catch (e) { inspect(String(e)) }').join('\n')
+const lookupCalls = (turn, round) => [
+  { id:`lookup-${turn}-full`, name:'read_chat_turn', args:{ turn:round } },
+  { id:`lookup-${turn}-tools`, name:'read_chat_turn', args:{ turn:round, mode:'tools' } },
+  { id:`lookup-${turn}-call`, name:'read_tool_call', args:{ turn:round, call:'001', mode:'result' } },
+  { id:`lookup-${turn}-list`, name:'read_chat_turn', args:{ mode:'list' } },
+]
 
 export function apply(ctx) {
   const current = new Map()
@@ -103,9 +108,9 @@ export function apply(ctx) {
       const boundary = events.find(e=>e.type==='turn/end' && e.data.turn===1).seq
       const childId = 'native-rewind-child', endSeq = boundary + 1
       const handle = await ctx.agents.create({ sessionId:childId,
-        meta:{ cwd:s.header.cwd, isSeeded:true, parentSession:s.id, origin:'rewind', agentPreset:'slim' },
+        meta:{ cwd:s.header.cwd, isSeeded:true, parentSession:s.id, origin:'rewind', agentPreset:'slim-standard' },
         seed:buildForkSeed(events,boundary), parentSource:{sessionId:s.id,endSeq}, inheritedEventCount:endSeq,
-        agentOptions:{provider:'native-compat',model:'compat-model'}, setup:async scope=>{await ctx.agentPresets.mount(scope,'slim')} })
+        agentOptions:{provider:'native-compat',model:'compat-model'}, setup:async scope=>{await ctx.agentPresets.mount(scope,'slim-standard')} })
       handle.agent.followup(user('COMPAT:CHILD'))
       await handle.agent.whenIdle()
       record({kind:'rewind',id:childId, origin:handle.agent.session.header.origin, parent:handle.agent.session.header.parentSession})
@@ -181,13 +186,13 @@ export function apply(ctx) {
       if (purpose !== 'main') { yield* answer('auxiliary'); return }
       if (['native-edit','native-race','native-derived'].includes(id)) panel(agent.session,'main',turn)
       if (trigger === 'COMPAT:ORIGINAL') {
-        if (step === 1) yield* code('fixture-root','const r = await tools.fixture_echo({text:"OLD_TOOL_U54"}); inspect(r);')
+        if (step === 1) yield* toolCalls([{ id:'fixture-root', name:'fixture_echo', args:{ text:'OLD_TOOL_U54' } }])
         else yield* answer('OLD_FINAL_F49')
       } else if (trigger === 'COMPAT:REPLACE') {
-        if (step === 1) yield* code('fixture-still-authorized','inspect((await tools.read_tool_call({turn:1,call:"001",mode:"result"})).text)')
+        if (step === 1) yield* toolCalls([{ id:'fixture-still-authorized', name:'read_tool_call', args:{ turn:1, call:'001', mode:'result' } }])
         else yield* answer('REPLACED_QUESTION_CONFIRMED')
       } else if (trigger === 'COMPAT:HISTORY' || trigger === 'COMPAT:READ_DERIVED') {
-        if (step === 1) yield* code('fixture-lookup-' + turn, lookup(trigger === 'COMPAT:READ_DERIVED' ? 2 : 1))
+        if (step === 1) yield* toolCalls(lookupCalls(turn, trigger === 'COMPAT:READ_DERIVED' ? 2 : 1))
         else yield* answer('HISTORY_READ_OK')
       } else if (['COMPAT:ADMITTED_ABORT','COMPAT:ATTEMPT_ONLY'].includes(trigger)) {
         // This is not a pre-step abort: the adapter actually received a request,

@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const NS = 'slim'
+    const isSlimPreset = preset => preset === 'slim-standard' || preset === 'slim'
     const WAIT_LABEL = '正在压缩上一轮记忆，完成后自动继续'
     const PAGE_SIZE = 20
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
@@ -415,7 +416,7 @@ window.__ModuleLoader__.load({
         const latest = useProjection('turnOutline')?.at(-1)
         // DSH opens the turn before pre-step, then publishes its prompt when
         // pre-step returns. Confirm the actual wait with the host before showing it.
-        const turn = running && preset === 'slim' && latest?.prompt === '' ? latest.turn : null
+        const turn = running && isSlimPreset(preset) && latest?.prompt === '' ? latest.turn : null
         const [visible, setVisible] = React.useState(null)
         React.useEffect(() => {
           setVisible(null)
@@ -452,7 +453,7 @@ window.__ModuleLoader__.load({
       function FailureNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
-        const isSlim = !preset || preset === 'slim'
+        const isSlim = !preset || isSlimPreset(preset)
         const [notice, setNotice] = React.useState(null)
         const dismissedRef = React.useRef({ sessionId: null, ids: new Set() })
         if (dismissedRef.current.sessionId !== sessionId) {
@@ -536,7 +537,7 @@ window.__ModuleLoader__.load({
 
       function CompressionView({ sessionId, useSession, useProjection, t }) {
         const preset = useProjection('agentPreset')
-        const nonSlim = typeof preset === 'string' && preset.length > 0 && preset !== 'slim'
+        const nonSlim = typeof preset === 'string' && preset.length > 0 && !isSlimPreset(preset)
         const running = useSession(snapshot => snapshot.running)
         const runningRef = React.useRef(false)
         runningRef.current = running

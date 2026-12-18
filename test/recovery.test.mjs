@@ -337,7 +337,7 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   assert.equal(registeredView.options.id, 'compression')
   assert.equal(registeredView.options.locale, 'slim')
   assert.equal(typeof registeredView.options.label(), 'string')
-  const render = (sessionId, preset = 'slim', prompt = '') => view({
+  const render = (sessionId, preset = 'slim-standard', prompt = '') => view({
     sessionId, useSession: select => select({ running: true }),
     useProjection: key => key === 'agentPreset' ? preset : [{ turn: 2, prompt }],
   })
@@ -347,9 +347,10 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   const notice = render('active')
   assert.equal(notice.props.role, 'status')
   assert.equal(notice.text, '正在压缩上一轮记忆，完成后自动继续')
+  assert.equal(render('active', 'slim').text, '正在压缩上一轮记忆，完成后自动继续')
   assert.equal(render('other'), null)
-  assert.equal(render('active', 'ptc'), null)
-  assert.equal(render('active', 'slim', 'question'), null)
+  assert.equal(render('active', 'standard'), null)
+  assert.equal(render('active', 'slim-standard', 'question'), null)
   cleanup()
   assert.equal(signal.aborted, true)
   assert.equal(check, null)

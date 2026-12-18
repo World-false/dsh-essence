@@ -15,7 +15,7 @@ function textOf(message) {
   return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-test('native rule and catalog updates stay in place; only valid historical skills persist, and legacy time stays hidden', async t => {
+test('native rule, catalog and time-context updates stay in place; only valid historical skills persist, and time-context stays out of compression', async t => {
   const dir = tempDir(t, 'dsh-slim-layers-')
   const host = await createHost({
     slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1 },
@@ -88,16 +88,17 @@ test('native rule and catalog updates stay in place; only valid historical skill
   const main = host.adapter.calls.filter(call => call.purpose !== 'compaction')
   assert.equal(main.length, 3)
 
-  // The plugin appended its rule and catalog after the native user/runtime pair.
+  // The plugin appended its rule, catalog and time-context after the native user/runtime pair.
   const first = main[0].messages
-  assert.deepEqual(first.map(item => item.role), ['system', 'user', 'user', 'user', 'user'])
+  assert.deepEqual(first.map(item => item.role), ['system', 'user', 'user', 'user', 'user', 'user'])
   assert.equal(first[1].source.kind, 'user')
   assert.equal(textOf(first[1]), '第一轮问题。')
   assert.equal(first[2].source.kind, 'runtime-context')
   assert.match(textOf(first[2]), /RUNTIME-OLD-V1/)
-  assert.deepEqual(first.slice(3).map(m => m.source.kind), ['agent-instructions', 'skill-catalog'])
+  assert.deepEqual(first.slice(3).map(m => m.source.kind), ['agent-instructions', 'skill-catalog', 'time-context'])
   assert.match(textOf(first[3]), /RULE-BASELINE-V1/)
   assert.match(textOf(first[4]), /CATALOG-OLD-V1/)
+  assert.match(textOf(first[5]), /LEGACY-CLOCK-OLD-V1/)
 
   // The live turn after loading the skill keeps the native tool call/result.
   const liveAfterSkill = main[1].messages
@@ -126,10 +127,12 @@ test('native rule and catalog updates stay in place; only valid historical skill
     assert.ok(index > 0, `${name} missing`)
   }
   const oldCatalog = find('CATALOG-OLD-V1')
+  const oldClock = find('LEGACY-CLOCK-OLD-V1')
+  const newClock = find('LEGACY-CLOCK-NEW-V2')
   assert.deepEqual(
-    [historyUser, priorRuntime, rule1, oldCatalog, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog],
-    [historyUser, priorRuntime, rule1, oldCatalog, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog].toSorted((a,b) => a-b),
-    'native messages stay on their original side of each other, including injected updates')
+    [historyUser, priorRuntime, rule1, oldCatalog, oldClock, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog, newClock],
+    [historyUser, priorRuntime, rule1, oldCatalog, oldClock, skill, historyAssistant, memory, currentUser, runtime, rule2, catalog, newClock].toSorted((a,b) => a-b),
+    'native messages stay on their original side of each other, including injected updates and time-context')
   assert.deepEqual(second[priorRuntime], first[2], 'the carried snapshot retains original content and identity')
   assert.equal(second[runtime].source.kind, 'runtime-context')
   assert.match(texts[runtime], /replaces earlier versions/)
@@ -137,12 +140,13 @@ test('native rule and catalog updates stay in place; only valid historical skill
   assert.equal(texts[currentUser], '第二轮问题。')
   assert.equal(second[currentUser].source.kind, 'user')
 
-  // Time messages from the older plugin stay in the event log, not in any
-  // request (including compaction). Native catalog update order is unchanged.
+  // Native time-context stays in place in main requests (standard mode) while
+  // never leaking into compression requests.
   const oldTimeEvents = handle.agent.session.snapshotEvents()
     .filter(event => event.type === 'user/message' && event.data.source?.kind === 'time-context')
   assert.deepEqual(oldTimeEvents.map(event => textOf(event.data)), ['LEGACY-CLOCK-OLD-V1', 'LEGACY-CLOCK-NEW-V2'])
-  for (const { messages } of [...main, ...compressions]) {
+  assert.deepEqual(second.filter(m => m.source?.kind === 'time-context').map(textOf), ['LEGACY-CLOCK-OLD-V1', 'LEGACY-CLOCK-NEW-V2'])
+  for (const { messages } of compressions) {
     assert.ok(messages.every(message => message.source?.kind !== 'time-context'))
     assert.doesNotMatch(messages.map(textOf).join('\n'), /LEGACY-CLOCK-(?:OLD-V1|NEW-V2)/)
   }

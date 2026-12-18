@@ -477,3 +477,79 @@ test('main Slim policy guides proactive history lookup, narrowest query path inc
   assert.match(SLIM_POLICY_TEXT, /inspect current files, environment or config when live state matters/)
   assert.match(SLIM_POLICY_TEXT, /never re-execute completed, canceled or withdrawn instructions/)
 })
+
+
+
+test('standard-mode direct tool pressure trimming spills large ordinary tool outputs while protecting direct read_tool_call results', async () => {
+  const events = []
+  const surfaceNodes = []
+  const projectedBySeq = new Map()
+  let seq = 0
+  const add = (type, data) => {
+    const event = { type, seq: seq++, data }
+    events.push(event)
+    return event
+  }
+  add('turn/start', { turn: 1 })
+  const userMessage = { id: 'u-direct', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check history and read the large file directly' }] }
+  const userEv = add('user/message', userMessage)
+  surfaceNodes.push(userEv.seq)
+  projectedBySeq.set(userEv.seq, userMessage)
+
+  const historyArgs = JSON.stringify({ turn: 1, call: '001', mode: 'result' })
+  const assistantHist = {
+    id: 'a-direct-hist', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'call-hist', name: 'read_tool_call', arguments: historyArgs }],
+  }
+  const aHistEv = add('assistant/message', { turn: 1, step: 1, message: assistantHist })
+  surfaceNodes.push(aHistEv.seq)
+  projectedBySeq.set(aHistEv.seq, assistantHist)
+  add('tool/call', { turn: 1, step: 1, callId: 'call-hist', name: 'read_tool_call', arguments: historyArgs })
+  const histMsg = {
+    id: 't-direct-hist', role: 'tool', toolCallId: 'call-hist', source: { kind: 'tool', callId: 'call-hist' }, isError: false,
+    content: [{ type: 'text', text: `DIRECT_HISTORY_ANSWER ${'H'.repeat(5000)}` }],
+  }
+  const histEv = add('tool/result', { turn: 1, step: 1, message: histMsg })
+  surfaceNodes.push(histEv.seq)
+  projectedBySeq.set(histEv.seq, histMsg)
+
+  const readArgs = JSON.stringify({ path: '/tmp/large.log' })
+  const assistantRead = {
+    id: 'a-direct-read', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'call-read', name: 'read', arguments: readArgs }],
+  }
+  const aReadEv = add('assistant/message', { turn: 1, step: 2, message: assistantRead })
+  surfaceNodes.push(aReadEv.seq)
+  projectedBySeq.set(aReadEv.seq, assistantRead)
+  add('tool/call', { turn: 1, step: 2, callId: 'call-read', name: 'read', arguments: readArgs })
+  const readMsg = {
+    id: 't-direct-read', role: 'tool', toolCallId: 'call-read', source: { kind: 'tool', callId: 'call-read' }, isError: false,
+    content: [{ type: 'text', text: `DIRECT_LARGE_READ ${'L'.repeat(10000)}` }],
+  }
+  const readEv = add('tool/result', { turn: 1, step: 2, message: readMsg })
+  surfaceNodes.push(readEv.seq)
+  projectedBySeq.set(readEv.seq, readMsg)
+
+  surfaceNodes.sort((a, b) => a - b)
+  const snapshot = projectedFixture({ events, surfaceNodes, projectedBySeq })
+  let state = emptyState('session-guard-standard')
+  const ctl = {
+    session: { id: 'session-guard-standard' },
+    config: { programToolName: 'run_code' },
+    async mutate(fn) {
+      const proposed = await fn(state)
+      if (proposed === state) return { changed: false, state }
+      state = proposed
+      return { changed: true, state }
+    },
+  }
+
+  const result = await reducePromptPressure(ctl, { snapshot, targetSlimTokens: 2200 })
+  assert.equal(result.changed, true, 'the large direct read tool result should be spilled to make room')
+  assert.equal(result.fit, true)
+  const rendered = buildSlimMessages({ events, surfaceNodes, projectedBySeq, state: result.state, sessionId: 'session-guard-standard', programToolName: 'run_code' })
+  const texts = rendered.map(m => (m.content ?? []).map(b => b.text ?? '').join('')).join('\n')
+  assert.match(texts, /DIRECT_HISTORY_ANSWER/, 'direct read_tool_call result must stay protected')
+  assert.doesNotMatch(texts, /DIRECT_LARGE_READ/, 'large direct read result should be replaced with a Slim pointer')
+  assert.match(texts, /read_tool_call\(\{turn:1, call:"002"\}\)/)
+})

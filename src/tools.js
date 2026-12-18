@@ -93,10 +93,10 @@ export function registerSlimTools(ctx, config, getController) {
     name: 'read_chat_turn',
     description: [
       '查找当前 Slim 会话中的有效轮次、对话、工具目录与关键词证据（含已主动压缩或归档但仍可合法回查的轮次）。',
-      '只记得部分内容或不确定发生在哪一轮时，优先用 read_chat_turn({ mode: "search", keywords: [...] }) 按关键词搜索有效问答、助手进度、工具名、参数、PTC 代码和已保存结果。支持中英文混合关键词（英文不区分大小写，任意一个命中即返回）；可附加 turn 仅搜单轮。搜索只返回命中的轮次、来源、调用编号和简短片段，用于定位后再按需读全文。',
+      '只记得部分内容或不确定发生在哪一轮时，优先用 read_chat_turn({ mode: "search", keywords: [...] }) 按关键词搜索有效问答、助手进度、工具名、参数、脚本代码和已保存结果。支持中英文混合关键词（英文不区分大小写，任意一个命中即返回）；可附加 turn 仅搜单轮。搜索只返回命中的轮次、来源、调用编号和简短片段，用于定位后再按需读全文。',
       '需要了解整个会话结构时用 read_chat_turn({ mode: "list" })，无需 turn。',
       '已知轮次、只想定位工具操作时用 mode:"tools"；需要核对原话与工作过程时用默认 mode:"full"。',
-      '按实际发生顺序列出调用。[NNN] 是真实工具操作（含 run_code 内部调用）；[P编号] 是程序入口。两种编号均可传给 read_tool_call。list/tools/full 均一次返回所选视图的完整文本，totalChars 是文本长度。',
+      '按实际发生顺序列出调用。[NNN] 是工具调用；旧 PTC 会话中若存在程序入口则显示为 [P编号]。两种编号均可传给 read_tool_call。list/tools/full 均一次返回所选视图的完整文本，totalChars 是文本长度。',
     ].join('\n'),
     parameters: {
       type: 'object',
@@ -182,8 +182,8 @@ export function registerSlimTools(ctx, config, getController) {
     name: 'read_tool_call',
     description: [
       '读取当前 Slim 会话中某一次工具调用的详细记录。',
-      '传入 read_chat_turn（含 mode:"search" / "tools" / "full"）实际列出的 turn 和调用标识 call，可查普通调用或 PTC 程序入口。',
-      '只想找回输出时，使用 mode:"result"：返回会话实际保存的结果、状态、错误和截断说明，省略调用参数和 PTC 程序代码。需要检查参数、代码或调用元数据时用默认 mode:"full"。',
+      '传入 read_chat_turn（含 mode:"search" / "tools" / "full"）实际列出的 turn 和调用标识 call，可查普通调用，也兼容旧 PTC 会话中的程序入口。',
+      '只想找回输出时，使用 mode:"result"：返回会话实际保存的结果、状态、错误和截断说明，省略调用参数和元数据。需要检查参数、代码或调用元数据时用默认 mode:"full"。',
       '一次返回所选视图的完整文本，totalChars 是文本长度。',
       '如果结果在会话保存时已被宿主截断/卸载或根本没有结束记录，工具会明确说明；不会把未保存的内容冒充为完整结果。',
     ].join('\n'),

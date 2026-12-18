@@ -2,7 +2,7 @@
 // slot, not the current position of a replacement. Never fall back to the
 // original body when a native message is missing or changed.
 import { createHash } from 'node:crypto'
-import { buildOperations, isDisabledClock, isRealUserMessage, visibleBlocks } from './events.js'
+import { buildOperations, isRealUserMessage, isTimeContext, visibleBlocks } from './events.js'
 
 const upstream = new WeakMap()
 const cache = new WeakMap()
@@ -358,7 +358,7 @@ export function captureEffective(session, programToolName = 'run_code', nativeMe
   for (const entry of entries) {
     if (!entry.event) continue
     byOrigin.set(entry.originSeq, entry)
-    if (entry.event.type === 'user/message' && !isRealUserMessage(entry.message) && !isDisabledClock(entry.message) &&
+    if (entry.event.type === 'user/message' && !isRealUserMessage(entry.message) && !isTimeContext(entry.message) &&
         index.slots.get(entry.seq)?.dialogue) {
       entry.event.replacesDialogue = true
     }

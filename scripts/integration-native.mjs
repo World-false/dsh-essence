@@ -1,4 +1,4 @@
-// DSH 0.3.0-rc.3 SDK process, genuine Slim preset and deterministic LOCAL model.
+// DSH 0.3.0-rc.3+ SDK process, genuine Slim Standard preset and deterministic LOCAL model.
 // DSH_INSTALL_DIR=<installed @deepseek-ai/dsh dir> node scripts/integration-native.mjs
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -18,7 +18,7 @@ const node = process.env.DSH_NODE_EXECUTABLE || process.execPath
 const cli = join(install, 'lib', 'bin.js')
 const pkg = p => JSON.parse(readFileSync(p,'utf8'))
 const version = pkg(join(install,'package.json')).version
-assert.equal(version, '0.3.0-rc.3', 'these tests target the published rc.3 SDK')
+assert.match(version, /^0\.3\.0-rc\.[34]$/, 'these tests target the published rc.3/rc.4 SDK (got ' + version + ')')
 const sdkResolve = createRequire(join(install,'package.json'))
 const root = realpathSync.native(mkdtempSync(join(process.env.DSH_TEST_TMPDIR || repo,'.native-sdk-')))
 const file = join(root,'capture.jsonl'), work = join(root,'work'), home = join(root,'dsh-home')
@@ -61,7 +61,7 @@ function setup() {
   writeFileSync(companion,fixture.replace(/from '(@deepseek-ai\/dsh-[\w-]+)'/g,
     (_, name) => 'from ' + JSON.stringify(pathToFileURL(sdkResolve.resolve(name)).href)))
   writeFileSync(join(profile,'cordis.patch.yml'), [
-    '- id: agent-preset-registry','  config:','    default: slim',
+    '- id: agent-preset-registry','  config:','    default: slim-standard',
     '- insert:', '    - id: native-test-companion','      name: ' + JSON.stringify(companion.replaceAll('\\','/')), '',
   ].join('\n'))
 }
@@ -116,7 +116,10 @@ const reqs = (id,purpose) => read().filter(e=>e.kind==='request' && e.id===id &&
 const main = (id,turn,step=1) => {
   const r = reqs(id,'main').find(e=>e.turn===turn && e.step===step)
   assert.ok(r,'missing main request: '+[id,turn,step].join('/'))
-  assert.deepEqual(r.tools,['run_code'],'this must be a real PTC-backed Slim request')
+  assert.ok(!r.tools.includes('run_code'), 'slim-standard must not expose PTC run_code')
+  for (const required of ['read', 'fixture_echo', 'read_chat_turn', 'read_tool_call', 'workflow']) {
+    assert.ok(r.tools.includes(required), 'slim-standard missing expected standard tool: ' + required)
+  }
   return r
 }
 const end = (id,turn) => read().find(e=>e.kind==='end' && e.id===id && e.turn===turn)
@@ -125,10 +128,10 @@ const state = (id,turn) => eventually('saved memory for ' + id + '/'+turn, () =>
 })
 const run = (id,txt) => instance.prompt(id,txt)
 const output = r => {
-  const tool = r.messages.findLast(m=>m.role==='tool')
-  assert.ok(tool && tool.isError !== true,'expected a successful real PTC result: '+JSON.stringify(tool?.content)?.slice(0,450))
-  const text = tool.content.map(b=>b.text??'').join('\n')
-  assert.doesNotMatch(text,/is not a function|SyntaxError|unknown tool "run_code"|Unhandled exception/)
+  const tools = r.messages.filter(m=>m.role==='tool')
+  assert.ok(tools.length > 0, 'expected at least one direct tool result in step')
+  const text = tools.flatMap(t => (t.content ?? []).map(b=>b.text??'')).join('\n')
+  assert.doesNotMatch(text,/is not a function|SyntaxError|unknown tool|Unhandled exception/)
   return text
 }
 function panelAt(id,turn,label='main') {
@@ -145,7 +148,7 @@ async function check(name,fn) {
 
 try {
   setup(); await start()
-  await check('live PTC children and deferred history queries stay available', async()=>{
+  await check('live direct tool calls and deferred history queries stay available', async()=>{
     const id='native-history'
     await run(id,'COMPAT:ORIGINAL OLD_Q_A24')
     contains(output(main(id,1,2)),'ECHO:OLD_TOOL_U54')

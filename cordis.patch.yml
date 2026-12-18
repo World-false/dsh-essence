@@ -1,14 +1,14 @@
-# Slim is a new preset. It copies the shipped PTC composition and replaces the
-# original pressure/manual compaction backend with the Slim runtime. No other
-# preset or the profile default is modified by this patch. DSH discovers the
-# web client only on a bare package row. Keep the runtime inside Slim.
+# Slim Standard is a new preset. It copies the shipped Standard composition and
+# replaces the original pressure/manual compaction backend with the Slim runtime.
+# No other preset or the profile default is modified by this patch. DSH discovers
+# the web client only on a bare package row. Keep the runtime inside Slim.
 - insert:
-    - id: preset-slim
+    - id: preset-slim-standard
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: slim
-        name: Slim
-        description: 保留 PTC 全部能力，分开保存历史问答、工具过程与每轮压缩记忆。
+        id: slim-standard
+        name: slim-标准
+        description: 保留标准模式全部能力，分开保存历史问答、工具过程与每轮压缩记忆。
         order: 10
         plugins:
           - id: persona
@@ -19,6 +19,8 @@
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
@@ -93,12 +95,10 @@
                   toolName: subagent_fork
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
                 config:
                   provider: spawn
               - id: tool-workflow
                 name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -110,8 +110,8 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          - id: tool-registry-ptc
-            name: '@deepseek-ai/dsh-tool-registry-ptc'
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-document

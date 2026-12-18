@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 
 const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -32,12 +33,12 @@ const fakeIndex = [
   "    { type: 'finish', reason: { kind: 'stop' } },",
   '  ]',
   '}',
-  'function toolChunks(id, args) {',
+  'function toolChunks(id, name, args) {',
   '  const json = JSON.stringify(args)',
   '  return [',
   "    { type: 'block-start', index: 0, blockType: 'tool-call' },",
-  "    { type: 'tool-call-delta', index: 0, id, name: 'run_code', argumentsDelta: json },",
-  "    { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'run_code', arguments: json } },",
+  "    { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: json },",
+  "    { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: json } },",
   "    { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } },",
   "    { type: 'finish', reason: { kind: 'tool-calls' } },",
   '  ]',
@@ -65,16 +66,16 @@ const fakeIndex = [
   '      return',
   '    }',
   '    this.main += 1',
-  '    if (this.config.mode === "ptc") {',
+  '    if (this.config.mode === "standard") {',
   '      if (this.main === 1) {',
-  "        yield* toolChunks('ptc-call-1', { code: \"const r = await tools.probe_echo({ text: 'hello-sdk-ptc' }); inspect(r);\", description: 'Call probe_echo in PTC' })",
+  "        yield* toolChunks('std-call-1', 'probe_echo', { text: 'hello-sdk-standard' })",
   '        return',
   '      }',
-  "      yield* chunksFor('SDK-PTC-FINAL')",
+  "      yield* chunksFor('SDK-STANDARD-FINAL')",
   '      return',
   '    }',
   '    if (this.main === 1) {',
-  "      yield* toolChunks('slim-call-1', { code: \"const r = await tools.probe_echo({ text: 'hello-sdk-slim' }); inspect(r);\", description: 'Call probe_echo inside Slim PTC' })",
+  "      yield* toolChunks('slim-call-1', 'probe_echo', { text: 'hello-sdk-slim' })",
   '      return',
   '    }',
   '    if (this.main === 2) {',
@@ -82,23 +83,23 @@ const fakeIndex = [
   '      return',
   '    }',
   '    if (this.main === 3) {',
-  "      yield* toolChunks('slim-history-turn', { code: \"const r = await tools.read_chat_turn({ turn: 1 }); inspect(r);\", description: 'Inspect round one history' })",
+  "      yield* toolChunks('slim-history-turn', 'read_chat_turn', { turn: 1 })",
   '      return',
   '    }',
   '    if (this.main === 4) {',
-  "      yield* toolChunks('slim-history-tool', { code: \"const r = await tools.read_tool_call({ turn: 1, call: '001' }); inspect(r);\", description: 'Inspect call 001 details' })",
+  "      yield* toolChunks('slim-history-tool', 'read_tool_call', { turn: 1, call: '001' })",
   '      return',
   '    }',
   '    if (this.main === 5) {',
-  "      yield* toolChunks('slim-history-catalog', { code: \"const r = await tools.read_chat_turn({ turn: 1, mode: 'tools' }); inspect(r);\", description: 'Find a prior operation in the tool catalog' })",
+  "      yield* toolChunks('slim-history-catalog', 'read_chat_turn', { turn: 1, mode: 'tools' })",
   '      return',
   '    }',
   '    if (this.main === 6) {',
-  "      yield* toolChunks('slim-history-result', { code: \"const r = await tools.read_tool_call({ turn: 1, call: 'P1', mode: 'result' }); inspect(r);\", description: 'Read only the prior program output' })",
+  "      yield* toolChunks('slim-history-result', 'read_tool_call', { turn: 1, call: '001', mode: 'result' })",
   '      return',
   '    }',
   '    if (this.main === 7) {',
-  "      yield* toolChunks('slim-history-list', { code: \"const r = await tools.read_chat_turn({ mode: 'list' }); inspect(r.text);\", description: 'List session turns without a turn number' })",
+  "      yield* toolChunks('slim-history-list', 'read_chat_turn', { mode: 'list' })",
   '      return',
   '    }',
   "    yield* chunksFor('SDK-SLIM-SECOND-FINAL: history checked.')",
@@ -177,7 +178,9 @@ function setupProfile(root, mode) {
     '    model: probe-model',
     '',
   ].join('\n'))
-  writeFileSync(join(fake, 'index.js'), fakeIndex)
+  const sdkResolve = createRequire(join(INSTALL_PACKAGE, 'package.json'))
+  writeFileSync(join(fake, 'index.js'), fakeIndex.replace(/from '(@deepseek-ai\/dsh-[\w-]+)'/g,
+    (_, name) => 'from ' + JSON.stringify(pathToFileURL(sdkResolve.resolve(name)).href)))
   cpSync(fake, join(modules, FAKE_NAME), { recursive: true })
   const pkgPath = join(destination, 'package.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
@@ -192,7 +195,7 @@ function setupProfile(root, mode) {
   const patch = [
     '- id: agent-preset-registry',
     '  config:',
-    `    default: ${mode === 'slim' ? 'slim' : 'ptc'}`,
+    `    default: ${mode === 'slim-standard' ? 'slim-standard' : 'standard'}`,
     '',
   ].join('\n')
   writeFileSync(patchPath, patch)
@@ -306,7 +309,7 @@ async function runMode(root, mode) {
         contentBlocks: [{ type: 'text', text: '请完成第一轮：先调用工具，然后给出最终答复。' }],
       })
     })
-    if (mode === 'slim') {
+    if (mode === 'slim-standard') {
       await sdk.waitForCapture('compaction', 1)
       // Submit immediately, while the first compression is still in flight.
       await sdk.waitIdle(sdk.sessionId, async () => {
@@ -339,25 +342,26 @@ const keep = process.argv.includes('--keep')
 // linked-plugin resolution compares real paths, so canonicalize before linking.
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-slim-sdk-')))
 try {
-  const slim = await runMode(root, 'slim')
+  const slim = await runMode(root, 'slim-standard')
   if (slim.error) throw slim.error
-  const ptc = await runMode(root, 'ptc')
-  if (ptc.error) throw ptc.error
-  assertSlimCapture(slim.records)
-  assertPtcCapture(ptc.records)
+  const standard = await runMode(root, 'standard')
+  if (standard.error) throw standard.error
+  assertSlimCapture(slim.records, standard.records)
+  assertStandardCapture(standard.records)
   console.log(JSON.stringify({
     ok: true,
     root: keep ? root : undefined,
-    slim: {
+    slimStandard: {
       mainCalls: slim.records.filter(record => record.purpose === null).length,
       compressionCalls: slim.records.filter(record => record.purpose === 'compaction').length,
-      preset: 'slim',
-      realPtcToolNames: [...new Set(slim.records.filter(record => record.purpose === null).flatMap(record => record.tools.map(tool => tool.name)))],
+      preset: 'slim-standard',
+      toolCount: slim.records.find(record => record.purpose === null)?.tools.length ?? 0,
     },
-    ptc: {
-      mainCalls: ptc.records.filter(record => record.purpose === null).length,
-      compressionCalls: ptc.records.filter(record => record.purpose === 'compaction').length,
-      preset: 'ptc',
+    standard: {
+      mainCalls: standard.records.filter(record => record.purpose === null).length,
+      compressionCalls: standard.records.filter(record => record.purpose === 'compaction').length,
+      preset: 'standard',
+      toolCount: standard.records.find(record => record.purpose === null)?.tools.length ?? 0,
     },
   }, null, 2))
 } finally {
@@ -384,30 +388,33 @@ function messageText(message) {
   return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-function assertSlimCapture(records) {
+function assertSlimCapture(records, standardRecords) {
   const main = records.filter(record => record.purpose === null)
   const compressions = records.filter(record => record.purpose === 'compaction')
-  assert.equal(main.length, 8, 'two Slim turns with PTC echo + five history reads produce eight main model requests')
-  assert.equal(compressions.length, 2, 'each normal Slim turn triggers exactly one compression update')
+  const standardTools = standardRecords.find(record => record.purpose === null).tools.map(tool => tool.name).sort()
+  assert.equal(main.length, 8, 'two Slim Standard turns with direct echo + five direct history reads produce eight main model requests')
+  assert.equal(compressions.length, 2, 'each normal Slim Standard turn triggers exactly one compression update')
+  const expectedSlimTools = [...new Set([...standardTools, 'read_chat_turn', 'read_tool_call'])].sort()
   for (const call of main) {
-    assert.deepEqual(call.tools.map(tool => tool.name), ['run_code'], 'real Slim preset keeps the PTC root tool')
-    assert.ok(call.messages.every(message => !['time-context', 'dynamic-time'].includes(message.source?.kind)
-      && message.source?.slot !== 'dynamic-time'), 'no automatic time snapshot reaches the Slim adapter')
+    const names = call.tools.map(tool => tool.name).sort()
+    assert.deepEqual(names, expectedSlimTools, 'slim-standard exposes the exact standard toolset plus Slim history tools')
+    assert.ok(!names.includes('run_code'), 'slim-standard must not expose PTC run_code')
   }
   const first = main[0].messages
   assert.match(messageText(first[0]), /Slim context policy/)
-  assert.match(messageText(first[0]), /run_code/)
+  assert.doesNotMatch(messageText(first[0]), /inside `run_code`/)
+  assert.ok(first.some(message => message.source?.kind === 'time-context'), 'slim-standard retains native time-context in main requests')
   const input = first.findLastIndex(message => message.source?.kind === 'user')
   const runtime = first.findIndex(message => message.source?.kind === 'runtime-context')
   assert.ok(input > 0 && runtime > input, 'the first native runtime snapshot is appended after the prompt')
   assert.deepEqual(main[1].messages.slice(0, first.length), first)
 
-  // The live process remains native inside turn one, including the real PTC tool result.
-  assert.ok(main[1].messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && block.name === 'run_code')))
+  // The live process remains native inside turn one, including the direct tool call and result.
+  assert.ok(main[1].messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && block.name === 'probe_echo')))
   assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-slim')))
 
   // The next Slim turn has verbatim Q&A, the latest memory, retained runtime
-  // context, and the current prompt, but no completed turn's tool process.
+  // and time context, and the current prompt, without completed turn's tool process.
   const second = main[2]
   const secondText = second.messages.map(messageText).join('\n')
   assert.match(secondText, /\[第 1 轮 · 工具调用 1 次\]\n请完成第一轮：先调用工具，然后给出最终答复。/)
@@ -418,44 +425,43 @@ function assertSlimCapture(records) {
   const currentUser = second.messages.findLast(message => message.source?.kind === 'user')
   assert.equal(messageText(currentUser), '请找回第一轮内部调用的准确记录。')
   assert.ok(second.messages.some(message => message.id === first[runtime].id))
-  assert.equal(second.messages.some(message => message.role === 'tool'), false, 'completed-turn PTC tool process is absent from the ordinary second-turn request')
+  assert.equal(second.messages.some(message => message.role === 'tool'), false, 'completed-turn tool process is absent from the ordinary second-turn request')
   assert.equal(secondText.includes('echo:hello-sdk-slim'), false, 'completed-turn tool result body is absent from verbatim history')
 
-  // The two ordinary history tools worked through the real PTC program runtime.
+  // The two ordinary history tools worked directly in standard mode.
   const overview = messageText(main[3].messages.at(-1))
-  assert.match(overview, /^第 1 轮\n程序入口 1 个 · 工具调用 1 次\n状态：正常完成/m)
-  assert.match(overview, /\[P1\] 运行程序：Call probe_echo inside Slim PTC/)
+  assert.match(overview, /^第 1 轮\n1 次工具调用\n状态：正常完成/m)
   assert.match(overview, /\[001\] 调用 probe_echo：\{"text":"hello-sdk-slim"\}/)
   assert.match(overview, /助手最终回复：\nSDK-SLIM-FIRST-FINAL/)
   const detail = messageText(main[4].messages.at(-1))
   assert.match(detail, /第 1 轮 · 调用 \[001\]\n工具：probe_echo\n状态：成功/)
   assert.match(detail, /"text": "hello-sdk-slim"/)
   assert.match(detail, /echo:hello-sdk-slim/)
-  assert.match(detail, /原始调用标识：slim-call-1:ptc:1/)
+  assert.match(detail, /原始调用标识：slim-call-1/)
 
   const catalog = messageText(main[5].messages.at(-1))
   assert.match(catalog, /工具调用目录/)
-  assert.match(catalog, /\[001\] 调用 probe_echo.*成功.*父调用 \[P1\]/)
+  assert.match(catalog, /\[001\] 调用 probe_echo.*成功/)
   assert.doesNotMatch(catalog, /请完成第一轮|SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
   const savedResult = messageText(main[6].messages.at(-1))
-  assert.match(savedResult, /第 1 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
+  assert.match(savedResult, /第 1 轮 · 调用 \[001\]\n工具：probe_echo\n状态：成功/)
   assert.match(savedResult, /echo:hello-sdk-slim/)
-  assert.doesNotMatch(savedResult, /调用参数|const r = await tools\.probe_echo|原始调用标识/)
+  assert.doesNotMatch(savedResult, /调用参数|原始调用标识/)
   const list = messageText(main[7].messages.at(-1))
   assert.match(list, /当前会话共 2 轮/)
-  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜程序入口 1 个 · 工具调用 1 次｜正常完成/)
-  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜程序入口 \d+ 个 · 工具调用 \d+ 次｜进行中/)
+  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜1 次工具调用｜正常完成/)
+  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜\d+ 次工具调用｜进行中/)
   assert.doesNotMatch(list, /SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
 
-  // Both real compression requests know that the final reply is already sent and see the previous memory.
+  // Both real compression requests know that the final reply is already sent, see the previous memory, and exclude time-context.
   for (const call of compressions) {
     assert.equal(call.messages[0].role, 'system')
     assert.equal(call.maxTokens, null, 'respect adapter defaults instead of imposing a 4096 token ceiling')
     assert.match(messageText(call.messages[0]), /delivered reply needs no repeat answer/)
     assert.match(messageText(call.messages[0]), /Suggestions are not user decisions/)
+    assert.ok(call.messages.every(message => message.source?.kind !== 'time-context'), 'time-context stays out of compression requests')
   }
   const firstInput = messageText(compressions[0].messages[1])
-  assert.match(firstInput, /\[P1\] · run_code/)
   assert.match(firstInput, /\[001\] · probe_echo/)
   assert.match(firstInput, /### Final assistant reply \(delivered, do not answer again\)\nSDK-SLIM-FIRST-FINAL/)
   assert.match(firstInput, /SDK-SLIM-FIRST-FINAL/)
@@ -470,16 +476,17 @@ function assertSlimCapture(records) {
   assert.match(secondInput, /hello-sdk-slim/)
 }
 
-function assertPtcCapture(records) {
+function assertStandardCapture(records) {
   const main = records.filter(record => record.purpose === null)
   assert.equal(main.length, 2)
   assert.equal(records.filter(record => record.purpose === 'compaction').length, 0)
-  assert.deepEqual(main[0].tools.map(tool => tool.name), ['run_code'])
+  const toolNames = main[0].tools.map(tool => tool.name)
+  assert.ok(!toolNames.includes('run_code'), 'standard preset does not expose PTC run_code')
+  assert.ok(toolNames.includes('probe_echo') && toolNames.includes('read') && toolNames.includes('workflow'))
   assert.equal(messageText(main[0].messages[0]).includes('Slim context policy'), false)
-  assert.ok(main[0].messages.some(message => message.source?.kind === 'time-context'), 'ordinary PTC still gets native time')
+  assert.ok(main[0].messages.some(message => message.source?.kind === 'time-context'), 'standard preset gets native time')
   const all = main.map(call => call.messages.map(messageText).join('\n')).join('\n')
   assert.equal(all.includes('[Slim 补充记忆'), false)
   assert.equal(all.includes('[第 1 轮 · '), false)
-  assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-ptc')))
-  assert.match(messageText(main[1].messages[0]), /run_code/)
+  assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-standard')))
 }

@@ -163,7 +163,7 @@ export function apply(ctx, inputConfig = {}) {
       if (typeof presets.composedPreset === 'function') return false
       try { composed = presets.presetForSession?.(agent.session) } catch { composed = undefined }
     }
-    return composed === undefined || composed === null || composed === 'slim'
+    return composed === undefined || composed === null || composed === 'slim-standard' || composed === 'slim'
   }
 
   function agentForSession(session) {

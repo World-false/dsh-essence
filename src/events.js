@@ -1,8 +1,8 @@
 const HIDDEN_BLOCKS = new Set(['reasoning', 'tool-call', 'tool-addition', 'tool-removal'])
 
-// This one explicit opt-out belongs to the Slim preset, not to a heuristic
-// for recognizing other extensions or strings that happen to look like dates.
-export function isDisabledClock(message) {
+// Native time-context snapshots stay in place in main requests (standard mode)
+// but are never treated as user dialogue or foreign dialogue replacements.
+export function isTimeContext(message) {
   return message?.role === 'user' && message.source?.kind === 'time-context'
 }
 

@@ -1,4 +1,4 @@
-import { compressionEndReason, describeEndReason, formatStats, hasToolCall, isDisabledClock, isRealUserMessage, statsForRound, textOf, visibleBlocks } from './events.js'
+import { compressionEndReason, describeEndReason, formatStats, hasToolCall, isRealUserMessage, statsForRound, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 
@@ -118,7 +118,7 @@ function appendDialogue(result, { message, turn, seq }, round, history, target) 
     if (history.overflow) {
       if (!history.userCount && target === 'compression') {
         result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[Turn ' + turn + ' · User input exceeded context capacity and was not sent]'))
-      } else if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。'))
+      } else if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。可用 read_chat_turn({turn:' + turn + '}) 查看该轮原文或用 search 按关键词定位需要的片段。'))
     } else if (target === 'compression') {
       result.push(label(message, '[Turn ' + turn + ' · User' + (history.userCount ? ' follow-up' : '') + ']'))
     } else if (history.userCount) {
@@ -248,7 +248,6 @@ export function buildSlimMessages({ view, state, sessionId }) {
     const round = byTurn.get(turn)
     const history = info.get(turn)
     const realUser = isRealUserMessage(message)
-    if (isDisabledClock(message)) continue
     if (message.source?.kind === 'runtime-context' && turn !== undefined && turn !== openRound?.turn && entry !== oldRuntime) continue
     if (skills.has(seq)) result.push(...skills.get(seq))
 
