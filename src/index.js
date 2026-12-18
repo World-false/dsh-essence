@@ -10,7 +10,7 @@ import { makeController, normalizeState } from './controller.js'
 import { captureEffective } from './effective.js'
 import { installRequestView } from './request-view.js'
 import { estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
-import { SLIM_POLICY_TEXT } from './prompts.js'
+import { buildSlimPolicyText } from './prompts.js'
 import { effectiveDigests, SlimStore } from './store.js'
 import { resolveStorageDir } from './storage-dir.js'
 import { CompressionHistoryRecorder, SlimHistoryService } from './compression-history.js'
@@ -20,7 +20,14 @@ import { buildSlimMessages } from './context.js'
 export const name = 'dsh-slim'
 export const inject = ['llm', 'tools', 'systemPrompt']
 
+// Enforce a single active Slim controller per Session across all mounted Slim
+// preset instances (e.g. slim-ptc and slim-standard coexisting in one host).
+const activeOwner = new WeakMap()
+
 const CONFIG_DEFAULTS = {
+  presetId: '',
+  mode: 'ptc',
+  keepTimeContext: undefined,
   programToolName: 'run_code',
   storageDir: '',
   thresholdRatio: 0.82,
@@ -48,6 +55,11 @@ function integerOr(value, fallback, minimum = 0) {
 export function normalizeConfig(input = {}) {
   const raw = input && typeof input === 'object' ? input : {}
   const config = { ...CONFIG_DEFAULTS, ...raw }
+  config.presetId = typeof config.presetId === 'string' ? config.presetId.trim() : ''
+  config.mode = config.mode === 'standard' ? 'standard' : 'ptc'
+  config.keepTimeContext = typeof config.keepTimeContext === 'boolean'
+    ? config.keepTimeContext
+    : config.mode === 'standard'
   config.programToolName = typeof config.programToolName === 'string' && config.programToolName.trim()
     ? config.programToolName.trim()
     : CONFIG_DEFAULTS.programToolName
@@ -163,7 +175,9 @@ export function apply(ctx, inputConfig = {}) {
       if (typeof presets.composedPreset === 'function') return false
       try { composed = presets.presetForSession?.(agent.session) } catch { composed = undefined }
     }
-    return composed === undefined || composed === null || composed === 'slim-standard' || composed === 'slim'
+    if (composed === undefined || composed === null) return true
+    if (config.presetId) return composed === config.presetId
+    return composed === 'slim' || composed === 'slim-standard'
   }
 
   function agentForSession(session) {
@@ -200,16 +214,22 @@ export function apply(ctx, inputConfig = {}) {
     abortCompression(ctl)
     if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
     bySession.delete(ctl.session)
+    if (activeOwner.get(ctl.session)?.ctl === ctl) activeOwner.delete(ctl.session)
   }
 
   function attachAgent(agent) {
     if (!isSlimAgent(agent)) return
     const session = agent.session
     if (bySession.has(session)) return
+    // Synchronously detach any previous Slim preset instance owning this session
+    // (for example during a direct slim-ptc <-> slim-standard switch before the
+    // previous instance's global session/event listener runs).
+    const previousOwner = activeOwner.get(session)
+    if (previousOwner) previousOwner.detach()
     const { events, transcript } = captureEffective(session, config.programToolName, session.deriveMessages())
     let raw = store.load(session.id)
     let adopted = false
-    if (!raw && session.header?.parentSession) {
+    if (!raw && session.header?.isSeeded && session.header?.parentSession) {
       raw = store.load(session.header.parentSession)
       adopted = raw !== null
     }
@@ -241,6 +261,7 @@ export function apply(ctx, inputConfig = {}) {
     ctl.overflowTrial = null
     controllers.set(session.id, ctl)
     bySession.set(session, ctl)
+    activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
     if ((adopted && (state.compaction || state.memory || state.archive))
       || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
         || (raw.memory && !ctl.state.memory)
@@ -258,7 +279,7 @@ export function apply(ctx, inputConfig = {}) {
   ctx.systemPrompt.section({
     name: 'dsh-slim:context-policy',
     order: 6000,
-    text: SLIM_POLICY_TEXT,
+    text: buildSlimPolicyText(config.mode),
     interpolate: false,
   })
 
@@ -394,7 +415,7 @@ export function apply(ctx, inputConfig = {}) {
       const toolsTokens = toolsKnown ? estimateToolsTokens(header.tools) : config.coldStartToolsReserveTokens
       const extraTokens = estimateMessagesTokens(decision.messages) + toolsTokens
       const snapshot = captureEffective(agent.session, config.programToolName)
-      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id })
+      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id, keepTimeContext: config.keepTimeContext, mode: config.mode })
       const promptEstimate = estimateMessagesTokens(projected) + extraTokens
       if (promptEstimate <= routeBudget.budget) return decision
       const result = await reducePromptPressure(ctl, {

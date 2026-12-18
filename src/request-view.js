@@ -16,7 +16,7 @@ export function installRequestView(ctl) {
     const native = upstream()
     if (!attached || ctl.disposed) return native
     const view = captureEffective(session, ctl.config.programToolName, native)
-    return buildSlimMessages({ view, state: ctl.refresh(view), sessionId: session.id })
+    return buildSlimMessages({ view, state: ctl.refresh(view), sessionId: session.id, keepTimeContext: ctl.config.keepTimeContext, mode: ctl.config.mode })
   }
   try {
     Object.defineProperty(session, 'deriveMessages', { configurable: true, writable: true, value: derive })

@@ -18,7 +18,7 @@ function textOf(message) {
 test('native rule, catalog and time-context updates stay in place; only valid historical skills persist, and time-context stays out of compression', async t => {
   const dir = tempDir(t, 'dsh-slim-layers-')
   const host = await createHost({
-    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1 },
+    slimConfig: { storageDir: dir, mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1 },
     includeRuntimeContext: true,
     extraTools: [{
       name: 'skill',
@@ -221,4 +221,113 @@ test('native runtime updates and clears append after consecutive tool steps with
   assert.deepEqual(runtimeMessages(next), [cleared])
   assert.doesNotMatch(next.map(textOf).join('\n'), /ENVIRONMENT-(?:START|CHANGED)/)
   assert.match(next.map(textOf).join('\n'), /PREFIX-TEST-MEMORY/)
+})
+
+test('standard mode collapses compacted time-context to at most one latest hidden snapshot and keeps prefix stable', async t => {
+  const dir = tempDir(t, 'dsh-slim-time-compact-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1 },
+  })
+  t.after(async () => { await host.dispose() })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    compressions.push(options)
+    const isActive = options.messages[1]?.source?.kind === 'slim-active-compaction'
+    return { kind: 'text', text: isActive ? '## Historical Summary\nCOMPACT-SUMMARY' : '## Memory\nAUTO-MEMORY' }
+  }
+  const message = (text, source) => host.createUserMessage({ content: [{ type: 'text', text }], source })
+  host.ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || payload.step !== 1) return decision
+    if ([1, 2, 3, 5].includes(payload.turn)) {
+      return {
+        ...decision,
+        messages: [...decision.messages, message(`CLOCK-T${payload.turn}`, { kind: 'time-context', form: 'snapshot', sections: [] })],
+      }
+    }
+    return decision
+  })
+
+  const sessionId = 'session-time-compact'
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  for (let turn = 1; turn <= 3; turn += 1) {
+    host.adapter.pending.push({ kind: 'text', text: `回复 ${turn}` })
+    host.followup(handle.agent, `问题 ${turn}`)
+    await handle.agent.whenIdle()
+    await host.waitMemory(sessionId, memory => memory?.coversThroughTurn === turn)
+  }
+
+  // Run /compact covering turns 1-3.
+  await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+
+  // Turn 4 (no new clock): only CLOCK-T3 from the compacted turns should remain, not T1/T2.
+  host.adapter.pending.push({ kind: 'text', text: '回复 4' })
+  host.followup(handle.agent, '问题 4')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, memory => memory?.coversThroughTurn === 4)
+
+  // Turn 5 (new CLOCK-T5): CLOCK-T3 stays in place so the compacted prefix does not mutate.
+  host.adapter.pending.push({ kind: 'text', text: '回复 5' })
+  host.followup(handle.agent, '问题 5')
+  await handle.agent.whenIdle()
+
+  const main = host.adapter.calls.filter(call => call.purpose !== 'compaction')
+  const turn4Msgs = main[3].messages
+  const turn5Msgs = main[4].messages
+  assert.deepEqual(turn4Msgs.filter(m => m.source?.kind === 'time-context').map(textOf), ['CLOCK-T3'])
+  assert.deepEqual(turn5Msgs.filter(m => m.source?.kind === 'time-context').map(textOf), ['CLOCK-T3', 'CLOCK-T5'])
+  // Prefix up through CLOCK-T3 is byte-identical between turn 4 and turn 5.
+  const t3Index4 = turn4Msgs.findIndex(m => textOf(m) === 'CLOCK-T3')
+  const t3Index5 = turn5Msgs.findIndex(m => textOf(m) === 'CLOCK-T3')
+  assert.equal(t3Index4, t3Index5)
+  assert.deepEqual(turn5Msgs.slice(0, t3Index5 + 1), turn4Msgs.slice(0, t3Index4 + 1))
+  // Time-context never leaks into compression/compaction requests.
+  for (const { messages } of compressions) {
+    assert.ok(messages.every(m => m.source?.kind !== 'time-context'))
+    assert.doesNotMatch(messages.map(textOf).join('\n'), /CLOCK-T\d/)
+  }
+})
+
+test('ptc mode hides inherited or legacy time-context from both main requests and compression', async t => {
+  const dir = tempDir(t, 'dsh-slim-time-ptc-')
+  const host = await createHost({
+    slimConfig: { storageDir: dir, mode: 'ptc', keepTimeContext: false, compressionRetries: 0, compressionRetryDelayMs: 1 },
+  })
+  t.after(async () => { await host.dispose() })
+  const compressions = []
+  host.adapter.compressionHandler = async (options) => {
+    compressions.push(options)
+    return { kind: 'text', text: '## Memory\nPTC-MEMORY' }
+  }
+  const message = (text, source) => host.createUserMessage({ content: [{ type: 'text', text }], source })
+  host.ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || payload.step !== 1) return decision
+    return {
+      ...decision,
+      messages: [...decision.messages, message(`PTC-CLOCK-T${payload.turn}`, { kind: 'time-context', form: 'snapshot', sections: [] })],
+    }
+  })
+
+  const sessionId = 'session-time-ptc'
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: 'PTC 回复 1' })
+  host.followup(handle.agent, 'PTC 问题 1')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, memory => memory?.coversThroughTurn === 1)
+
+  host.adapter.pending.push({ kind: 'text', text: 'PTC 回复 2' })
+  host.followup(handle.agent, 'PTC 问题 2')
+  await handle.agent.whenIdle()
+
+  const main = host.adapter.calls.filter(call => call.purpose !== 'compaction')
+  for (const call of main) {
+    assert.equal(call.messages.some(m => m.source?.kind === 'time-context'), false)
+    assert.doesNotMatch(call.messages.map(textOf).join('\n'), /PTC-CLOCK-T\d/)
+  }
+  for (const { messages } of compressions) {
+    assert.equal(messages.some(m => m.source?.kind === 'time-context'), false)
+  }
 })

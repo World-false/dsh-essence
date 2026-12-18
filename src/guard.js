@@ -103,7 +103,7 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
   const projected = new Map(entries.filter(item => item.seq !== undefined).map(item => [item.seq, item.message]))
   const digests = effectiveDigests(transcript)
   const target = Math.max(0, Math.floor(targetSlimTokens))
-  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id })
+  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id, keepTimeContext: ctl.config?.keepTimeContext, mode: ctl.config?.mode })
   const tokenCount = state => estimateMessagesTokens(messagesForState(state))
 
   const result = await ctl.mutate((original) => {

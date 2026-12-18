@@ -108,7 +108,7 @@ test('two Slim sessions and a non-Slim session run concurrently without crossing
 
 test('process restart with the real JSONL persistence resumes Slim Q&A, memory and history tools', async t => {
   const root = tempDir(t, 'dsh-slim-restart-')
-  const slimConfig = { storageDir: join(root, 'state'), compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
+  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
   const sessionRoot = join(root, 'sessions')
   const sessionId = 'session-restart-1'
   const registerRuntime = host => host.ctx.systemPrompt.context({
@@ -306,4 +306,38 @@ test('restart catches up three uncovered rounds as three serial per-round tasks 
   assert.match(request, /RECOVERED-ROUND-3/)
   assert.match(request, /\[第 1 轮 · 工具调用 0 次\]\nBEFORE-RESTART-QUESTION-1/)
   assert.match(request, /\[第 3 轮 · 工具调用 0 次\]\nBEFORE-RESTART-QUESTION-3/)
+})
+
+test('unseeded spawned subagent never adopts parent sidecar memory, while seeded fork inherits it', async t => {
+  const root = tempDir(t, 'dsh-slim-subagent-sidecar-')
+  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1 }
+  const host = await createHost({ slimConfig, extraTools: tools() })
+  t.after(async () => { await host.dispose() })
+  host.adapter.compressionHandler = async () => ({ kind: 'text', text: '## Memory\nPARENT-SECRET-MEMORY' })
+
+  const parentId = 'session-parent-1'
+  const parent = await host.ctx.agents.create({ sessionId: parentId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await parent.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: '父会话回复。' })
+  host.followup(parent.agent, '父会话问题。')
+  await parent.agent.whenIdle()
+  await host.waitMemory(parentId, 1)
+
+  // Spawned subagent: has parentSession, origin: 'subagent', isSeeded is NOT true.
+  const childId = 'session-subagent-1'
+  const child = await host.ctx.agents.create({
+    sessionId: childId,
+    agentOptions: { provider: 'fake', model: 'fake-1' },
+    setup: async (_ctx, agent) => {
+      agent.session.header = { ...(agent.session.header ?? {}), parentSession: parentId, origin: 'subagent', isSeeded: false }
+    },
+  })
+  t.after(async () => { await child.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: '子代理回复。' })
+  host.followup(child.agent, '子代理独立任务。')
+  await child.agent.whenIdle()
+
+  const childCall = host.adapter.calls.find(c => c.purpose !== 'compaction' && c.sessionId === childId)
+  assert.ok(childCall)
+  assert.doesNotMatch(contentsOf(childCall), /PARENT-SECRET-MEMORY/, 'unseeded spawned subagent must not adopt parent sidecar memory')
 })

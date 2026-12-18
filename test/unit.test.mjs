@@ -13,7 +13,7 @@ import { reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
 import {
   buildActiveCompactionSystemPrompt, buildActiveCompactionUserPrompt,
-  buildCompressionSystemPrompt, buildCompressionUserPrompt, isEmptyMemory, SLIM_POLICY_TEXT,
+  buildCompressionSystemPrompt, buildCompressionUserPrompt, buildSlimPolicyText, isEmptyMemory, SLIM_POLICY_TEXT,
 } from '../src/prompts.js'
 import { proofsFor } from './helpers/memory-fixture.mjs'
 import { emptyState } from '../src/store.js'
@@ -552,4 +552,85 @@ test('standard-mode direct tool pressure trimming spills large ordinary tool out
   assert.match(texts, /DIRECT_HISTORY_ANSWER/, 'direct read_tool_call result must stay protected')
   assert.doesNotMatch(texts, /DIRECT_LARGE_READ/, 'large direct read result should be replaced with a Slim pointer')
   assert.match(texts, /read_tool_call\(\{turn:1, call:"002"\}\)/)
+})
+
+test('buildSlimPolicyText adapts tool invocation guidance between ptc and standard modes', () => {
+  const ptc = buildSlimPolicyText('ptc')
+  const std = buildSlimPolicyText('standard')
+  assert.match(ptc, /run_code/)
+  assert.match(ptc, /PTC code/)
+  assert.doesNotMatch(std, /run_code/)
+  assert.doesNotMatch(std, /PTC code/)
+  assert.match(std, /call `read_tool_call/)
+  assert.match(std, /read_chat_turn\(\{mode:"search", keywords:\[\.\.\.\]\}\)/)
+})
+
+test('standard-mode parallel multi-tool calls, failed calls, and interrupted calls without results preserve accurate numbering, status, and compression material', () => {
+  const events = []
+  const surfaceNodes = []
+  const projectedBySeq = new Map()
+  let seq = 0
+  const add = (type, data) => {
+    const ev = { type, seq: seq++, data }
+    events.push(ev)
+    return ev
+  }
+  const addMsg = (type, data, msg) => {
+    const ev = add(type, data)
+    surfaceNodes.push(ev.seq)
+    projectedBySeq.set(ev.seq, msg)
+    return ev
+  }
+
+  add('turn/start', { turn: 1 })
+  const u1 = { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run parallel checks' }] }
+  addMsg('user/message', u1, u1)
+
+  // Step 1: parallel calls — c1 succeeds, c2 fails.
+  const a1 = {
+    id: 'a1', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [
+      { type: 'tool-call', id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) },
+      { type: 'tool-call', id: 'c2', name: 'bash', arguments: JSON.stringify({ command: 'exit 1' }) },
+    ],
+  }
+  addMsg('assistant/message', { turn: 1, step: 1, message: a1 }, a1)
+  add('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) })
+  add('tool/call', { turn: 1, step: 1, callId: 'c2', name: 'bash', arguments: JSON.stringify({ command: 'exit 1' }) })
+  const r1 = { id: 'tr1', role: 'tool', toolCallId: 'c1', source: { kind: 'tool', callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'FILE-A-OK' }] }
+  const r2 = { id: 'tr2', role: 'tool', toolCallId: 'c2', source: { kind: 'tool', callId: 'c2' }, isError: true, content: [{ type: 'text', text: 'CMD-FAILED-1' }] }
+  addMsg('tool/result', { turn: 1, step: 1, message: r1 }, r1)
+  addMsg('tool/result', { turn: 1, step: 1, message: r2 }, r2)
+
+  // Step 2: c3 starts but turn is aborted before tool/result arrives.
+  const a2 = {
+    id: 'a2', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'c3', name: 'grep', arguments: JSON.stringify({ pattern: 'TODO' }) }],
+  }
+  addMsg('assistant/message', { turn: 1, step: 2, message: a2 }, a2)
+  add('tool/call', { turn: 1, step: 2, callId: 'c3', name: 'grep', arguments: JSON.stringify({ pattern: 'TODO' }) })
+  add('turn/end', { turn: 1, reason: 'aborted' })
+
+  const transcript = parseTranscript(events, { surfaceNodes, projectedBySeq })
+  assert.equal(transcript.closedRounds.length, 1)
+  const round = transcript.closedRounds[0]
+  assert.equal(round.endReason, 'aborted')
+  const ops = round.operations.records
+  assert.equal(ops.length, 3)
+  assert.deepEqual(ops.map(o => [o.displayId, o.name, o.status]), [
+    ['001', 'read', 'ok'],
+    ['002', 'bash', 'error'],
+    ['003', 'grep', 'incomplete'],
+  ])
+  const overview = formatTurnOverview(round)
+  assert.match(overview, /\[001\]/)
+  assert.match(overview, /\[002\].*失败/)
+  assert.match(overview, /\[003\].*结果未记录/)
+  const material = buildCompressionMaterial([round]).join('\n')
+  assert.match(material, /\[001\]/)
+  assert.match(material, /FILE-A-OK/)
+  assert.match(material, /\[002\]/)
+  assert.match(material, /CMD-FAILED-1/)
+  assert.match(material, /\[003\]/)
+  assert.match(material, /grep/)
 })
