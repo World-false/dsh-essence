@@ -1,19 +1,24 @@
 ---
 name: desktop-runtime
-description: "桌面端挂载、重载与压缩页。插件页报 locale、标签和提示消失、重启后行为不同、安装或界面恢复时读。"
+description: "桌面端挂载、重载与压缩页。安装或重载插件、双预设切换、重复接管、压缩页消失或报 locale 时读。"
 metadata:
   type: reference
-  updated: 2026-12-18
+  updated: 2026-12-19
 ---
 
 # 桌面端挂载、重载与压缩页
 
 ## 本机的三层状态
 
-- Windows Desktop 的 `profiles/desktop/node_modules/dsh-slim` 在 2026-12-18 核对为指向本仓库的目录链接。拉取和本地编辑会改变磁盘代码，运行中的控制器可能仍是旧版。分别核实磁盘文件、后端预设与会话、前端页面三个状态。
-- Slim 单独注册 `preset-slim`，复用 PTC 组件，不能改原生 PTC 或默认预设。`cordis.patch.yml` 的包级 `dsh-slim` 挂载供状态和客户端发现，具体运行时属于 Slim。用户 profile 的 patch 与仓库同名文件用途不同。早期安装中曾发现界面并行改动模型设置，别把不相关变更回滚。
+- 2026-12-19 核对 Windows Desktop 的 `profiles/desktop/node_modules/dsh-slim` 是指向本仓库的目录链接。更新仓库会同时改变插件磁盘文件，运行中的控制器可能仍是旧版。分别核实磁盘文件、后端预设与会话、前端页面三个状态。
+- 仓库 `cordis.patch.yml` 的包级 `dsh-slim` 挂载供状态和客户端发现。用户 profile 的同名文件用途不同。早期安装中曾发现界面并行改动模型设置，别把不相关变更回滚。
 - 旧机器安装曾遇到 pnpm 的 `virtualStoreDir` 使用联接前路径而宿主使用真实盘路径。先确认路径身份、宿主使用的 pnpm 和现有记录。这是当时单机排障，不是新安装步骤。正常安装用官方插件管理器，不要默认重装依赖或修改 profile。
-- 会话创建时可能先是 PTC，然后在首条消息前选择 Slim。切换时需要正确挂接和卸载，验证 `Slim → PTC → Slim` 以及切换后冷启动。不要要求用户在首轮开始后切换已锁定的预设。
+
+## 两种预设共存与切换
+
+- `preset-slim` 显示为 `slim-ptc`，内部 ID 保留 `slim` 以兼容旧会话。`preset-slim-standard` 显示为 `slim-标准`，ID 为 `slim-standard`。两者各挂一份 `dsh-slim/runtime`，客户端识别两个 ID，状态命名空间仍为 `slim`。
+- 一个会话只选择一个预设。为响应切入与切出，两个运行时都可能收到全局 `session/event`。`src/index.js` 根据实际挂载的预设和各实例的 `presetId` 判断归属，`activeOwner` 在交接时解除旧控制器。标签或压缩重复时，查同一会话是否被接管两次，不能仅凭两个监听器都收到事件判错。
+- 会话创建时可能先是 PTC，然后在首条消息前选择 Slim。用空白会话反复切换两个 Slim 和原生预设，检查切出、切回及冷启动，见 [[sdk-verification]]。不要要求用户在首轮开始后切换已锁定的预设。
 
 ## 两次容易误诊的故障
 

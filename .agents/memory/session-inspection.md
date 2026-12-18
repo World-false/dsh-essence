@@ -1,9 +1,9 @@
 ---
 name: session-inspection
-description: "按会话 ID 核查 Slim。收到 session-…、核对每轮等待、上下文顺序、记忆质量或工具原文时读。"
+description: "按会话 ID 核查 Slim。收到 session-…、核对预设、实际出站请求、每轮等待、记忆质量或工具原文时读。"
 metadata:
   type: reference
-  updated: 2026-12-18
+  updated: 2026-12-19
 ---
 
 # 按会话 ID 核查 Slim
@@ -16,8 +16,14 @@ metadata:
 4. 按原生轮号、`turn/end` 的 seq 和记录 kind 关联。分开记录完成、中断、无有效内容、失败、耗尽、主动接管、空记忆和成功。核查 `memory`、`compaction`、`archive`、实际正文和后续是否引用，不能只数文件。`summaryDigest` 可与正文的 SHA-256 对照。
 5. 用原生 `turn/start`、首次 `step/start`、上轮压缩 `finishedAt` 和命令时间判断等待。新轮可先被接纳。压缩是否赶在首次请求前写入，比事后看到最新记忆更重要。等待、排队与用户主动停止要分开。
 
+## 核对实际发出的主请求
+
+- 原生日志记录接纳顺序，Slim 在主请求中会重新排列已识别的上下文。判断 [[context-labels-and-cache]] 的顺序是否生效，优先看 DSH 发出的 `messages`。首轮日志先出现用户提问不代表发给模型时也排在规则前面。
+- 本机 DSH `0.3.0-rc.4` 曾启用实验性 Inspector 的 Host fetch 采集。有授权且采集尚保留时，可用 NodeJS 诊断的 Network 面板，或通过本机 Worker 的 `/json/list` 找到 `DeepSeek Harness Host`。端口以实际记录为准。用 `Network.enable` 和 `Network.getRequestPostData` 只核对目标会话，先确认请求体完整。不要导出密钥、请求头或无关会话。
+- 按 `step/start` 时间筛选，用当前提问、前文、Slim 策略和工具定义交叉匹配，排除翻译、标题生成和压缩请求。对照消息角色、原文和当时已提交的摘要，工具定义与消息数组分开看。采集只能证明 DSH 发给网关的内容，无法证明网关有无再次改写。缺失、截断或无法唯一匹配时，明确标为回放或证据不足。
+
 ## 评价回答和摘要
 
 - 对每个关键结论交叉看原始提问、最终回复、当时有效的工具结果、当轮自动记忆、主动摘要及下一轮行为。检查用户的最新纠正和授权有没有被覆盖、是否捏造编号、是否仍把已完结任务当待办。注意普通模型算错、摘要把错误传播下去和工具本身出错是三件事。
 - 还原第 N 轮时只给当时已有的有效前缀、那时已提交的有效记忆和摘要。`captureEffective` 配合 `buildSlimMessages` 可做本地回放。只有确认全为追加才可用 `test/helpers/memory-fixture.mjs` 的 `appendOnlySession`。涉及替换、投影或分支时用相应版本原生 SDK。
-- `ad2a5e3c` 曾出现模型自述顺序与适配器回放不一致。旧摘要缺失时用占位只能验证排列。今天的代码回放历史数据不能证明当时网关收到了什么。若出现明显错字或杂语先看 [[summary-corruption]]。
+- 旧摘要缺失时用占位只能验证排列。`ad2a5e3c` 曾出现模型自述顺序与适配器回放不一致。真实出站反例见 [[context-labels-and-cache]]。若出现明显错字或杂语先看 [[summary-corruption]]。
