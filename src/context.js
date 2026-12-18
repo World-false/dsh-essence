@@ -232,7 +232,22 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
  *   9. Current user prompt
  *  10. Current turn subsequent messages, tool calls/results, and intra-turn updates
  */
-export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
+export function autoEligibleClosedRounds(closedRounds, delayEnabled = false) {
+  if (!Array.isArray(closedRounds) || closedRounds.length === 0) return []
+  return delayEnabled ? closedRounds.slice(0, -1) : closedRounds
+}
+
+export function deferredClosedRound(closedRounds, state, delayEnabled = false) {
+  if (!delayEnabled || !Array.isArray(closedRounds) || closedRounds.length === 0) return null
+  const latest = closedRounds.at(-1)
+  const coveredThrough = Math.max(
+    state?.compaction?.coversThroughSeq ?? -1,
+    state?.memory?.coversThroughSeq ?? -1,
+  )
+  return latest.endSeq > coveredThrough ? latest : null
+}
+
+export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayCompressionByOneTurn = false }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
   const compacted = state?.compaction?.summary?.trim()
@@ -278,10 +293,12 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   const leading = []
   const rules = []
   const catalogs = []
-  const loadedSkills = retainedSkills(closed, entries, openStep2Index)
+  const deferred = deferredClosedRound(closed, state, delayCompressionByOneTurn)
+  const eligibleClosed = deferred ? closed.filter(r => r !== deferred) : closed
+  const loadedSkills = retainedSkills(eligibleClosed, entries, openStep2Index)
   const compaction = compactionThrough >= 0 ? compactionMessage(state?.compaction, sessionId) : null
   const history = []
-  const memory = memoryMessage(state?.memory, sessionId, closed, compactionThrough)
+  const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, compactionThrough)
   const live = []
 
   let archiveShown = false
@@ -322,6 +339,8 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
             '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
           archiveShown = true
         }
+      } else if (deferred && round === deferred && !roundInfo.overflow) {
+        history.push(message)
       } else {
         appendDialogue(history, entry, round, roundInfo, 'main', mode)
       }

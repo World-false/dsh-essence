@@ -28,10 +28,15 @@ window.__ModuleLoader__.load({
       '.slim-cv-memory-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-s-14); line-height: 1.75; color: var(--dsw-alias-label-primary); user-select: text; cursor: text; }',
       '.slim-cv-memory-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }',
       '.slim-cv-memory-title { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
-      '.slim-cv-button { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 26px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: var(--dsw-font-xxs-12); }',
+      '.slim-cv-button { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; min-height: 26px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: var(--dsw-font-xxs-12); transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, transform 120ms ease; }',
       '.slim-cv-button:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }',
       '.slim-cv-button:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }',
-      '.slim-cv-button:active { background: var(--dsw-alias-bg-layer-2); }',
+      '.slim-cv-button:active { background: var(--dsw-alias-bg-layer-2); transform: scale(0.97); }',
+      '.slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); }',
+      '.slim-cv-copy-btn[data-copy-state="failed"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); }',
+      '.slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: inline-flex; align-items: center; justify-content: center; transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 160ms ease; }',
+      '.slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: slim-copy-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1); }',
+      '@keyframes slim-copy-pop { 0% { transform: scale(0.65); opacity: 0.4; } 100% { transform: scale(1); opacity: 1; } }',
       '.slim-cv-copy-wrap { display: inline-flex; align-items: center; gap: 6px; }',
       '.slim-cv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }',
       '.slim-cv-empty { box-sizing: border-box; padding: 32px 20px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); text-align: center; }',
@@ -61,8 +66,11 @@ window.__ModuleLoader__.load({
       '.slim-cv-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; }',
       '.slim-cv-detail-label { margin-bottom: 2px; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxs-12); }',
       '.slim-cv-detail-value { color: var(--dsw-alias-label-primary); font: var(--dsw-font-s-14); overflow-wrap: anywhere; }',
-      '.slim-cv-status { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
+      '.slim-cv-status { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
       '.slim-cv-status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }',
+      '.slim-cv-status-spinner { width: 10px; height: 10px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-radius: 50%; animation: slim-cv-spin 850ms linear infinite; }',
+      '.slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, currentColor 14%, transparent) 50%, transparent 80%); transform: translateX(-100%); animation: slim-shimmer 2.1s ease-in-out infinite; }',
+      '@keyframes slim-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }',
       '.slim-cv-status[data-status="success"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
       '.slim-cv-status[data-status="failed"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }',
       '.slim-cv-status[data-status="retrying"] { color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); }',
@@ -74,7 +82,43 @@ window.__ModuleLoader__.load({
       '.slim-cv-load-more { display: flex; justify-content: center; margin-top: 12px; }',
       '.slim-cv-notice { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '@media (max-width: 720px) { .slim-compression-page { padding: 16px 12px calc(var(--dsh-composer-height, 152px) + 28px); } .slim-cv-current-card { padding: 12px; } .slim-cv-memory-box { padding: 12px; } .slim-cv-record-head { padding: 10px 12px; } .slim-cv-record-body { padding: 12px; } }',
-      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot { animation: none; } .slim-cv-chevron { transition: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot, .slim-cv-status::after, .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cv-chevron, .slim-cv-button, .slim-cv-copy-icon { transition: none; } }',
+    ].join('\n')
+
+    const WAIT_STYLES = [
+      '.slim-wait-bar { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 10px 2px 8px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 26%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 8%, transparent); color: var(--dsw-alias-label-secondary, currentColor); font-size: 12px; line-height: 1.5; }',
+      '.slim-wait-bar::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 16%, transparent) 50%, transparent 80%); transform: translateX(-100%); animation: slim-wait-shimmer 2.2s ease-in-out infinite; }',
+      '.slim-wait-spinner { width: 11px; height: 11px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 28%, transparent); border-top-color: var(--dsw-alias-brand-primary, currentColor); border-radius: 50%; animation: slim-wait-spin 850ms linear infinite; }',
+      '.slim-wait-text { position: relative; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }',
+      '@keyframes slim-wait-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-wait-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-wait-bar::after, .slim-wait-spinner { animation: none; } }',
+    ].join('\n')
+
+    const SETTINGS_STYLES = [
+      '.slim-settings { display: flex; flex-direction: column; gap: 20px; color: var(--dsw-alias-label-primary); max-width: 680px; }',
+      '.slim-settings-header { margin: 0; }',
+      '.slim-settings-title { margin: 0; font: var(--dsw-font-m-18); color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.6; }',
+      '.slim-settings-group { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-settings-group-title { margin: 0; font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-card { box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
+      '.slim-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; }',
+      '.slim-settings-row + .slim-settings-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-settings-row-text { flex: 1; min-width: 0; }',
+      '.slim-settings-row-label { font: var(--dsw-font-s-14); font-weight: 500; color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-row-desc { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
+      '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
+      '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
+      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent)); cursor: pointer; transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 180ms ease; }',
+      '.slim-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, transparent); }',
+      '.slim-switch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 2px; }',
+      '.slim-switch:disabled { opacity: 0.55; cursor: not-allowed; }',
+      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1), width 140ms ease, left 140ms ease; }',
+      '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); }',
+      '.slim-switch:not(:disabled):active .slim-switch-thumb { width: 19px; }',
+      '.slim-switch[aria-checked="true"]:not(:disabled):active .slim-switch-thumb { transform: translateX(15px); }',
+      '@media (prefers-reduced-motion: reduce) { .slim-switch, .slim-switch-thumb { transition: none; } }',
     ].join('\n')
 
     const ZH = {
@@ -162,6 +206,21 @@ window.__ModuleLoader__.load({
       'live.now': '实时',
       'live.saved': '已保存',
       'error.unknown': '读取失败',
+      'settings.nav': 'Slim',
+      'settings.title': 'Slim 设置',
+      'settings.subtitle': '管理新建会话的 Slim 预设显示与自动压缩时机。',
+      'settings.presetsTitle': '新建会话预设',
+      'settings.presetPtcLabel': 'slim-ptc',
+      'settings.presetPtcDesc': '在新建会话的预设列表中显示 slim-ptc（代码工具编排模式）。',
+      'settings.presetStandardLabel': 'slim-标准',
+      'settings.presetStandardDesc': '在新建会话的预设列表中显示 slim-标准（直接工具调用模式）。',
+      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
+      'settings.compressionTitle': '自动压缩策略',
+      'settings.delayLabel': '延迟一轮再压缩',
+      'settings.delayDesc': '开启后，始终多保留最近 1 个已结束有效轮次的完整工具过程，直到下一有效轮次结束后再后台压缩它。手动执行 /compact 不受影响。',
+      'settings.loading': '正在读取 Slim 设置…',
+      'settings.loadError': '读取 Slim 设置失败，当前显示默认值。',
+      'settings.saveError': '保存 Slim 设置失败，请稍后重试。',
     }
 
     const EN = {
@@ -249,6 +308,21 @@ window.__ModuleLoader__.load({
       'live.now': 'Live',
       'live.saved': 'Saved',
       'error.unknown': 'Could not load',
+      'settings.nav': 'Slim',
+      'settings.title': 'Slim settings',
+      'settings.subtitle': 'Manage Slim preset visibility for new sessions and automatic compression timing.',
+      'settings.presetsTitle': 'New-session presets',
+      'settings.presetPtcLabel': 'slim-ptc',
+      'settings.presetPtcDesc': 'Show slim-ptc (code-orchestrated tool mode) in the new-session preset list.',
+      'settings.presetStandardLabel': 'slim-标准',
+      'settings.presetStandardDesc': 'Show slim-标准 (direct tool-calling mode) in the new-session preset list.',
+      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). Open a new session or restart if an already-open blank session picker has not refreshed.',
+      'settings.compressionTitle': 'Automatic compression',
+      'settings.delayLabel': 'Delay compression by one turn',
+      'settings.delayDesc': 'Keep the most recent completed effective turn intact in full until the next effective turn finishes, then compress it in the background. Manual /compact is unaffected.',
+      'settings.loading': 'Loading Slim settings…',
+      'settings.loadError': 'Could not load Slim settings; showing defaults.',
+      'settings.saveError': 'Could not save Slim settings. Please try again.',
     }
 
     function errorText(error) {
@@ -324,6 +398,18 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function CopyIcon({ copied }) {
+      if (copied) {
+        return h('svg', { className: 'slim-cv-copy-icon', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M3.2 8.4l3.1 3.1 6.5-6.6', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+      return h('svg', { className: 'slim-cv-copy-icon', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('rect', { x: 5.5, y: 5.5, width: 7.5, height: 7.5, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.3 }),
+        h('path', { d: 'M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+      )
+    }
+
     function CopyButton({ text, t }) {
       const [state, setState] = React.useState('idle')
       const timer = React.useRef(null)
@@ -336,14 +422,23 @@ window.__ModuleLoader__.load({
       }
       const label = state === 'copied' ? t('copy.copied') : state === 'failed' ? t('copy.failed') : t('copy.action')
       return h('span', { className: 'slim-cv-copy-wrap' },
-        h('button', { type: 'button', className: 'slim-cv-button', onClick, title: label }, label),
+        h('button', {
+          type: 'button',
+          className: 'slim-cv-button slim-cv-copy-btn',
+          'data-copy-state': state,
+          onClick,
+          title: label,
+        },
+        h(CopyIcon, { copied: state === 'copied' }),
+        h('span', null, label)),
         h('span', { className: 'slim-cv-sr-only', 'aria-live': 'polite' }, state === 'copied' ? t('copy.copied') : ''),
       )
     }
 
     function StatusPill({ status, t }) {
+      const spinning = status === 'compressing' || status === 'retrying'
       return h('span', { className: 'slim-cv-status', 'data-status': status },
-        h('span', { className: 'slim-cv-status-dot', 'aria-hidden': 'true' }),
+        h('span', { className: spinning ? 'slim-cv-status-spinner' : 'slim-cv-status-dot', 'aria-hidden': 'true' }),
         t('status.' + status),
       )
     }
@@ -444,9 +539,11 @@ window.__ModuleLoader__.load({
         }, [sessionId, turn])
         if (visible?.sessionId !== sessionId || visible?.turn !== turn) return null
         return h('span', {
-          role: 'status', title: WAIT_LABEL,
-          style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, currentColor)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-        }, WAIT_LABEL)
+          role: 'status', title: WAIT_LABEL, className: 'slim-wait-bar',
+        },
+        h('style', null, WAIT_STYLES),
+        h('span', { className: 'slim-wait-spinner', 'aria-hidden': 'true' }),
+        h('span', { className: 'slim-wait-text' }, WAIT_LABEL))
       }
 
       // One-time conversation UI notice when automatic compression finally fails.
@@ -917,10 +1014,164 @@ window.__ModuleLoader__.load({
         name: 'conversation.composer.dock', id: 'slim-failure-notice', order: -9,
       }, FailureNotice))
 
+      function SlimSettingsIcon({ size = 16 }) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M8 2.2 2.5 5.1 8 8l5.5-2.9L8 2.2Z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+          h('path', { d: 'M2.5 8.1 8 11l5.5-2.9', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('path', { d: 'M2.5 11.1 8 14l5.5-2.9', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+
+      function ToggleSwitch({ checked, disabled, label, onToggle }) {
+        return h('button', {
+          type: 'button',
+          role: 'switch',
+          className: 'slim-switch',
+          'aria-checked': checked ? 'true' : 'false',
+          'aria-label': label,
+          disabled: Boolean(disabled),
+          onClick: onToggle,
+        }, h('span', { className: 'slim-switch-thumb', 'aria-hidden': 'true' }))
+      }
+
+      function SlimSettingsSection() {
+        const [settings, setSettings] = React.useState({
+          enableSlimPtc: true,
+          enableSlimStandard: true,
+          delayCompressionByOneTurn: false,
+        })
+        const [loading, setLoading] = React.useState(true)
+        const [savingKey, setSavingKey] = React.useState(null)
+        const [error, setError] = React.useState(null)
+
+        React.useEffect(() => {
+          const controller = new AbortController()
+          let active = true
+          async function load() {
+            try {
+              const result = await ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal)
+              if (!active || controller.signal.aborted) return
+              if (result?.ok && result.value) {
+                setSettings({
+                  enableSlimPtc: result.value.enableSlimPtc !== false,
+                  enableSlimStandard: result.value.enableSlimStandard !== false,
+                  delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+                })
+                setError(null)
+              } else {
+                setError(result?.error?.message || t('settings.loadError'))
+              }
+            } catch {
+              if (active && !controller.signal.aborted) setError(t('settings.loadError'))
+            } finally {
+              if (active && !controller.signal.aborted) setLoading(false)
+            }
+          }
+          void load()
+          return () => {
+            active = false
+            controller.abort()
+          }
+        }, [])
+
+        async function toggleSetting(key) {
+          if (loading || savingKey) return
+          const previous = settings
+          const nextValue = !previous[key]
+          setSettings({ ...previous, [key]: nextValue })
+          setSavingKey(key)
+          setError(null)
+          try {
+            const result = await ctx.connection.rpc.call('/dsh-slim', 'updateSettings', { [key]: nextValue })
+            if (result?.ok && result.value) {
+              setSettings({
+                enableSlimPtc: result.value.enableSlimPtc !== false,
+                enableSlimStandard: result.value.enableSlimStandard !== false,
+                delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+              })
+            } else {
+              setSettings(previous)
+              setError(result?.error?.message || t('settings.saveError'))
+            }
+          } catch {
+            setSettings(previous)
+            setError(t('settings.saveError'))
+          } finally {
+            setSavingKey(null)
+          }
+        }
+
+        const busy = loading || savingKey !== null
+        return h('div', { className: 'slim-settings' },
+          h('style', null, SETTINGS_STYLES),
+          h('header', { className: 'slim-settings-header' },
+            h('h2', { className: 'slim-settings-title' }, t('settings.title')),
+            h('p', { className: 'slim-settings-subtitle' }, t('settings.subtitle')),
+          ),
+          error ? h('div', { className: 'slim-settings-error', role: 'alert' }, error) : null,
+          h('section', { className: 'slim-settings-group' },
+            h('h3', { className: 'slim-settings-group-title' }, t('settings.presetsTitle')),
+            h('div', { className: 'slim-settings-card' },
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetPtcLabel')),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetPtcDesc')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.enableSlimPtc,
+                  disabled: busy,
+                  label: t('settings.presetPtcLabel'),
+                  onToggle: () => toggleSetting('enableSlimPtc'),
+                }),
+              ),
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetStandardLabel')),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetStandardDesc')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.enableSlimStandard,
+                  disabled: busy,
+                  label: t('settings.presetStandardLabel'),
+                  onToggle: () => toggleSetting('enableSlimStandard'),
+                }),
+              ),
+            ),
+            h('p', { className: 'slim-settings-hint' }, t('settings.presetsHint')),
+          ),
+          h('section', { className: 'slim-settings-group' },
+            h('h3', { className: 'slim-settings-group-title' }, t('settings.compressionTitle')),
+            h('div', { className: 'slim-settings-card' },
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.delayDesc')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.delayCompressionByOneTurn,
+                  disabled: busy,
+                  label: t('settings.delayLabel'),
+                  onToggle: () => toggleSetting('delayCompressionByOneTurn'),
+                }),
+              ),
+            ),
+          ),
+        )
+      }
+
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view', id: 'compression', order: 20, locale: NS,
         label: () => t('view.compression'),
       }, CompressionView))
+
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section', id: 'dsh-slim', order: 65, locale: NS,
+        label: () => t('settings.nav'),
+      }, SlimSettingsSection))
+
+      ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name: 'settings.section.icon', id: 'dsh-slim',
+      }, SlimSettingsIcon))
     }
 
     return { name: 'dsh-slim-client', inject: ['locale', 'slots', 'connection'], apply }

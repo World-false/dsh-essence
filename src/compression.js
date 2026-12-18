@@ -1,5 +1,6 @@
 import { captureEffective } from './effective.js'
-import { compactionDialogue, compressionHistory } from './context.js'
+import { autoEligibleClosedRounds, compactionDialogue, compressionHistory } from './context.js'
+import { isDelayCompressionEnabled } from './settings.js'
 import { estimateTextTokens } from './guard.js'
 import { buildCompressionMaterial, createCompressionQueue, packCompressionFragments, takeCompressionChunk } from './history.js'
 import {
@@ -352,7 +353,8 @@ async function compressOnce(ctl, task, signal) {
   // Coverage is always one contiguous prefix: every task advances the oldest
   // uncovered closed round by itself, so queued later rounds cannot make a
   // failed round's material grow.
-  const targetRound = transcript.closedRounds.find(round => round.endSeq > anchor)
+  const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  const targetRound = eligible.find(round => round.endSeq > anchor)
   if (!targetRound || targetRound.endSeq > (task.throughSeq ?? task.targetSeq)) return { noop: true }
   const targetSeq = targetRound.endSeq
   const targetTurn = targetRound.turn
@@ -363,7 +365,8 @@ async function compressOnce(ctl, task, signal) {
   const assertCurrent = () => {
     if (signal.aborted) throw abortError(signal)
     const live = ctl.view()
-    if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
+    if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)
+      || !autoEligibleClosedRounds(live.transcript.closedRounds, isDelayCompressionEnabled(ctl)).some(round => round.endSeq === targetSeq)) {
       ctl.refresh(live)
       throw historyChangedError()
     }
@@ -551,7 +554,8 @@ function activeCancelledError(signal) {
 function canRecoverSupersededTask(ctl, view, task) {
   if (!task || !Number.isInteger(task.targetSeq) || !Number.isInteger(task.targetTurn)) return false
   if (memoryCovers(ctl, task.targetSeq)) return false
-  if (!view.transcript.closedRounds.some(round => round.turn === task.targetTurn && round.endSeq === task.targetSeq)) {
+  const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  if (!eligible.some(round => round.turn === task.targetTurn && round.endSeq === task.targetSeq)) {
     return false
   }
   const retry = ctl.state.compression?.retry
@@ -570,7 +574,8 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
   if (ctl.disposed || ctl.compacting) return
   const view = ctl.view()
   ctl.refresh(view)
-  const validSeqs = new Set(view.transcript.closedRounds.map(round => round.endSeq))
+  const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  const validSeqs = new Set(eligible.map(round => round.endSeq))
   ctl.worker.queue = ctl.worker.queue.filter(item =>
     validSeqs.has(item.targetSeq) && !memoryCovers(ctl, item.targetSeq))
   if (supersededTask && canRecoverSupersededTask(ctl, view, supersededTask)) {
@@ -827,7 +832,8 @@ function oldestUncoveredRound(ctl) {
   const view = ctl.view()
   const { transcript } = view
   const anchor = coverageAnchor(ctl.refresh(view))
-  return transcript.closedRounds.find(round => round.endSeq > anchor) ?? null
+  const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  return eligible.find(round => round.endSeq > anchor) ?? null
 }
 
 function noteWaiting(ctl, reason) {
@@ -860,6 +866,21 @@ export function enqueueTurnCompression(ctl, turn, targetSeq) {
   ctl.refresh(view)
   // A native start/end boundary alone is not an exchange or a work result.
   if (!view.transcript.closedRounds.some(r => r.turn === turn && r.endSeq === targetSeq)) return null
+  if (isDelayCompressionEnabled(ctl)) {
+    const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, true)
+    const latestEligible = eligible.at(-1)
+    if (!latestEligible) return null
+    const anchor = coverageAnchor(ctl.state)
+    const oldest = eligible.find(r => r.endSeq > anchor)
+    if (!oldest) return null
+    enqueueTask(ctl, {
+      targetTurn: oldest.turn,
+      targetSeq: oldest.endSeq,
+      throughSeq: latestEligible.endSeq,
+      reason: 'turn',
+    })
+    return startWorker(ctl)
+  }
   enqueueTask(ctl, { targetTurn: turn, targetSeq, reason: 'turn' })
   return startWorker(ctl)
 }
@@ -871,14 +892,15 @@ export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
   const view = ctl.view()
   const { transcript } = view
   const anchor = coverageAnchor(ctl.refresh(view))
-  const oldest = transcript.closedRounds.find(round => round.endSeq > anchor)
+  const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  const oldest = eligible.find(round => round.endSeq > anchor)
   if (!oldest || (throughSeq !== undefined && oldest.endSeq > throughSeq)) return 0
   const retry = ctl.state.compression?.retry
   if (reason !== 'manual' && retry?.exhausted &&
     matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view, oldest.endSeq))) return 0
   return Number(enqueueTask(ctl, {
     targetTurn: oldest.turn, targetSeq: oldest.endSeq, reason,
-    throughSeq: throughSeq ?? transcript.closedRounds.at(-1).endSeq,
+    throughSeq: throughSeq ?? eligible.at(-1).endSeq,
   }))
 }
 
@@ -989,7 +1011,8 @@ export function latestClosedRound(session, config) {
 export function memoryIsCurrent(ctl) {
   const view = ctl.view()
   ctl.refresh(view)
-  const latest = view.transcript.closedRounds.at(-1)
+  const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  const latest = eligible.at(-1)
   if (!latest) return true
   return coverageAnchor(ctl.state) >= latest.endSeq
 }

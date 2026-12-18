@@ -15,6 +15,7 @@ Slim 是 DeepSeek Harness 的精简预设插件，安装并启用一次即可在
 2. 照常发送、插话或打断。一个有内容的轮次结束后就开始后台压缩。你不必等压缩进度条再输入；下一轮第一次真正请求模型前，Slim 会等待上一轮的记忆提交，默认最多 5 分钟。
 3. 想看历史摘要、自动记忆和每轮状态，打开与「对话」「轨迹」并列的「压缩」页。自动压缩最终失败时，对话输入框上方会给出一次可关闭的明确提醒（同一失败不重复弹出）。手动 `/compact` 会执行**主动压缩**，将此前积累的对话与工作记忆整合为一份固定历史摘要，释放上下文空间；没有新的已完成轮次时不会再调模型。
 4. 模型需要查历史细节时，可以用 `read_chat_turn({mode:"search",keywords:["handlebar","车把"]})` 按中英文关键词定位，`read_chat_turn({mode:"list"})` 看轮次目录，`read_chat_turn({turn:8,mode:"tools"})` 找调用，再用 `read_tool_call({turn:8,call:"001",mode:"result"})` 读返回值。完整参数和调用示例见[历史查询工具](#历史查询工具)。
+5. 在软件「设置 → Slim」中，可按需开关新建会话预设列表中的 **slim-ptc** 与 **slim-标准**（默认均开启；关闭仅隐藏新建入口，不影响已创建的旧会话），以及开关 **延迟一轮再压缩**（默认关闭；开启后始终多保留最近 1 个已结束有效轮次的完整工具过程，待下一有效轮次结束后再后台压缩它，手动 `/compact` 不受影响）。
 
 ## 原始日志、有效历史与 Slim 精简
 
@@ -370,6 +371,7 @@ Windows 可在 PowerShell 中设置同名 `$env:DSH_INSTALL_DIR` 和 `$env:DSH_N
 | `summarizationProvider` / `summarizationModel` | 空 | 两者同时填写时固定摘要路由 |
 | `storageDir` | `$DSH_HOME/storages/dsh-slim/sessions` | 侧车目录，测试用 |
 | `programToolName` | `run_code` | 兼容旧 PTC 会话的程序入口工具名 |
+| `delayCompressionByOneTurn` | `false` | 延迟一轮再压缩开关的回退默认值（桌面端优先以「设置 → Slim」保存的 `settings.json` 为准） |
 
 ## 代码入口
 
@@ -380,5 +382,5 @@ Windows 可在 PowerShell 中设置同名 `$env:DSH_INSTALL_DIR` 和 `$env:DSH_N
 | [src/request-view.js](src/request-view.js)、[src/context.js](src/context.js)、[src/guard.js](src/guard.js) | 包装/释放单个会话的派生入口，对当前有效消息做问答精简、记忆插入和压力保护 |
 | [src/events.js](src/events.js)、[src/history.js](src/history.js)、[src/tools.js](src/tools.js) | 轮次/调用结构，历史工具、压缩材料 |
 | [src/compression.js](src/compression.js)、[src/controller.js](src/controller.js)、[src/store.js](src/store.js) | 后台压缩、来源校验、提交与恢复 |
-| [src/compression-history.js](src/compression-history.js)、[src/status.js](src/status.js)、[src/client.js](src/client.js) | 逐轮记录、只读 RPC、压缩页和等待提示 |
+| [src/settings.js](src/settings.js)、[src/compression-history.js](src/compression-history.js)、[src/status.js](src/status.js)、[src/client.js](src/client.js) | 插件设置持久化与预设可见性过滤、逐轮记录、所有者 RPC、设置页、压缩页与微交互 |
 | [src/storage-dir.js](src/storage-dir.js)、[src/prompts.js](src/prompts.js) | 存储目录、主请求说明及压缩提示词 |

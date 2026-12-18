@@ -279,7 +279,13 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
     useEffect(fn) { effect = fn },
     useState() { return [visible, value => { visible = value }] },
     useRef(value) { return { current: value } },
-    createElement(tag, props, text) { return { tag, props, text } },
+    createElement(tag, props, ...children) { return { tag, props, children } },
+  }
+  const nodeText = node => {
+    if (!node || node.tag === 'style') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(nodeText).join('')
+    return node.children ? nodeText(node.children) : ''
   }
   runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
     window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
@@ -301,13 +307,18 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
     },
     slots: {
       inject(name, mount) {
-        assert.ok(name === 'conversation.composer.dock' || name === 'conversation.view')
+        assert.ok(
+          name === 'conversation.composer.dock'
+          || name === 'conversation.view'
+          || name === 'settings.section'
+          || name === 'settings.section.icon',
+        )
         mount()
       },
       register(options, component) {
         if (options.name === 'conversation.composer.dock' && options.id === 'slim-wait') view = component
         else if (options.name === 'conversation.composer.dock' && options.id === 'slim-failure-notice') failureNotice = component
-        else registeredView = { options, component }
+        else if (options.name === 'conversation.view') registeredView = { options, component }
       },
     },
     connection: { rpc: { async call(channel, method, payload, abort) {
@@ -331,7 +342,7 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   await ctx.plugin(client).await()
   assert.equal(typeof failureNotice, 'function')
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  for (const name of ['connection', 'locale', 'ui-conversation']) {
+  for (const name of ['connection', 'locale', 'ui-conversation', 'ui-settings']) {
     assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-' + name), name)
   }
   assert.equal(registeredView.options.id, 'compression')
@@ -346,8 +357,9 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   await check()
   const notice = render('active')
   assert.equal(notice.props.role, 'status')
-  assert.equal(notice.text, '正在压缩上一轮记忆，完成后自动继续')
-  assert.equal(render('active', 'slim').text, '正在压缩上一轮记忆，完成后自动继续')
+  assert.equal(notice.props.className, 'slim-wait-bar')
+  assert.equal(nodeText(notice), '正在压缩上一轮记忆，完成后自动继续')
+  assert.equal(nodeText(render('active', 'slim')), '正在压缩上一轮记忆，完成后自动继续')
   assert.equal(render('other'), null)
   assert.equal(render('active', 'standard'), null)
   assert.equal(render('active', 'slim-standard', 'question'), null)

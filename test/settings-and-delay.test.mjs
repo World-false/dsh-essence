@@ -1,0 +1,679 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setImmediate as nextTick } from 'node:timers/promises'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { createHost, loadPackage, tempDir, textChunks, toolCallChunks } from './helpers/host.mjs'
+import { DEFAULT_SLIM_SETTINGS, SlimSettingsStore } from '../src/settings.js'
+import * as statusPlugin from '../src/status.js'
+import { buildSlimMessages } from '../src/context.js'
+import { captureEffective } from '../src/effective.js'
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function waitFor(predicate, { timeout = 5000, interval = 10 } = {}) {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (await predicate()) return
+    await sleep(interval)
+  }
+  throw new Error('waitFor timed out')
+}
+
+function textOf(message) {
+  return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
+}
+
+function contentsOf(call) {
+  return call.messages.map(message => textOf(message)).join('\n')
+}
+
+async function runTurn(host, agent, text) {
+  host.followup(agent, text)
+  await agent.whenIdle()
+}
+
+test('SlimSettingsStore persists settings atomically, normalizes invalid fields, and notifies subscribers', (t) => {
+  const dir = tempDir(t, 'dsh-slim-settings-store-')
+  const filePath = join(dir, 'settings.json')
+  const store = new SlimSettingsStore(filePath)
+  assert.deepEqual(store.get(), DEFAULT_SLIM_SETTINGS)
+
+  const seen = []
+  const unsub = store.subscribe(next => seen.push(next))
+  const first = store.update({ enableSlimPtc: false, delayCompressionByOneTurn: true, unknown: 123 })
+  assert.equal(first.changed, true)
+  assert.deepEqual(first.settings, {
+    enableSlimPtc: false,
+    enableSlimStandard: true,
+    delayCompressionByOneTurn: true,
+  })
+  assert.equal(seen.length, 1)
+
+  const noop = store.update({ enableSlimPtc: false, delayCompressionByOneTurn: 'invalid' })
+  assert.equal(noop.changed, false)
+  assert.equal(seen.length, 1)
+  unsub()
+
+  const reloaded = new SlimSettingsStore(filePath)
+  assert.deepEqual(reloaded.get(), {
+    enableSlimPtc: false,
+    enableSlimStandard: true,
+    delayCompressionByOneTurn: true,
+  })
+})
+
+test('status RPC serves getSettings/updateSettings to owner only and persists changes', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-settings-rpc-')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: {
+      handle(channel, handler) {
+        if (channel === '/dsh-slim') rpcHandler = handler
+      },
+    },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin)
+  assert.ok(rpcHandler)
+
+  const denied = await rpcHandler('getSettings', {}, new AbortController().signal, { principal: { kind: 'guest' } })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error.code, 'forbidden')
+
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const initial = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
+  assert.equal(initial.ok, true)
+  assert.deepEqual(initial.value, DEFAULT_SLIM_SETTINGS)
+
+  const updated = await rpcHandler('updateSettings', { enableSlimStandard: false, delayCompressionByOneTurn: true }, new AbortController().signal, ownerPeer)
+  assert.equal(updated.ok, true)
+  assert.deepEqual(updated.value, {
+    enableSlimPtc: true,
+    enableSlimStandard: false,
+    delayCompressionByOneTurn: true,
+  })
+
+  const reread = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
+  assert.deepEqual(reread.value, updated.value)
+  await ctx.fiber.dispose()
+})
+
+test('disabling a Slim preset hides it from remoteExportList while existing sessions keep running and survive restart', async (t) => {
+  const root = tempDir(t, 'dsh-slim-preset-toggle-')
+  const sessionRoot = join(root, 'sessions')
+  const storageDir = join(root, 'storages', 'dsh-slim', 'sessions')
+  mkdirSync(root, { recursive: true })
+
+  async function bootHost() {
+    const { Context } = await loadPackage('cordis')
+    const llmMod = await loadPackage('dsh-llm')
+    const { createUserMessage, LlmAdapter } = llmMod
+    const SessionStore = (await loadPackage('dsh-session-store')).default
+    const PersistedSessionDataService = (await loadPackage('dsh-session-data-persisted')).default
+    const SessionProjectionRegistry = (await loadPackage('dsh-session-projection')).default
+    const SystemPrompt = (await loadPackage('dsh-system-prompt')).default
+    const ToolsService = (await loadPackage('dsh-tools')).default
+    const NativeRegistry = await loadPackage('dsh-tool-registry-native')
+    const AgentRegistry = (await loadPackage('dsh-agent')).default
+    const AgentLoop = (await loadPackage('dsh-agent-loop')).default
+    const timerMod = await loadPackage('cordis-plugin-timer')
+    const CommandRuntime = (await loadPackage('dsh-commands')).default
+    const persistence = await loadPackage('dsh-session-persistence-jsonl')
+    const { Loader } = await loadPackage('cordis-plugin-loader')
+    const AgentPresetRegistry = (await loadPackage('dsh-agent-preset-registry')).default
+    const AgentPreset = (await loadPackage('dsh-agent-preset')).default
+
+    class ScriptedAdapter extends LlmAdapter {
+      constructor() {
+        super()
+        this.calls = []
+        this.mainQueue = []
+        this.compressionCount = 0
+      }
+      async resolveModel(provider, model) {
+        return { provider, id: model, name: model }
+      }
+      async *stream(options) {
+        this.calls.push(options)
+        if (options.purpose === 'compaction') {
+          this.compressionCount += 1
+          yield* textChunks(`## Memory\nTOGGLE-MEMORY-${this.compressionCount}`)
+          return
+        }
+        if (options.purpose !== undefined) {
+          yield* textChunks('aux')
+          return
+        }
+        const spec = this.mainQueue.shift() ?? { text: 'OK-REPLY' }
+        if (spec.calls) yield* toolCallChunks(spec.calls)
+        else yield* textChunks(spec.text)
+      }
+    }
+
+    const adapter = new ScriptedAdapter()
+    const ctx = new Context()
+    ctx.provide('dshHomePath', (...parts) => join(root, ...parts))
+    await ctx.plugin(timerMod.default ?? timerMod)
+    await ctx.plugin(llmMod.default)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, personaPrefix: 'Test agent.' })
+    await ctx.plugin(ToolsService)
+    await ctx.plugin(NativeRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(persistence, { root: sessionRoot, compression: 'none' })
+    await ctx.plugin(CommandRuntime)
+    await ctx.plugin(Loader, { baseUrl: `${pathToFileURL(root).href}/` })
+    await ctx.plugin(AgentPresetRegistry, { default: 'standard', selectedDefault: 'standard' })
+    await ctx.plugin(statusPlugin)
+    await ctx.plugin(AgentPreset, { id: 'standard', name: 'Standard', plugins: [] })
+    const slimRuntimeUrl = pathToFileURL(join(process.cwd(), 'src/index.js')).href
+    await ctx.plugin(AgentPreset, {
+      id: 'slim',
+      name: 'slim-ptc',
+      plugins: [{ name: slimRuntimeUrl, config: { presetId: 'slim', mode: 'ptc', storageDir } }],
+    })
+    await ctx.plugin(AgentPreset, {
+      id: 'slim-standard',
+      name: 'slim-标准',
+      plugins: [{ name: slimRuntimeUrl, config: { presetId: 'slim-standard', mode: 'standard', storageDir } }],
+    })
+    ctx.llm.registerAdapter(['mock'], adapter)
+    return { ctx, adapter, createUserMessage }
+  }
+
+  let host = await bootHost()
+  try {
+    const initialIds = (await host.ctx.agentPresets.remoteExportList()).presets.map(item => item.id)
+    assert.ok(initialIds.includes('slim'))
+    assert.ok(initialIds.includes('slim-standard'))
+
+    const sessionId = 'existing-standard-slim'
+    const handle = await host.ctx.agents.create({
+      sessionId,
+      agentOptions: { provider: 'mock', model: 'm1' },
+      setup: async (agentCtx, agent) => {
+        await host.ctx.agentPresets.mount(agentCtx, 'standard')
+        await host.ctx.agentPresets.select(agent, 'slim-standard')
+      },
+    })
+    const agent = handle.agent; const session = handle.agent.session
+    host.adapter.mainQueue.push({ text: 'TURN-1-OK' })
+    agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 1 question' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    await waitFor(() => host.adapter.compressionCount === 1)
+
+    // Hide slim-standard from new-session list
+    host.ctx.get('slimSettings').update({ enableSlimStandard: false })
+    const afterHide = (await host.ctx.agentPresets.remoteExportList()).presets.map(item => item.id)
+    assert.ok(afterHide.includes('slim'))
+    assert.ok(!afterHide.includes('slim-standard'))
+    assert.ok(afterHide.includes('standard'))
+
+    // Existing slim-standard session still runs normally, uses memory & history lookup
+    host.adapter.mainQueue.push(
+      { calls: [{ id: 'c1', name: 'read_chat_turn', args: { mode: 'list' } }] },
+      { text: 'TURN-2-OK' },
+    )
+    agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 2 question' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    await waitFor(() => host.adapter.compressionCount === 2)
+
+    const turn2Calls = host.adapter.calls.filter(c => c.purpose === undefined)
+    assert.match(contentsOf(turn2Calls[1]), /TOGGLE-MEMORY-1/)
+    const historyOverview = host.ctx.get('slimHistory').overview(session.id)
+    assert.equal(historyOverview.total, 2)
+
+    // Cold restart with slim-standard still disabled: old session reopens & continues cleanly
+    await handle.dispose()
+    await host.ctx.fiber.dispose()
+    host = await bootHost()
+    const restartedList = (await host.ctx.agentPresets.remoteExportList()).presets.map(item => item.id)
+    assert.ok(!restartedList.includes('slim-standard'), 'hidden setting persists across restart')
+    assert.ok(restartedList.includes('slim'))
+
+    const reopenedHandle = await host.ctx.agents.resume({
+      resumeSessionId: sessionId,
+      agentOptions: { provider: 'mock', model: 'm1' },
+      setup: async (agentCtx, reopened) => {
+        const presetId = host.ctx.agentPresets.presetForSession(reopened.session)
+        assert.equal(presetId, 'slim-standard')
+        await host.ctx.agentPresets.mount(agentCtx, presetId)
+      },
+    })
+    host.adapter.mainQueue.push({ text: 'TURN-3-AFTER-RESTART' })
+    reopenedHandle.agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 3 question' }], source: { kind: 'user' } }))
+    await reopenedHandle.agent.whenIdle()
+    await waitFor(() => host.adapter.compressionCount === 1)
+    const turn3Req = host.adapter.calls.find(c => c.purpose === undefined)
+    assert.match(contentsOf(turn3Req), /TOGGLE-MEMORY-2/)
+    assert.equal(contentsOf(turn3Req).match(/\[第 1 轮/g)?.length ?? 0, 1, 'no duplicate turn labels / double attachment')
+    await reopenedHandle.dispose()
+  } finally {
+    await host.ctx.fiber.dispose()
+  }
+})
+
+test('delayCompressionByOneTurn keeps latest closed effective turn full, skips waiting/compression, then compresses it after next effective turn', async (t) => {
+  const storageDir = tempDir(t, 'dsh-slim-delay-one-')
+  let compCount = 0
+  const host = await createHost({
+    slimConfig: { mode: 'standard', storageDir, delayCompressionByOneTurn: true },
+    extraTools: [{
+      name: 'lookup_fact',
+      description: 'Lookup a fact',
+      parameters: { key: { type: 'string' } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute(args) { return `FACT-VALUE:${args.key}` },
+    }],
+    handler: (options) => {
+      if (options.purpose === 'compaction') {
+        compCount += 1
+        return { kind: 'text', text: `## Memory\nDELAY-MEMORY-${compCount}` }
+      }
+      return { kind: 'text', text: 'fallback' }
+    },
+  })
+  try {
+    const handle = await host.ctx.agents.create({ sessionId: 'delay-one-turn', agentOptions: { provider: 'fake', model: 'm1' } })
+    t.after(async () => { await handle.dispose().catch(() => {}) })
+    const agent = handle.agent; const session = handle.agent.session
+
+    // Turn 1 with a tool call
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'tc1', name: 'lookup_fact', args: { key: 'alpha' } }] },
+      { kind: 'text', text: 'Turn 1 answer: alpha.' },
+    )
+    await runTurn(host, agent, 'Check alpha')
+    await sleep(60)
+
+    // Turn 1 is deferred: zero compression calls
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 0,
+      'Turn 1 must not trigger auto-compression when delayed')
+
+    // Turn 2 starts: Turn 1's full native tool call + result must be present verbatim
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'tc2', name: 'lookup_fact', args: { key: 'beta' } }] },
+      { kind: 'text', text: 'Turn 2 answer: beta.' },
+    )
+    await runTurn(host, agent, 'Check beta')
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 1)
+
+    const mainCalls = host.adapter.calls.filter(c => c.purpose === undefined)
+    const turn2Step1 = mainCalls[2]
+    assert.ok(turn2Step1.messages.some(m => m.role === 'tool' && textOf(m).includes('FACT-VALUE:alpha')),
+      'Turn 2 must see Turn 1 full tool result verbatim')
+    assert.doesNotMatch(contentsOf(turn2Step1), /尚未纳入这份记忆/, 'deferred round must not trigger pending warning')
+
+    // After Turn 2 finishes, ONLY Turn 1 should be compressed (not Turn 2!)
+    await sleep(60)
+    const compCallsAfterT2 = host.adapter.calls.filter(c => c.purpose === 'compaction')
+    assert.equal(compCallsAfterT2.length, 1, 'only Turn 1 should be compressed after Turn 2 ends')
+    assert.match(contentsOf(compCallsAfterT2[0]), /FACT-VALUE:alpha/)
+    assert.doesNotMatch(contentsOf(compCallsAfterT2[0]), /FACT-VALUE:beta/)
+
+    // Turn 3 starts: Turn 1 is slimmed + covered by memory, Turn 2 stays full verbatim!
+    host.adapter.pending.push({ kind: 'text', text: 'Turn 3 answer.' })
+    await runTurn(host, agent, 'Continue to gamma')
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 2)
+
+    const turn3Main = host.adapter.calls.filter(c => c.purpose === undefined).at(-1)
+    assert.ok(!turn3Main.messages.some(m => m.role === 'tool' && textOf(m).includes('FACT-VALUE:alpha')),
+      'Turn 1 tool result should now be slimmed')
+    assert.ok(turn3Main.messages.some(m => m.role === 'tool' && textOf(m).includes('FACT-VALUE:beta')),
+      'Turn 2 tool result must stay full verbatim during Turn 3')
+    assert.match(contentsOf(turn3Main), /\[第 1 轮 · 工具调用 1 次\]/)
+    assert.match(contentsOf(turn3Main), /\[Slim 补充记忆 · 更新至第 1 轮\]/)
+    assert.doesNotMatch(contentsOf(turn3Main), /尚未纳入这份记忆/)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('delayCompressionByOneTurn ignores empty cancelled turns, preserves 10-layer order without time-context, and catches up when toggled off', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-delay-edge-')
+  const storageDir = join(dir, 'sessions')
+  const settingsStore = new SlimSettingsStore(join(dir, 'settings.json'))
+  settingsStore.update({ delayCompressionByOneTurn: true })
+
+  let compCount = 0
+  const host = await createHost({
+    slim: false,
+    extraTools: [{
+      name: 'lookup_fact',
+      description: 'Lookup a fact',
+      parameters: { key: { type: 'string' } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute(args) { return `EDGE-FACT:${args.key}` },
+    }],
+    handler: (options) => {
+      if (options.purpose === 'compaction') {
+        compCount += 1
+        return { kind: 'text', text: `## Memory\nEDGE-MEM-${compCount}` }
+      }
+      return { kind: 'text', text: 'fallback' }
+    },
+  })
+  try {
+    host.ctx.provide('slimSettings', settingsStore)
+    const slimModule = await import(new URL('../src/index.js', import.meta.url).href)
+    await host.ctx.plugin(slimModule, { mode: 'standard', storageDir })
+
+    const handle = await host.ctx.agents.create({ sessionId: 'delay-edge', agentOptions: { provider: 'fake', model: 'm1' } })
+    t.after(async () => { await handle.dispose().catch(() => {}) })
+    const agent = handle.agent; const session = handle.agent.session
+
+    // Turn 1 with tool call
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'e1', name: 'lookup_fact', args: { key: 'one' } }] },
+      { kind: 'text', text: 'Turn 1 done' },
+    )
+    await runTurn(host, agent, 'First')
+    await sleep(50)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 0)
+
+    // Append an empty cancelled turn (turn/start + turn/end with no messages/work)
+    session.append('turn/start', { turn: 2 })
+    session.append('turn/end', { turn: 2, reason: { kind: 'cancelled' } })
+    await sleep(50)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 0,
+      'empty cancelled turn must not evict deferred Turn 1')
+
+    // Verify buildSlimMessages strips time-context and keeps Turn 1 full
+    const view = captureEffective(session, 'run_code')
+    const withFakeTime = {
+      ...view,
+      entries: [
+        { seq: -1, turn: undefined, message: { role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'NOW: 2026-12-18' }] } },
+        ...view.entries,
+      ],
+    }
+    const built = buildSlimMessages({ view: withFakeTime, state: { compaction: null, memory: null }, sessionId: session.id, mode: 'standard', delayCompressionByOneTurn: true })
+    assert.ok(!built.some(m => m.source?.kind === 'time-context'), 'time-context must remain stripped')
+    assert.ok(built.some(m => m.role === 'tool' && textOf(m).includes('EDGE-FACT:one')), 'Turn 1 remains full')
+
+    // Live toggle delay OFF -> immediately triggers catch-up compression for Turn 1!
+    settingsStore.update({ delayCompressionByOneTurn: false })
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 1)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('manual /compact with delayCompressionByOneTurn consolidates all closed rounds including the deferred round without duplication', async (t) => {
+  const storageDir = tempDir(t, 'dsh-slim-delay-compact-')
+  let compCount = 0
+  const host = await createHost({
+    slimConfig: { mode: 'standard', storageDir, delayCompressionByOneTurn: true },
+    extraTools: [{
+      name: 'lookup_fact',
+      description: 'Lookup a fact',
+      parameters: { key: { type: 'string' } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute(args) { return `COMPACT-FACT:${args.key}` },
+    }],
+    handler: (options) => {
+      if (options.purpose === 'compaction') {
+        compCount += 1
+        return { kind: 'text', text: compCount === 1 ? '## Memory\nAUTO-T1' : '## Historical Summary\nCOMPACT-THROUGH-T2' }
+      }
+      return { kind: 'text', text: 'fallback' }
+    },
+  })
+  try {
+    const handle = await host.ctx.agents.create({ sessionId: 'delay-compact', agentOptions: { provider: 'fake', model: 'm1' } })
+    t.after(async () => { await handle.dispose().catch(() => {}) })
+    const agent = handle.agent; const session = handle.agent.session
+
+    // Turn 1 (deferred)
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'f1', name: 'lookup_fact', args: { key: 'k1' } }] },
+      { kind: 'text', text: 'Answer K1' },
+    )
+    await runTurn(host, agent, 'Ask K1')
+    await sleep(40)
+
+    // Turn 2 -> compresses Turn 1, leaves Turn 2 deferred
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'f2', name: 'lookup_fact', args: { key: 'k2' } }] },
+      { kind: 'text', text: 'Answer K2' },
+    )
+    await runTurn(host, agent, 'Ask K2')
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 1)
+
+    // Run /compact: must consolidate Turn 1 (memory + dialogue) AND deferred Turn 2 (uncovered full work records, no duplication)
+    const outcome = await host.ctx.commands.execute(agent, '/compact', [], new AbortController().signal)
+    assert.equal(outcome.result.kind, 'success')
+    assert.match(outcome.result.text, /第 2 轮/)
+
+    const compactionCalls = host.adapter.calls.filter(c => c.purpose === 'compaction')
+    assert.equal(compactionCalls.length, 2)
+    const activePrompt = contentsOf(compactionCalls[1])
+    assert.match(activePrompt, /COMPACT-FACT:k2/, 'deferred Turn 2 full tool result must be included in /compact')
+    assert.equal((activePrompt.match(/Ask K2/g) ?? []).length, 1, 'deferred Turn 2 Q&A must not be duplicated')
+
+    // Turn 3 after /compact: sees fixed historical summary covering 1–2, neither Turn 1 nor Turn 2 full tools
+    host.adapter.pending.push({ kind: 'text', text: 'Answer K3' })
+    await runTurn(host, agent, 'Ask K3')
+    await sleep(50)
+    const turn3Req = host.adapter.calls.filter(c => c.purpose === undefined).at(-1)
+    assert.match(contentsOf(turn3Req), /\[Slim 历史摘要 · 已替代第 1–2 轮原始问答\]/)
+    assert.ok(!turn3Req.messages.some(m => m.role === 'tool' && textOf(m).includes('COMPACT-FACT:k2')))
+    // And Turn 3 itself is now deferred (no auto-compression triggered after Turn 3!)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 2)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('client settings section, micro-interaction classes, WaitNotice shimmer, and CopyButton checkmark state work cleanly', async () => {
+  const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  const registered = new Map()
+  let bundle, messages
+  let currentSettings = { ...DEFAULT_SLIM_SETTINGS }
+  let failSave = false
+  const rpcCalls = []
+
+  function createReactHarness() {
+    let index = 0
+    let dirty = true
+    let effects = []
+    const hooks = []
+    const timers = new Map()
+    let nextTimer = 0
+    const React = {
+      Fragment: Symbol('Fragment'),
+      createElement(tag, props, ...children) { return { tag, props, children } },
+      useRef(initial) { return hooks[index++] ??= { current: initial } },
+      useState(initial) {
+        const slot = hooks[index++] ??= { value: typeof initial === 'function' ? initial() : initial }
+        return [slot.value, update => {
+          const next = typeof update === 'function' ? update(slot.value) : update
+          if (Object.is(slot.value, next)) return
+          slot.value = next
+          dirty = true
+        }]
+      },
+      useEffect(effect, deps) {
+        const slot = hooks[index++] ??= {}
+        if (slot.deps && deps && deps.length === slot.deps.length
+          && deps.every((dep, i) => Object.is(dep, slot.deps[i]))) return
+        slot.deps = deps
+        effects.push(() => {
+          slot.cleanup?.()
+          slot.cleanup = effect()
+        })
+      },
+    }
+    return {
+      React, timers,
+      setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer },
+      clearTimeout(id) { timers.delete(id) },
+      async settle(render) {
+        let tree
+        for (let attempt = 0; attempt < 12; attempt++) {
+          if (dirty) {
+            index = 0
+            dirty = false
+            tree = render()
+            const pending = effects
+            effects = []
+            for (const effect of pending) effect()
+          }
+          await nextTick()
+          if (!dirty) return tree
+        }
+        assert.fail('Component did not settle')
+      },
+    }
+  }
+
+  const harness = createReactHarness()
+  const t = (key, values = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name])
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
+    AbortController,
+    setTimeout: harness.setTimeout,
+    clearTimeout: harness.clearTimeout,
+    navigator: { clipboard: { async writeText() {} } },
+  })
+  bundle.factory(() => harness.React).apply({
+    effect(fn) { return fn() },
+    locale: {
+      register(_ns, dicts) { messages = dicts.zh },
+      bind() { return t },
+    },
+    slots: {
+      inject(_name, mount) { mount() },
+      register(slot, component) { registered.set(`${slot.name}:${slot.id}`, { slot, component }) },
+    },
+    connection: {
+      rpc: {
+        async call(channel, method, payload) {
+          assert.equal(channel, '/dsh-slim')
+          rpcCalls.push({ method, payload })
+          if (method === 'getSettings') return { ok: true, value: { ...currentSettings } }
+          if (method === 'updateSettings') {
+            if (failSave) return { ok: false, error: { message: '磁盘写入失败' } }
+            currentSettings = { ...currentSettings, ...payload }
+            return { ok: true, value: { ...currentSettings } }
+          }
+          return { ok: true, value: null }
+        },
+      },
+    },
+  })
+
+  assert.ok(registered.has('settings.section:dsh-slim'), 'settings.section must be registered')
+  assert.ok(registered.has('settings.section.icon:dsh-slim'), 'settings.section.icon must be registered')
+  assert.equal(registered.get('settings.section:dsh-slim').slot.label(), 'Slim')
+
+  function nodes(value) {
+    if (Array.isArray(value)) return value.flatMap(child => nodes(child))
+    if (typeof value?.tag === 'function') return nodes(value.tag({ ...value.props, children: value.children }))
+    return value?.tag ? [value, ...nodes(value.children)] : []
+  }
+  function textContent(value) {
+    if (value?.tag === 'style') return ''
+    if (typeof value === 'string' || typeof value === 'number') return String(value)
+    if (Array.isArray(value)) return value.map(textContent).join(' ')
+    return value?.children ? textContent(value.children) : ''
+  }
+
+  const SettingsComp = registered.get('settings.section:dsh-slim').component
+  let tree = await harness.settle(() => SettingsComp())
+  const switches = () => nodes(tree).filter(n => n.props?.role === 'switch')
+  assert.equal(switches().length, 3)
+  assert.equal(switches()[0].props['aria-checked'], 'true')
+  assert.equal(switches()[1].props['aria-checked'], 'true')
+  assert.equal(switches()[2].props['aria-checked'], 'false')
+  assert.match(textContent(tree), /旧会话不受影响/)
+  assert.match(textContent(tree), /新建会话或重启软件/)
+
+  // Toggle delayCompressionByOneTurn ON
+  await switches()[2].props.onClick()
+  tree = await harness.settle(() => SettingsComp())
+  assert.equal(switches()[2].props['aria-checked'], 'true')
+  assert.equal(currentSettings.delayCompressionByOneTurn, true)
+
+  // Save failure reverts switch and displays alert
+  failSave = true
+  await switches()[0].props.onClick()
+  tree = await harness.settle(() => SettingsComp())
+  assert.equal(switches()[0].props['aria-checked'], 'true', 'failed save must revert toggle')
+  assert.match(textContent(tree), /磁盘写入失败/)
+
+  // Verify reduced-motion and micro-interaction CSS rules are present in client.js
+  assert.match(source, /slim-switch-thumb/)
+  assert.match(source, /slim-wait-bar/)
+  assert.match(source, /slim-wait-shimmer/)
+  assert.match(source, /slim-cv-copy-btn\[data-copy-state="copied"\]/)
+  assert.match(source, /prefers-reduced-motion: reduce/)
+})
+
+test('delayCompressionByOneTurn preserves deferred round across cold restart and recalculates on retraction without blocking wait', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-delay-restart-')
+  const sessionRoot = join(dir, 'sessions-jsonl')
+  const storageDir = join(dir, 'slim-storage')
+  const sessionId = 'delay-restart-session'
+
+  let host = await createHost({
+    sessionRoot,
+    slimConfig: { mode: 'standard', storageDir, delayCompressionByOneTurn: true },
+    handler: (options) => {
+      if (options.purpose === 'compaction') return { kind: 'text', text: '## Memory\nRESTART-DELAY-MEM' }
+      return { kind: 'text', text: 'reply' }
+    },
+  })
+  try {
+    const h1 = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'm1' } })
+    host.adapter.pending.push({ kind: 'text', text: 'Answer 1' })
+    await runTurn(host, h1.agent, 'Question 1')
+    await sleep(50)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 0)
+    await h1.dispose()
+    await host.dispose()
+
+    // Cold restart with 1 closed round and delay ON -> must NOT trigger catch-up compression on attach
+    host = await createHost({
+      sessionRoot,
+      slimConfig: { mode: 'standard', storageDir, delayCompressionByOneTurn: true },
+      handler: (options) => {
+        if (options.purpose === 'compaction') return { kind: 'text', text: '## Memory\nRESTART-DELAY-MEM-2' }
+        return { kind: 'text', text: 'reply' }
+      },
+    })
+    const h2 = await host.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'fake', model: 'm1' } })
+    await sleep(60)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 0,
+      'cold restart must not catch up a deferred round')
+
+    // Turn 2 completes -> Turn 1 compresses, Turn 2 stays deferred
+    host.adapter.pending.push({ kind: 'text', text: 'Answer 2' })
+    await runTurn(host, h2.agent, 'Question 2')
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 1)
+
+    // Retract Turn 2 via native surfaceOp.replace -> Turn 1 is already covered, zero recompression
+    const s2 = h2.agent.session
+    const round2 = captureEffective(s2, 'run_code').transcript.closedRounds.find(r => r.turn === 2)
+    const turn2Nodes = [...s2.surface.nodes].filter(seq => seq > round2.startSeq && seq < round2.endSeq)
+    assert.ok(turn2Nodes.length > 0)
+    s2.append('user/message', host.createUserMessage({ source: { kind: 'plugin-retract' }, content: [] }), {
+      surfaceOp: { op: 'replace', startSeq: turn2Nodes[0], endSeq: turn2Nodes.at(-1) },
+      sourceEventSeqs: turn2Nodes,
+    })
+    await sleep(60)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 1,
+      'retracting deferred Turn 2 must not re-compress already covered Turn 1')
+    await h2.dispose()
+  } finally {
+    await host.dispose()
+  }
+})
