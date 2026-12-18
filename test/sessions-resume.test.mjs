@@ -108,7 +108,7 @@ test('two Slim sessions and a non-Slim session run concurrently without crossing
 
 test('process restart with the real JSONL persistence resumes Slim Q&A, memory and history tools', async t => {
   const root = tempDir(t, 'dsh-slim-restart-')
-  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
+  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
   const sessionRoot = join(root, 'sessions')
   const sessionId = 'session-restart-1'
   const registerRuntime = host => host.ctx.systemPrompt.context({
@@ -171,12 +171,17 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   assert.match(resumedRequest, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.match(resumedRequest, /RESTART-MEMORY/)
   assert.match(resumedRequest, /RESTART-NATIVE-RUNTIME/)
-  assert.match(resumedRequest, /RESTART-LEGACY-CLOCK/)
+  assert.doesNotMatch(resumedRequest, /RESTART-LEGACY-CLOCK/)
   const resumedEvents = handle.agent.session.snapshotEvents().filter(event => event.type === 'user/message')
   assert.deepEqual(resumedEvents.filter(event => event.data.source?.kind === 'runtime-context'), [previousRuntime])
   assert.deepEqual(resumedEvents.find(event => event.seq === previousClock.seq), previousClock)
   assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'runtime-context'), [previousRuntime.data])
-  assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'time-context'), [previousClock.data])
+  assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'time-context'), [])
+  // Runtime sits after working memory and before current user prompt after restart.
+  const memIdx = main[0].messages.findIndex(m => m.source?.kind === 'slim-memory')
+  const rtIdx = main[0].messages.findIndex(m => m.source?.kind === 'runtime-context')
+  const curIdx = main[0].messages.findLastIndex(m => m.source?.kind === 'user')
+  assert.ok(memIdx > 0 && memIdx < rtIdx && rtIdx < curIdx)
   const overview = textOf(main[1].messages.at(-1))
   assert.match(overview, /\[001\] 调用 echo：\{"text":"before-restart"\}/)
   assert.match(overview, /助手最终回复：\n重启前的最终回复。/)
@@ -310,7 +315,7 @@ test('restart catches up three uncovered rounds as three serial per-round tasks 
 
 test('unseeded spawned subagent never adopts parent sidecar memory, while seeded fork inherits it', async t => {
   const root = tempDir(t, 'dsh-slim-subagent-sidecar-')
-  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', keepTimeContext: true, compressionRetries: 0, compressionRetryDelayMs: 1 }
+  const slimConfig = { storageDir: join(root, 'state'), mode: 'standard', compressionRetries: 0, compressionRetryDelayMs: 1 }
   const host = await createHost({ slimConfig, extraTools: tools() })
   t.after(async () => { await host.dispose() })
   host.adapter.compressionHandler = async () => ({ kind: 'text', text: '## Memory\nPARENT-SECRET-MEMORY' })

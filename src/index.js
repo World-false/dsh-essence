@@ -27,7 +27,6 @@ const activeOwner = new WeakMap()
 const CONFIG_DEFAULTS = {
   presetId: '',
   mode: 'ptc',
-  keepTimeContext: undefined,
   programToolName: 'run_code',
   storageDir: '',
   thresholdRatio: 0.82,
@@ -57,9 +56,6 @@ export function normalizeConfig(input = {}) {
   const config = { ...CONFIG_DEFAULTS, ...raw }
   config.presetId = typeof config.presetId === 'string' ? config.presetId.trim() : ''
   config.mode = config.mode === 'standard' ? 'standard' : 'ptc'
-  config.keepTimeContext = typeof config.keepTimeContext === 'boolean'
-    ? config.keepTimeContext
-    : config.mode === 'standard'
   config.programToolName = typeof config.programToolName === 'string' && config.programToolName.trim()
     ? config.programToolName.trim()
     : CONFIG_DEFAULTS.programToolName
@@ -415,7 +411,7 @@ export function apply(ctx, inputConfig = {}) {
       const toolsTokens = toolsKnown ? estimateToolsTokens(header.tools) : config.coldStartToolsReserveTokens
       const extraTokens = estimateMessagesTokens(decision.messages) + toolsTokens
       const snapshot = captureEffective(agent.session, config.programToolName)
-      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id, keepTimeContext: config.keepTimeContext, mode: config.mode })
+      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id, mode: config.mode })
       const promptEstimate = estimateMessagesTokens(projected) + extraTokens
       if (promptEstimate <= routeBudget.budget) return decision
       const result = await reducePromptPressure(ctl, {

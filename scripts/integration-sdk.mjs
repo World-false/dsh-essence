@@ -7,7 +7,7 @@
 //      lookup inside run_code, time-context hidden, 1 compression/turn.
 //   3. slim-standard (slim-标准) vs native standard: exact standard toolset + direct
 //      read_chat_turn/read_tool_call (no run_code), direct tool calls & history lookup,
-//      time-context kept in main & excluded from compression, /compact, 1 compression/turn.
+//      time-context hidden in both Slim modes, 10-layer order, /compact, 1 compression/turn.
 //   4. Coexistence in the SAME host: concurrent slim + slim-standard + ptc + standard
 //      sessions with zero duplicate labels/controllers/compressions, plus repeated
 //      blank-session switching across all four presets.
@@ -217,6 +217,7 @@ function setupDualProfile(root) {
   const env = cleanEnv(root)
   const work = join(root, 'work')
   mkdirSync(work, { recursive: true })
+  writeFileSync(join(work, 'AGENTS.md'), '# Project Rules\nFollow strict Slim 10-layer ordering.\n')
   mkdirSync(join(root, 'user'), { recursive: true })
   const init = spawnSync(ELECTRON, [DSH_BIN, '--profile', 'sdk-preset', '--help'], { cwd: work, env, encoding: 'utf8', timeout: 60000 })
   if (init.status !== 0) throw new Error(`isolated sdk-preset profile init failed (${init.status}): ${init.stderr}\n${init.stdout}`)
@@ -461,7 +462,15 @@ try {
     })
     await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimStdId).length === 2, 'slim-std turn 2 compaction')
 
-    // Run active /compact on slim-standard and verify turn 3 works cleanly.
+    // Run active /compact on BOTH slim-ptc and slim-standard and verify turn 3 works cleanly.
+    await host1.api('/compact', { sessionId: slimPtcId })
+    await host1.api('/turn', {
+      sessionId: slimPtcId,
+      prompt: 'slim ptc turn 3 after compact',
+      steps: [{ text: 'SLIM-PTC-FINAL-3' }],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimPtcId).length === 4, 'slim-ptc compact + turn 3 compaction')
+
     await host1.api('/compact', { sessionId: slimStdId })
     await host1.api('/turn', {
       sessionId: slimStdId,
@@ -484,8 +493,8 @@ try {
     assert.equal(resStd.recorded, 'slim-standard')
     assert.equal(resStd.composed, 'slim-standard')
 
-    await host2.api('/turn', { sessionId: 'dual-slim-ptc', prompt: 'slim ptc resumed turn 3', steps: [{ text: 'SLIM-PTC-RESUMED-3' }] })
-    await host2.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === 'dual-slim-ptc').length === 3, 'slim-ptc resumed turn 3 compaction')
+    await host2.api('/turn', { sessionId: 'dual-slim-ptc', prompt: 'slim ptc resumed turn 4', steps: [{ text: 'SLIM-PTC-RESUMED-4' }] })
+    await host2.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === 'dual-slim-ptc').length === 5, 'slim-ptc resumed turn 4 compaction')
 
     await host2.api('/turn', { sessionId: 'dual-slim-std', prompt: 'slim std resumed turn 4', steps: [{ text: 'SLIM-STD-RESUMED-4' }] })
     await host2.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === 'dual-slim-std').length === 5, 'slim-std resumed turn 4 compaction')
@@ -514,45 +523,84 @@ try {
   assert.equal(messageText(nStd.main[0].messages[0]).includes('Slim context policy'), false)
   assert.ok(nStd.main[0].messages.some(m => m.source?.kind === 'time-context'), 'native standard retains time-context')
 
-  // slim (slim-ptc) vs native ptc: exact ['run_code'], hides time-context, PTC policy, 1 compression/turn, zero duplicate labels.
-  assert.equal(sPtc.comp.length, 3, 'slim-ptc: 3 normal turns => exactly 3 compressions (no double compression)')
+  const describeMessages = (messages) => messages.map((m, idx) => {
+    const kind = m.source?.kind ?? (m.role === 'system' ? 'system' : m.role)
+    const firstLine = messageText(m).split(/\r?\n/).find(l => l.trim())?.slice(0, 60) ?? ''
+    return { idx, role: m.role, kind, firstLine }
+  })
+  const assertTenLayerOrder = (messages, label, { expectHistory = false, expectCompaction = false, expectMemory = false } = {}) => {
+    assert.equal(messages[0].role, 'system', `${label}: layer 1 must be system`)
+    assert.equal(messages.some(m => m.source?.kind === 'time-context'), false, `${label}: must not contain time-context`)
+    const idxOf = pred => messages.findIndex(pred)
+    const rules = idxOf(m => m.source?.kind === 'agent-instructions')
+    const catalog = idxOf(m => m.source?.kind === 'skill-catalog')
+    const compact = idxOf(m => m.source?.kind === 'slim-compaction')
+    const histUser = idxOf(m => m.source?.kind === 'user' && /^\[第 \d+ 轮/.test(messageText(m)))
+    const histAsst = idxOf(m => m.role === 'assistant')
+    const mem = idxOf(m => m.source?.kind === 'slim-memory')
+    const rt = idxOf(m => m.source?.kind === 'runtime-context')
+    const curUser = messages.findLastIndex(m => m.source?.kind === 'user')
+    assert.ok(rules > 0, `${label}: agent-instructions missing`)
+    assert.ok(catalog > rules, `${label}: skill-catalog must follow agent-instructions`)
+    assert.ok(rt > 0 && rt < curUser, `${label}: runtime-context must precede current user prompt`)
+    assert.equal(messages.filter(m => m.source?.kind === 'runtime-context').length, 1, `${label}: exactly 1 runtime-context on turn start`)
+    const seq = [0, rules, catalog]
+    if (expectCompaction) { assert.ok(compact > catalog, `${label}: compaction missing`); seq.push(compact) }
+    if (expectHistory) {
+      assert.ok(histUser > 0 && histAsst > histUser, `${label}: historical Q&A missing`)
+      seq.push(histUser, histAsst)
+    }
+    if (expectMemory) { assert.ok(mem > 0, `${label}: working memory missing`); seq.push(mem) }
+    seq.push(rt, curUser)
+    assert.deepEqual(seq, seq.toSorted((a, b) => a - b), `${label}: layer order violated: ${JSON.stringify(describeMessages(messages))}`)
+  }
+
+  // slim (slim-ptc) vs native ptc: exact ['run_code'], hides time-context, 10-layer order, PTC policy, 1 compression/turn, /compact, zero duplicate labels.
+  assert.equal(sPtc.comp.length, 5, 'slim-ptc: 4 normal turns + 1 /compact => exactly 5 compaction calls')
   for (const call of sPtc.main) {
     assert.deepEqual(call.tools.map(t => t.name), ['run_code'], 'slim-ptc exposes only run_code like native ptc')
     assert.equal(call.messages.some(m => m.source?.kind === 'time-context'), false, 'slim-ptc intentionally hides time-context')
   }
   assert.match(messageText(sPtc.main[0].messages[0]), /Slim context policy/)
   assert.match(messageText(sPtc.main[0].messages[0]), /run_code/)
+  assertTenLayerOrder(sPtc.main[0].messages, 'slim-ptc turn 1')
+  assertTenLayerOrder(sPtc.main[2].messages, 'slim-ptc turn 2 (history + memory)', { expectHistory: true, expectMemory: true })
   const sPtcTurn2Text = sPtc.main[2].messages.map(messageText).join('\n')
   assert.equal((sPtcTurn2Text.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-ptc must wrap turn 1 once, never twice')
   assert.match(sPtcTurn2Text, /SDK-MEMORY-dual-slim-ptc-1/)
   // PTC inner history lookup returned the exact saved result.
   assert.match(messageText(sPtc.main[3].messages.at(-1)), /hello-slim-ptc/)
-  // Resumed slim-ptc turn 3 still sees memory & single turn labels.
+  // Turn 3 after /compact, and resumed Turn 4 (compaction summary + Turn 3 Q&A + new memory + runtime + Turn 4 user).
+  assertTenLayerOrder(sPtc.main[4].messages, 'slim-ptc turn 3 (after /compact)', { expectCompaction: true })
+  assertTenLayerOrder(sPtc.main.at(-1).messages, 'slim-ptc turn 4 (resumed after /compact + history + memory)', { expectCompaction: true, expectHistory: true, expectMemory: true })
   const sPtcResumedText = sPtc.main.at(-1).messages.map(messageText).join('\n')
-  assert.equal((sPtcResumedText.match(/\[第 2 轮/g) ?? []).length, 1)
-  assert.match(sPtcResumedText, /SDK-MEMORY-dual-slim-ptc-2/)
+  assert.match(sPtcResumedText, /SDK-ACTIVE-dual-slim-ptc-3/)
+  assert.equal((sPtcResumedText.match(/\[第 3 轮/g) ?? []).length, 1)
+  assert.match(sPtcResumedText, /SDK-MEMORY-dual-slim-ptc-4/)
 
-  // slim-standard (slim-标准) vs native standard: exact standard tools + history tools, no run_code, keeps time-context, 1 compression/turn, /compact.
+  // slim-standard (slim-标准) vs native standard: exact standard tools + history tools, no run_code, hides time-context, 10-layer order, 1 compression/turn, /compact.
   const nativeStdTools = nStd.main[0].tools.map(t => t.name).sort()
   const expectedSlimStdTools = [...new Set([...nativeStdTools, 'read_chat_turn', 'read_tool_call'])].sort()
   assert.equal(sStd.comp.length, 5, 'slim-standard: 4 normal turns + 1 /compact => exactly 5 compaction calls')
   for (const call of sStd.main) {
     assert.deepEqual(call.tools.map(t => t.name).sort(), expectedSlimStdTools, 'slim-standard matches native standard tools + history tools')
     assert.ok(!call.tools.some(t => t.name === 'run_code'))
+    assert.equal(call.messages.some(m => m.source?.kind === 'time-context'), false, 'slim-standard intentionally hides time-context')
   }
   assert.match(messageText(sStd.main[0].messages[0]), /Slim context policy/)
   assert.doesNotMatch(messageText(sStd.main[0].messages[0]), /run_code/)
-  assert.ok(sStd.main[0].messages.some(m => m.source?.kind === 'time-context'), 'slim-standard keeps native time-context')
+  assertTenLayerOrder(sStd.main[0].messages, 'slim-standard turn 1')
+  assertTenLayerOrder(sStd.main[2].messages, 'slim-standard turn 2 (history + memory)', { expectHistory: true, expectMemory: true })
   const sStdTurn2Text = sStd.main[2].messages.map(messageText).join('\n')
   assert.equal((sStdTurn2Text.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-standard must wrap turn 1 once, never twice')
   assert.match(sStdTurn2Text, /SDK-MEMORY-dual-slim-std-1/)
   assert.match(messageText(sStd.main[3].messages.at(-1)), /\[001\] 调用 probe_echo/)
   assert.match(messageText(sStd.main[4].messages.at(-1)), /hello-slim-std/)
-  // After /compact (turn 3), historical summary replaces turns 1-2 Q&A, and at most 1 time-context from compacted turns remains.
-  const sStdTurn3 = sStd.main[5]
-  const sStdTurn3Text = sStdTurn3.messages.map(messageText).join('\n')
+  // Turn 3 after /compact, and resumed Turn 4 (compaction summary + Turn 3 Q&A + new memory + runtime + Turn 4 user).
+  assertTenLayerOrder(sStd.main[5].messages, 'slim-standard turn 3 (after /compact)', { expectCompaction: true })
+  assertTenLayerOrder(sStd.main.at(-1).messages, 'slim-standard turn 4 (resumed after /compact + history + memory)', { expectCompaction: true, expectHistory: true, expectMemory: true })
+  const sStdTurn3Text = sStd.main[5].messages.map(messageText).join('\n')
   assert.match(sStdTurn3Text, /SDK-ACTIVE-dual-slim-std-3/)
-  assert.equal(sStdTurn3.messages.filter(m => m.source?.kind === 'time-context').length <= 2, true)
   // Compression requests never receive time-context.
   for (const call of [...sPtc.comp, ...sStd.comp]) {
     assert.ok(call.messages.every(m => m.source?.kind !== 'time-context'))
@@ -561,8 +609,24 @@ try {
   console.log(JSON.stringify({
     ok: true,
     presets: ['ptc', 'standard', 'slim (slim-ptc)', 'slim-standard (slim-标准)'],
-    slimPtc: { mainCalls: sPtc.main.length, compressions: sPtc.comp.length, toolCount: sPtc.main[0].tools.length },
-    slimStandard: { mainCalls: sStd.main.length, compressions: sStd.comp.length, toolCount: sStd.main[0].tools.length },
+    slimPtc: {
+      mainCalls: sPtc.main.length,
+      compressions: sPtc.comp.length,
+      toolCount: sPtc.main[0].tools.length,
+      turn1Order: describeMessages(sPtc.main[0].messages),
+      turn2Order: describeMessages(sPtc.main[2].messages),
+      turn3AfterCompactOrder: describeMessages(sPtc.main[4].messages),
+      turn4ResumedOrder: describeMessages(sPtc.main.at(-1).messages),
+    },
+    slimStandard: {
+      mainCalls: sStd.main.length,
+      compressions: sStd.comp.length,
+      toolCount: sStd.main[0].tools.length,
+      turn1Order: describeMessages(sStd.main[0].messages),
+      turn2Order: describeMessages(sStd.main[2].messages),
+      turn3AfterCompactOrder: describeMessages(sStd.main[5].messages),
+      turn4ResumedOrder: describeMessages(sStd.main.at(-1).messages),
+    },
     nativePtc: { mainCalls: nPtc.main.length, compressions: nPtc.comp.length, toolCount: nPtc.main[0].tools.length },
     nativeStandard: { mainCalls: nStd.main.length, compressions: nStd.comp.length, toolCount: nStd.main[0].tools.length },
     coldRestartVerified: true,

@@ -2,8 +2,9 @@
 # modifying any built-in preset or the profile default:
 #   - slim (slim-ptc): based on shipped PTC, replacing compaction with Slim and
 #     intentionally omitting time-context.
-#   - slim-standard (slim-标准): based on shipped Standard, keeping time-context,
-#     workflow-ptc/tool-workflow and tool-cordis, replacing compaction with Slim.
+#   - slim-standard (slim-标准): based on shipped Standard, keeping
+#     workflow-ptc/tool-workflow and tool-cordis, replacing compaction with Slim
+#     and intentionally omitting time-context (matching slim-ptc).
 # DSH discovers the web client only on a bare package row. Keep both runtimes
 # scoped to their own presetId inside their respective preset declarations.
 - insert:
@@ -76,7 +77,6 @@
             config:
               presetId: slim
               mode: ptc
-              keepTimeContext: false
           - id: delegation
             name: cordis:group
             group: true
@@ -146,8 +146,6 @@
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
@@ -201,7 +199,6 @@
             config:
               presetId: slim-standard
               mode: standard
-              keepTimeContext: true
           - id: delegation
             name: cordis:group
             group: true

@@ -123,7 +123,6 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
       config: {
         presetId: 'slim',
         mode: 'ptc',
-        keepTimeContext: false,
         storageDir: join(root, 'state'),
         compressionRetries: 0,
         compressionRetryDelayMs: 1,
@@ -139,7 +138,6 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
       config: {
         presetId: 'slim-standard',
         mode: 'standard',
-        keepTimeContext: true,
         storageDir: join(root, 'state'),
         compressionRetries: 0,
         compressionRetryDelayMs: 1,

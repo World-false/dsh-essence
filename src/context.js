@@ -6,6 +6,18 @@ function note(slot, id, text) {
   return { id, role: 'user', source: { kind: 'slim-context', slot }, content: [{ type: 'text', text }] }
 }
 
+function isAgentInstructions(message) {
+  return message?.role === 'user' && message.source?.kind === 'agent-instructions'
+}
+
+function isSkillCatalog(message) {
+  return message?.role === 'user' && message.source?.kind === 'skill-catalog'
+}
+
+function isRuntimeContext(message) {
+  return message?.role === 'user' && message.source?.kind === 'runtime-context'
+}
+
 // Replay envelopes belong to the exact original assistant blocks. A provider
 // must not replay hidden reasoning/signatures after Slim has changed them.
 function withContent(message, content) {
@@ -63,9 +75,9 @@ function historyInfo(round) {
 
 // A loaded skill is the one historical tool output Slim keeps available in
 // full. Discover it from authorized operations only. Never scan raw log-only
-// skill events, nor re-read paths mentioned by tools. Use the effective outer
-// result's position; a retired result has no place from which to emit a skill.
-function retainedSkills(closed, entries) {
+// skill events, nor re-read paths mentioned by tools. Deduplicate by name using
+// the latest effective load up to `limit` (keeping intra-turn prefix stable).
+function retainedSkills(closed, entries, limit = entries.length) {
   const at = new Map()
   for (const round of closed) {
     for (const op of round.operations.records) {
@@ -84,20 +96,22 @@ function retainedSkills(closed, entries) {
       at.set(seq, list)
     }
   }
-  // Latest means latest in the input, not highest append seq. Keep slash
-  // invocations as native messages instead of duplicating their bodies.
+  // Latest means latest in the effective input, not highest append seq. Keep
+  // slash invocations as native messages instead of duplicating their bodies.
   const latest = new Map()
-  for (const { seq, message } of entries) {
-    for (const skill of at.get(seq) ?? []) latest.set(skill.name, skill)
+  for (let i = 0; i < limit; i++) {
+    const { seq, message } = entries[i]
+    for (const skill of at.get(seq) ?? []) {
+      latest.delete(skill.name)
+      latest.set(skill.name, skill)
+    }
     if (message.source?.kind === 'skill-invocation') latest.delete(message.source.name)
   }
-  const output = new Map()
+  const output = []
   for (const { name, content, seq } of latest.values()) {
     const body = expandStoredText(content)
     if (!body.trim()) continue
-    const list = output.get(seq) ?? []
-    list.push(note('loaded-skill', 'slim:skill:' + seq + ':' + name, '[Slim 已加载技能：' + name + ']\n' + body))
-    output.set(seq, list)
+    output.push(note('loaded-skill', 'slim:skill:' + seq + ':' + name, '[Slim 已加载技能：' + name + ']\n' + body))
   }
   return output
 }
@@ -199,12 +213,27 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
   return lines.join('\n\n')
 }
 
-/** Thin the supplied native sequence *in place order*. The raw timeline is
- * deliberately not an input. Unknown/unowned entries pass through unchanged.
- * Slim never edits an input Message, an inbox, or a Session surface. */
-export function buildSlimMessages({ view, state, sessionId, keepTimeContext = false, mode = 'ptc' }) {
+/**
+ * Project DSH's effective message sequence into Slim's 10-layer main-request
+ * order (shared by both slim-ptc and slim-standard). The raw timeline is
+ * deliberately not an input. Unknown/unowned entries keep their native relative
+ * order, and intra-turn updates after step 1 stay appended in place to preserve
+ * prefix caching.
+ *
+ * Order (absent layers are omitted):
+ *   1. System prompt (leading non-turn entries)
+ *   2. Global & project rules (`agent-instructions`, chronological)
+ *   3. Skill catalog (`skill-catalog`, chronological)
+ *   4. Loaded & still-effective skill bodies (deduplicated by latest valid load)
+ *   5. Fixed historical summary (`/compact`)
+ *   6. Remaining verbatim historical Q&A (plus non-hoisted native/plugin entries)
+ *   7. Latest valid working memory (`slim-memory`)
+ *   8. Latest valid runtime environment (`runtime-context`) as of turn start
+ *   9. Current user prompt
+ *  10. Current turn subsequent messages, tool calls/results, and intra-turn updates
+ */
+export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
-  const result = []
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
   const compacted = state?.compaction?.summary?.trim()
     ? closed.filter(r => r.endSeq <= state.compaction.coversThroughSeq)
@@ -213,7 +242,6 @@ export function buildSlimMessages({ view, state, sessionId, keepTimeContext = fa
   const archived = closed.filter(r => r.endSeq > compactionThrough && r.endSeq <= (state?.archive?.throughSeq ?? -1))
   const archiveThrough = archived.at(-1)?.endSeq ?? -1
   const hiddenThrough = Math.max(compactionThrough, archiveThrough)
-  const skills = retainedSkills(closed, entries)
   const spill = openRound && state?.spill?.turn === openRound.turn ? state.spill : null
   const spilledResults = new Set(spill?.resultSeqs)
   const spilledReasoning = new Set(spill?.reasoningSeqs)
@@ -222,73 +250,111 @@ export function buildSlimMessages({ view, state, sessionId, keepTimeContext = fa
     for (const seq of op.resultEventSeqs) operations.set(seq, op)
   }
 
-  // Insert our status after the round's last work item. Insert memory at
-  // the live boundary without reordering a host or third-party message.
   const last = new Map()
+  let firstDialogueIndex = entries.length
   let boundary = entries.length
-  let oldRuntime
-  let latestHiddenTime
+  let openStep2Index = entries.length
   entries.forEach((entry, i) => {
+    if (firstDialogueIndex === entries.length && (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool')) {
+      firstDialogueIndex = i
+    }
     const r = byTurn.get(entry.turn)
     if (r?.closed) {
       if (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool') last.set(r.turn, i)
     }
-    if (entry.turn !== undefined && entry.turn === openRound?.turn && boundary === entries.length) boundary = i
-    if (entry.turn !== undefined && entry.turn !== openRound?.turn && entry.message.source?.kind === 'runtime-context') oldRuntime = entry
-    if (keepTimeContext && isTimeContext(entry.message) && r?.closed && r.endSeq <= hiddenThrough) latestHiddenTime = entry
+    if (entry.turn !== undefined && entry.turn === openRound?.turn) {
+      if (boundary === entries.length) boundary = i
+      if (openStep2Index === entries.length && (entry.message.role === 'assistant' || entry.message.role === 'tool')) {
+        openStep2Index = i
+      }
+    }
   })
 
+  let latestRuntime = null
+  for (let i = 0; i < openStep2Index; i++) {
+    if (isRuntimeContext(entries[i].message)) latestRuntime = entries[i].message
+  }
+
+  const leading = []
+  const rules = []
+  const catalogs = []
+  const loadedSkills = retainedSkills(closed, entries, openStep2Index)
   const compaction = compactionThrough >= 0 ? compactionMessage(state?.compaction, sessionId) : null
+  const history = []
   const memory = memoryMessage(state?.memory, sessionId, closed, compactionThrough)
-  let compactionShown = false
+  const live = []
+
   let archiveShown = false
-  for (let i = 0; i <= entries.length; i++) {
-    if (i === boundary && memory) result.push(memory)
-    if (i === entries.length) break
+  for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     const { seq, message, turn } = entry
-    const round = byTurn.get(turn)
-    const history = info.get(turn)
-    const realUser = isRealUserMessage(message)
-    if (isTimeContext(message)) {
-      if (!keepTimeContext) continue
-      if (round?.closed && round.endSeq <= hiddenThrough && entry !== latestHiddenTime) continue
-    }
-    if (message.source?.kind === 'runtime-context' && turn !== undefined && turn !== openRound?.turn && entry !== oldRuntime) continue
-    if (skills.has(seq)) result.push(...skills.get(seq))
+    if (isTimeContext(message)) continue
 
+    // Turn-start structured context (before open turn's first assistant/tool
+    // message) is placed into its canonical layer. Mid-turn updates at or after
+    // openStep2Index stay appended in Layer 10 to preserve intra-turn prefix cache.
+    if (i < openStep2Index) {
+      if (isAgentInstructions(message)) { rules.push(message); continue }
+      if (isSkillCatalog(message)) { catalogs.push(message); continue }
+      if (isRuntimeContext(message)) continue
+    }
+
+    if (i < firstDialogueIndex) {
+      leading.push(message)
+      continue
+    }
+
+    const round = byTurn.get(turn)
+    const roundInfo = info.get(turn)
+    const realUser = isRealUserMessage(message)
+
+    if (i < boundary) {
+      if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
+        history.push(message) // native system updates, developer messages, skill-invocations and plugin context
+      } else if (!round) {
+        // A closed empty/cancelled turn is not a conversation.
+      } else if (round.endSeq <= compactionThrough) {
+        // Replaced by Layer 5 fixed historical summary.
+      } else if (round.endSeq <= archiveThrough) {
+        if (!archiveShown) {
+          const first = archived[0].turn, tail = archived.at(-1).turn
+          history.push(note('archive-notice', 'slim:archive:' + archiveThrough,
+            '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
+          archiveShown = true
+        }
+      } else {
+        appendDialogue(history, entry, round, roundInfo, 'main', mode)
+      }
+      if (round?.closed && round.endSeq > hiddenThrough && last.get(turn) === i
+        && (round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined)) {
+        history.push(unfinished(round, roundInfo.finalSeq !== undefined))
+      }
+      continue
+    }
+
+    // Layers 9–10: open turn (and any trailing non-turn entries) in native order.
     if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
-      result.push(message) // including native system updates, developer messages, projections and plugin context
+      live.push(message)
     } else if (!round) {
-      // A closed empty/cancelled turn is not a conversation. Never add a
-      // placeholder, copy a waiting user input, or synthesize an abort notice.
+      // Closed empty/cancelled turn after boundary (defensive).
     } else if (!round.closed) {
       const op = spilledResults.has(seq) && operations.get(seq)
       if (message.role === 'tool' && op) {
-        result.push(withContent(message, [{ type: 'text', text: '[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。需要时调用 read_tool_call({turn:' + turn + ', call:"' + op.displayId + '"}) 查看有效结果。' }]))
+        live.push(withContent(message, [{ type: 'text', text: '[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。需要时调用 read_tool_call({turn:' + turn + ', call:"' + op.displayId + '"}) 查看有效结果。' }]))
       } else if (message.role === 'assistant' && spilledReasoning.has(seq)) {
         const content = message.content.filter(b => b.type !== 'reasoning')
-        if (content.length) result.push(withContent(message, content))
-      } else result.push(message)
-    } else if (round.endSeq <= compactionThrough) {
-      if (!compactionShown && compaction) {
-        result.push(compaction)
-        compactionShown = true
+        if (content.length) live.push(withContent(message, content))
+      } else {
+        live.push(message)
       }
-    } else if (round.endSeq <= archiveThrough) {
-      if (!archiveShown) {
-        const first = archived[0].turn, tail = archived.at(-1).turn
-        result.push(note('archive-notice', 'slim:archive:' + archiveThrough,
-          '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
-        archiveShown = true
-      }
-    } else {
-      appendDialogue(result, entry, round, history, 'main', mode)
-    }
-    if (round?.closed && round.endSeq > hiddenThrough && last.get(turn) === i
-      && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
-      result.push(unfinished(round, history.finalSeq !== undefined))
     }
   }
+
+  const result = [...leading, ...rules, ...catalogs, ...loadedSkills]
+  if (compaction) result.push(compaction)
+  result.push(...history)
+  if (memory) result.push(memory)
+  if (latestRuntime) result.push(latestRuntime)
+  result.push(...live)
   return result
 }
