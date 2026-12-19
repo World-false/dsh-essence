@@ -585,58 +585,41 @@ window.__ModuleLoader__.load({
       'settings.saveError': 'Could not save Slim settings. Please try again.',
     }
 
-    // Pure ruler selection algebra: click = independent task, drag = merged range task.
-    // Adjacent independent tasks NEVER auto-merge.
+    // Pure whole-task ruler selection algebra:
+    // - Each task is an indivisible unit (never trimmed or split).
+    // - Clicking any tick inside an existing task cancels that entire task.
+    // - Clicking an unselected tick creates an independent single-tick task.
+    // - Dragging across a range removes all overlapped existing tasks as whole units and replaces them with the new range.
+    // - Adjacent non-overlapping tasks NEVER auto-merge.
     let nextTaskSeq = 1
     function newTaskId() {
       return 'task-' + (nextTaskSeq++)
     }
 
     function toggleSingleTick(tasks, idx) {
-      const exact = tasks.find(t => t.startIdx === idx && t.endIdx === idx)
-      if (exact) {
-        return tasks.filter(t => t.id !== exact.id)
+      const hit = tasks.some(t => idx >= t.startIdx && idx <= t.endIdx)
+      if (hit) {
+        return tasks.filter(t => idx < t.startIdx || idx > t.endIdx)
       }
-      const next = []
-      let removedFromRange = false
-      for (const task of tasks) {
-        if (idx < task.startIdx || idx > task.endIdx) {
-          next.push(task)
-          continue
-        }
-        removedFromRange = true
-        if (idx > task.startIdx) {
-          next.push({ id: newTaskId(), startIdx: task.startIdx, endIdx: idx - 1, kind: task.startIdx === idx - 1 ? 'click' : 'drag' })
-        }
-        if (idx < task.endIdx) {
-          next.push({ id: newTaskId(), startIdx: idx + 1, endIdx: task.endIdx, kind: idx + 1 === task.endIdx ? 'click' : 'drag' })
-        }
-      }
-      if (!removedFromRange) {
-        next.push({ id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click' })
-      }
-      return next.sort((a, b) => a.startIdx - b.startIdx)
+      return [...tasks, { id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click' }]
+        .sort((a, b) => a.startIdx - b.startIdx)
     }
 
-    function applyDragRange(tasks, fromIdx, toIdx) {
+    function applyDragRange(tasks, fromIdx, toIdx, options = null) {
       const lo = Math.min(fromIdx, toIdx)
       const hi = Math.max(fromIdx, toIdx)
       if (lo === hi) return toggleSingleTick(tasks, lo)
-      const next = []
-      for (const task of tasks) {
-        if (task.endIdx < lo || task.startIdx > hi) {
-          next.push(task)
-          continue
-        }
-        if (task.startIdx < lo) {
-          next.push({ id: newTaskId(), startIdx: task.startIdx, endIdx: lo - 1, kind: task.startIdx === lo - 1 ? 'click' : 'drag' })
-        }
-        if (task.endIdx > hi) {
-          next.push({ id: newTaskId(), startIdx: hi + 1, endIdx: task.endIdx, kind: hi + 1 === task.endIdx ? 'click' : 'drag' })
-        }
+      const kept = tasks.filter(t => t.endIdx < lo || t.startIdx > hi)
+      const id = options?.previewId || newTaskId()
+      return [...kept, { id, startIdx: lo, endIdx: hi, kind: 'drag' }]
+        .sort((a, b) => a.startIdx - b.startIdx)
+    }
+
+    function previewDragTasks(baseTasks, dragState) {
+      if (!dragState || !dragState.hasDragged || dragState.anchorIdx === dragState.currentIdx) {
+        return baseTasks
       }
-      next.push({ id: newTaskId(), startIdx: lo, endIdx: hi, kind: 'drag' })
-      return next.sort((a, b) => a.startIdx - b.startIdx)
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { previewId: '__drag_preview__' })
     }
 
     function formatRangeZh(startTurn, endTurn) {
@@ -1236,7 +1219,9 @@ window.__ModuleLoader__.load({
                   const idx = pickTickIndexAtClientX(px)
                   if (idx != null) {
                     setHoveredIdx(idx)
-                    setDragState(prev => (prev && prev.currentIdx !== idx) ? { ...prev, currentIdx: idx } : prev)
+                    setDragState(prev => (prev && prev.currentIdx !== idx)
+                      ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
+                      : prev)
                   }
                 }
               }
@@ -1255,7 +1240,9 @@ window.__ModuleLoader__.load({
                 const idx = pickTickIndexAtClientX(e.clientX)
                 if (idx != null) {
                   setHoveredIdx(idx)
-                  setDragState(prev => (prev && prev.currentIdx !== idx) ? { ...prev, currentIdx: idx } : prev)
+                  setDragState(prev => (prev && prev.currentIdx !== idx)
+                    ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
+                    : prev)
                 }
               }
             }
@@ -1265,8 +1252,13 @@ window.__ModuleLoader__.load({
             const ds = dragStateRef.current
             dragPointerXRef.current = null
             if (ds) {
-              setTasks(prev => applyDragRange(prev, ds.anchorIdx, ds.currentIdx))
+              setTasks(() => applyDragRange(ds.baseTasks, ds.anchorIdx, ds.currentIdx))
             }
+            setDragState(null)
+          }
+
+          function cancelDrag() {
+            dragPointerXRef.current = null
             setDragState(null)
           }
 
@@ -1275,12 +1267,12 @@ window.__ModuleLoader__.load({
           }
           window.addEventListener('pointermove', onPointerMove)
           window.addEventListener('pointerup', finishDrag)
-          window.addEventListener('pointercancel', finishDrag)
+          window.addEventListener('pointercancel', cancelDrag)
           return () => {
             if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
             window.removeEventListener('pointermove', onPointerMove)
             window.removeEventListener('pointerup', finishDrag)
-            window.removeEventListener('pointercancel', finishDrag)
+            window.removeEventListener('pointercancel', cancelDrag)
           }
         }, [isDraggingActive, setTasks])
 
@@ -1299,6 +1291,11 @@ window.__ModuleLoader__.load({
           function onKeyDown(e) {
             if (e.key === 'Escape') {
               e.preventDefault()
+              if (dragStateRef.current) {
+                dragPointerXRef.current = null
+                setDragState(null)
+                return
+              }
               handleMinimizeOrClose()
             }
           }
@@ -1310,17 +1307,23 @@ window.__ModuleLoader__.load({
 
         const items = ruler?.items ?? []
 
+        const isLiveDragRange = Boolean(dragState && dragState.hasDragged && dragState.currentIdx !== dragState.anchorIdx)
+        const displayTasks = previewDragTasks(dragState ? dragState.baseTasks : tasks, dragState)
+
         // Build lookup from tick index -> { task, taskIndex, color }
         const tickAssignment = new Map()
-        tasks.forEach((task, taskIndex) => {
+        displayTasks.forEach((task, taskIndex) => {
           const color = GROUP_COLORS[taskIndex % GROUP_COLORS.length]
           for (let i = task.startIdx; i <= task.endIdx; i += 1) {
             tickAssignment.set(i, { task, taskIndex, color })
           }
         })
 
-        const dragLo = dragState ? Math.min(dragState.anchorIdx, dragState.currentIdx) : -1
-        const dragHi = dragState ? Math.max(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragLo = isLiveDragRange ? Math.min(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragHi = isLiveDragRange ? Math.max(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragOverlappedCount = isLiveDragRange
+          ? dragState.baseTasks.filter(t => !(t.endIdx < dragLo || t.startIdx > dragHi)).length
+          : 0
 
         function describeTask(task) {
           const slice = items.slice(task.startIdx, task.endIdx + 1)
@@ -1342,7 +1345,7 @@ window.__ModuleLoader__.load({
           return { rangeLabel, typeLabel, tokens, isAll, itemIds: slice.map(it => it.id) }
         }
 
-        const describedTasks = tasks.map((task, idx) => ({
+        const describedTasks = displayTasks.map((task, idx) => ({
           task,
           idx,
           color: GROUP_COLORS[idx % GROUP_COLORS.length],
@@ -1615,12 +1618,12 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'slim-cm-ruler-card' },
                 h('div', { className: 'slim-cm-tooltip-slot' },
-                  dragState
+                  isLiveDragRange
                     ? h('div', { className: 'slim-cm-tooltip', role: 'status' },
                         h('div', { className: 'slim-cm-tooltip-head' },
                           '正在拖选：' + formatRangeZh(items[dragLo].startTurn, items[dragHi].endTurn),
                           h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
-                            dragLo === dragHi ? '单击独立压缩' : '合并为 1 份摘要'),
+                            dragOverlappedCount > 0 ? '合并为 1 份摘要 · 替换重叠选区' : '合并为 1 份摘要'),
                         ),
                       )
                     : hoveredItem
@@ -1648,14 +1651,10 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'slim-cm-ruler-baseline', 'aria-hidden': 'true' }),
                     items.map((item, idx) => {
                       const assigned = tickAssignment.get(idx)
-                      const isDragging = dragState && idx >= dragLo && idx <= dragHi
+                      const isDragging = isLiveDragRange && idx >= dragLo && idx <= dragHi
                       const isSelected = Boolean(assigned)
                       let bandPos = null
-                      if (isDragging) {
-                        bandPos = dragLo === dragHi ? 'single'
-                          : idx === dragLo ? 'start'
-                            : idx === dragHi ? 'end' : 'middle'
-                      } else if (assigned) {
+                      if (assigned) {
                         bandPos = assigned.task.startIdx === assigned.task.endIdx ? 'single'
                           : idx === assigned.task.startIdx ? 'start'
                             : idx === assigned.task.endIdx ? 'end' : 'middle'
@@ -1681,11 +1680,13 @@ window.__ModuleLoader__.load({
                           if (e.button !== 0) return
                           e.preventDefault()
                           dragPointerXRef.current = e.clientX
-                          setDragState({ anchorIdx: idx, currentIdx: idx })
+                          setDragState({ anchorIdx: idx, currentIdx: idx, hasDragged: false, baseTasks: tasks })
                         },
                         onPointerEnter: () => {
                           setHoveredIdx(idx)
-                          setDragState(prev => prev ? { ...prev, currentIdx: idx } : null)
+                          setDragState(prev => prev
+                            ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
+                            : null)
                         },
                       },
                       bandPos
@@ -2973,7 +2974,7 @@ window.__ModuleLoader__.load({
       name: 'dsh-slim-client',
       inject: ['locale', 'slots', 'connection'],
       apply,
-      _testing: { toggleSingleTick, applyDragRange },
+      _testing: { toggleSingleTick, applyDragRange, previewDragTasks },
     }
   },
 })

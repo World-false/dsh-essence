@@ -1351,3 +1351,71 @@ test('interactive compaction regression (Round 2 Issue 3): retracting unrelated 
   const segItem = rAfter.items.find(it => it.kind === 'summary' && it.startTurn === 3 && it.endTurn === 3)
   assert.ok(segItem, 'Turn 3 committed summary must appear on ruler after Turn 2 retraction')
 })
+
+test('interactive compaction ruler algebra: whole-task click cancel, whole-task drag overlap replacement, live backtrack restore, and non-merging adjacency', () => {
+  const clientCode = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  let exported = null
+  const fakeWindow = {
+    __ModuleLoader__: {
+      load(def) {
+        exported = def.factory(id => {
+          if (id === 'react') return { createElement: () => null, Fragment: Symbol('Fragment') }
+          throw new Error('unexpected require: ' + id)
+        })
+      },
+    },
+  }
+  new Function('window', clientCode)(fakeWindow)
+  const { toggleSingleTick, applyDragRange, previewDragTasks } = exported._testing
+  const spans = list => list.map(item => [item.startIdx, item.endIdx])
+
+  // 1. Click unselected creates independent task; adjacent clicks NEVER auto-merge; click again cancels
+  let tasks = []
+  tasks = toggleSingleTick(tasks, 1)
+  tasks = toggleSingleTick(tasks, 2)
+  assert.deepEqual(spans(tasks), [[1, 1], [2, 2]])
+  tasks = toggleSingleTick(tasks, 1)
+  assert.deepEqual(spans(tasks), [[2, 2]])
+
+  // 2. Clicking ANY tick inside a multi-tick range (4..6, i.e. turns 5..7) cancels the ENTIRE group with zero remnants
+  const base = [
+    { id: 't-keep', startIdx: 0, endIdx: 0, kind: 'click' },
+    { id: 't-range', startIdx: 4, endIdx: 6, kind: 'drag' },
+    { id: 't-after', startIdx: 9, endIdx: 9, kind: 'click' },
+  ]
+  for (const hit of [4, 5, 6]) {
+    assert.deepEqual(spans(toggleSingleTick(base, hit)), [[0, 0], [9, 9]], `clicking ${hit} inside 4..6 must cancel whole group`)
+  }
+
+  // 3. Adjacent drag (2..3) next to 4..6 coexists independently without merging
+  assert.deepEqual(spans(applyDragRange(base, 2, 3)), [[0, 0], [2, 3], [4, 6], [9, 9]])
+
+  // 4. Overlapping drag (2..4) cancels entire 4..6 as a whole unit (5 and 6 become unselected)
+  assert.deepEqual(spans(applyDragRange(base, 2, 4)), [[0, 0], [2, 4], [9, 9]])
+
+  // 5. Reverse drag spanning multiple existing groups (9 -> 4) cancels ALL overlapped groups
+  assert.deepEqual(spans(applyDragRange(base, 9, 4)), [[0, 0], [4, 9]])
+
+  // 6. Live drag preview: pointerdown without movement keeps baseTasks intact;
+  // dragging 2->4 replaces 4..6 live; backtracking 4->3 restores 4..6 automatically!
+  assert.deepEqual(
+    spans(previewDragTasks(base, { anchorIdx: 5, currentIdx: 5, hasDragged: false, baseTasks: base })),
+    [[0, 0], [4, 6], [9, 9]],
+  )
+  assert.deepEqual(
+    spans(previewDragTasks(base, { anchorIdx: 2, currentIdx: 4, hasDragged: true, baseTasks: base })),
+    [[0, 0], [2, 4], [9, 9]],
+  )
+  assert.deepEqual(
+    spans(previewDragTasks(base, { anchorIdx: 2, currentIdx: 3, hasDragged: true, baseTasks: base })),
+    [[0, 0], [2, 3], [4, 6], [9, 9]],
+  )
+
+  // 7. Starting a drag from inside an existing selected range (5 -> 7) replaces 4..6 with 5..7
+  assert.deepEqual(spans(applyDragRange(base, 5, 7)), [[0, 0], [5, 7], [9, 9]])
+
+  // 8. Select-all task follows the exact same whole-task rules
+  const allSelected = [{ id: 't-all', startIdx: 0, endIdx: 9, kind: 'all' }]
+  assert.deepEqual(spans(toggleSingleTick(allSelected, 4)), [])
+  assert.deepEqual(spans(applyDragRange(allSelected, 2, 4)), [[2, 4]])
+})
