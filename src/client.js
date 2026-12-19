@@ -3,11 +3,28 @@ window.__ModuleLoader__.load({
   id: 'dsh-slim',
   factory(require) {
     const React = require('react')
+    let createPortal = null
+    try {
+      const ReactDOM = require('react-dom')
+      createPortal = typeof ReactDOM?.createPortal === 'function' ? ReactDOM.createPortal : (typeof ReactDOM?.default?.createPortal === 'function' ? ReactDOM.default.createPortal : null)
+    } catch {
+      // Fallback when react-dom is unavailable in minimal test runners.
+    }
     const h = React.createElement
     const NS = 'slim'
+    const isSlimPreset = preset => preset === 'slim-standard' || preset === 'slim'
     const WAIT_LABEL = '正在压缩上一轮记忆，完成后自动继续'
     const PAGE_SIZE = 20
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
+
+    const GROUP_COLORS = [
+      { accent: 'var(--dsw-alias-brand-primary, #2563eb)', tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 14%, transparent)' },
+      { accent: '#6366f1', tint: 'color-mix(in srgb, #6366f1 14%, transparent)' },
+      { accent: '#0d9488', tint: 'color-mix(in srgb, #0d9488 14%, transparent)' },
+      { accent: '#9333ea', tint: 'color-mix(in srgb, #9333ea 13%, transparent)' },
+      { accent: '#0284c7', tint: 'color-mix(in srgb, #0284c7 14%, transparent)' },
+      { accent: '#be185d', tint: 'color-mix(in srgb, #be185d 13%, transparent)' },
+    ]
 
     const STYLES = [
       '.slim-compression-view { height: 100%; overflow-y: auto; box-sizing: border-box; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); }',
@@ -23,14 +40,23 @@ window.__ModuleLoader__.load({
       '.slim-cv-card { box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); }',
       '.slim-cv-current-card { padding: 14px 16px 16px; }',
       '.slim-cv-current-card > .slim-cv-meta { margin-bottom: 12px; }',
+      '.slim-cv-segment-list { display: flex; flex-direction: column; gap: 10px; }',
+      '.slim-cv-segment-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }',
+      '.slim-cv-segment-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.slim-cv-segment-range { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
       '.slim-cv-memory-box { box-sizing: border-box; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); }',
       '.slim-cv-memory-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-s-14); line-height: 1.75; color: var(--dsw-alias-label-primary); user-select: text; cursor: text; }',
       '.slim-cv-memory-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }',
       '.slim-cv-memory-title { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
-      '.slim-cv-button { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 26px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: var(--dsw-font-xxs-12); }',
+      '.slim-cv-button { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; min-height: 26px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: var(--dsw-font-xxs-12); transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, transform 120ms ease; }',
       '.slim-cv-button:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }',
       '.slim-cv-button:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }',
-      '.slim-cv-button:active { background: var(--dsw-alias-bg-layer-2); }',
+      '.slim-cv-button:active { background: var(--dsw-alias-bg-layer-2); transform: scale(0.97); }',
+      '.slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); }',
+      '.slim-cv-copy-btn[data-copy-state="failed"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); }',
+      '.slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: inline-flex; align-items: center; justify-content: center; transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 160ms ease; }',
+      '.slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: slim-copy-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1); }',
+      '@keyframes slim-copy-pop { 0% { transform: scale(0.65); opacity: 0.4; } 100% { transform: scale(1); opacity: 1; } }',
       '.slim-cv-copy-wrap { display: inline-flex; align-items: center; gap: 6px; }',
       '.slim-cv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }',
       '.slim-cv-empty { box-sizing: border-box; padding: 32px 20px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); text-align: center; }',
@@ -51,6 +77,7 @@ window.__ModuleLoader__.load({
       '.slim-cv-turn { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
       '.slim-cv-kind { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
       '.slim-cv-kind[data-kind="active"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }',
+      '.slim-cv-kind[data-state="current"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
       '.slim-cv-metrics { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '.slim-cv-metric { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }',
       '.slim-cv-metric-label { color: var(--dsw-alias-label-tertiary); }',
@@ -60,8 +87,11 @@ window.__ModuleLoader__.load({
       '.slim-cv-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; }',
       '.slim-cv-detail-label { margin-bottom: 2px; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxs-12); }',
       '.slim-cv-detail-value { color: var(--dsw-alias-label-primary); font: var(--dsw-font-s-14); overflow-wrap: anywhere; }',
-      '.slim-cv-status { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
+      '.slim-cv-status { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
       '.slim-cv-status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }',
+      '.slim-cv-status-spinner { width: 10px; height: 10px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-radius: 50%; animation: slim-cv-spin 850ms linear infinite; }',
+      '.slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, currentColor 14%, transparent) 50%, transparent 80%); transform: translateX(-100%); animation: slim-shimmer 2.1s ease-in-out infinite; }',
+      '@keyframes slim-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }',
       '.slim-cv-status[data-status="success"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
       '.slim-cv-status[data-status="failed"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }',
       '.slim-cv-status[data-status="retrying"] { color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); }',
@@ -73,7 +103,262 @@ window.__ModuleLoader__.load({
       '.slim-cv-load-more { display: flex; justify-content: center; margin-top: 12px; }',
       '.slim-cv-notice { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '@media (max-width: 720px) { .slim-compression-page { padding: 16px 12px calc(var(--dsh-composer-height, 152px) + 28px); } .slim-cv-current-card { padding: 12px; } .slim-cv-memory-box { padding: 12px; } .slim-cv-record-head { padding: 10px 12px; } .slim-cv-record-body { padding: 12px; } }',
-      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot { animation: none; } .slim-cv-chevron { transition: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot, .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after, .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after { opacity: 0; } .slim-cv-chevron, .slim-cv-button, .slim-cv-copy-icon { transition: none; } }',
+    ].join('\n')
+
+    const WAIT_STYLES = [
+      '.slim-wait-bar { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 10px 2px 8px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 26%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 8%, transparent); color: var(--dsw-alias-label-secondary, currentColor); font-size: 12px; line-height: 1.5; }',
+      '.slim-wait-bar::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 16%, transparent) 50%, transparent 80%); transform: translateX(-100%); animation: slim-wait-shimmer 2.2s ease-in-out infinite; }',
+      '.slim-wait-spinner { width: 11px; height: 11px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, currentColor) 28%, transparent); border-top-color: var(--dsw-alias-brand-primary, currentColor); border-radius: 50%; animation: slim-wait-spin 850ms linear infinite; }',
+      '.slim-wait-text { position: relative; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }',
+      '@keyframes slim-wait-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-wait-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-wait-bar::after, .slim-wait-spinner { animation: none; } .slim-wait-bar::after { opacity: 0; } }',
+    ].join('\n')
+
+    const SETTINGS_STYLES = [
+      '.slim-settings { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); display: flex; flex-direction: column; gap: 20px; color: var(--dsw-alias-label-primary); max-width: 680px; }',
+      '.slim-settings-header { margin: 0; }',
+      '.slim-settings-title { margin: 0; font: var(--dsw-font-m-18); color: var(--dsw-alias-label-primary); letter-spacing: -0.01em; }',
+      '.slim-settings-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.6; }',
+      '.slim-settings-group { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-settings-group-title { margin: 0; font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-card { box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
+      '.slim-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; transition: background-color 140ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-settings-row:hover { background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)) 65%, transparent); } }',
+      '.slim-settings-row + .slim-settings-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-settings-row-text { flex: 1; min-width: 0; }',
+      '.slim-settings-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.slim-settings-row-label { font: var(--dsw-font-s-14); font-weight: 500; color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-mode-tag { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); font-size: 11px; line-height: 1.4; transition: background-color 180ms var(--slim-ease-out), border-color 180ms var(--slim-ease-out), color 180ms var(--slim-ease-out); }',
+      '.slim-settings-mode-tag[data-active="true"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }',
+      '.slim-settings-row-desc { margin-top: 4px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
+      '.slim-settings-rule-live { display: block; animation: slim-rule-swap 180ms var(--slim-ease-out); }',
+      '@keyframes slim-rule-swap { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }',
+      '.slim-settings-row-note { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.5; }',
+      '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
+      '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
+      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 200ms var(--slim-ease-out), border-color 200ms var(--slim-ease-out); }',
+      '.slim-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, transparent); }',
+      '.slim-switch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 2px; }',
+      '.slim-switch:disabled { opacity: 0.55; cursor: not-allowed; }',
+      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--dsw-alias-switch-thumb, #ffffff); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 220ms cubic-bezier(0.34, 1.35, 0.64, 1), background-color 180ms var(--slim-ease-out), width 130ms var(--slim-ease-out); }',
+      '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); background: var(--dsw-alias-label-primary-foreground, #ffffff); }',
+      '.slim-switch:not(:disabled):active .slim-switch-thumb { width: 19px; }',
+      '.slim-switch[aria-checked="true"]:not(:disabled):active .slim-switch-thumb { transform: translateX(15px); }',
+      '@media (prefers-reduced-motion: reduce) { .slim-settings-row, .slim-settings-mode-tag, .slim-switch, .slim-switch-thumb { transition: none; } .slim-settings-rule-live { animation: none; } }',
+    ].join('\n')
+
+    const COMPACT_MODAL_STYLES = [
+      // Self-contained base tokens, keyframes, and shared helpers (works even when CompressionView was never mounted)
+      '.slim-cm-backdrop { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); --slim-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1); box-sizing: border-box; position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms var(--slim-ease-out); transition: opacity 150ms var(--slim-ease-out); }',
+      '.slim-cm-backdrop[data-closing="true"] { opacity: 0; pointer-events: none; }',
+      '@keyframes slim-cm-fade { from { opacity: 0; } to { opacity: 1; } }',
+      '.slim-cm-dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(calc(100vw - 32px), 820px); max-height: min(calc(100vh - 32px), 760px); min-height: 0; border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 22px 54px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.10); overflow: hidden; animation: slim-cm-rise 200ms var(--slim-ease-out); transition: opacity 150ms var(--slim-ease-out), transform 150ms var(--slim-ease-out); }',
+      '.slim-cm-backdrop[data-closing="true"] .slim-cm-dialog { opacity: 0; transform: translateY(4px) scale(0.985); }',
+      '@keyframes slim-cm-rise { from { opacity: 0; transform: translateY(8px) scale(0.975); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '@keyframes slim-cm-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-cv-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-copy-pop { 0% { transform: scale(0.75); opacity: 0.45; } 100% { transform: scale(1); opacity: 1; } }',
+      '@keyframes slim-cm-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }',
+      '@keyframes slim-cm-check-pop { 0% { transform: scale(0.8); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }',
+      // Shared helper classes scoped to modal so standalone /compact is 100% self-contained
+      '.slim-cm-dialog .slim-cv-loading { display: flex; align-items: center; gap: 8px; padding: 18px 4px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-dialog .slim-cv-spinner { width: 14px; height: 14px; flex: none; box-sizing: border-box; border: 1.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-dialog .slim-cv-empty { box-sizing: border-box; padding: 32px 20px; border: 0.5px dashed var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); text-align: center; }',
+      '.slim-cm-dialog .slim-cv-empty-title { margin: 0 0 4px; font: var(--dsw-font-s-strong-14, 600 14px/1.4 system-ui); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-dialog .slim-cv-empty-body { margin: 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-dialog .slim-cv-error { box-sizing: border-box; padding: 9px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 32%, transparent); border-radius: var(--dsw-radius-sm, 8px); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 8%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); white-space: pre-wrap; overflow-wrap: anywhere; }',
+      '.slim-cm-dialog .slim-cv-kind { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); white-space: nowrap; }',
+      '.slim-cm-dialog .slim-cv-kind[data-kind="active"] { color: var(--dsw-alias-brand-primary, #2563eb); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 8%, transparent); }',
+      '.slim-cm-dialog .slim-cv-chevron { flex: none; width: 15px; height: 15px; color: var(--dsw-alias-label-tertiary, #94a3b8); transition: transform 180ms var(--slim-ease-out), color 140ms var(--slim-ease-out); }',
+      '.slim-cm-dialog .slim-cv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }',
+      '.slim-cm-dialog .slim-cv-copy-wrap { display: inline-flex; align-items: center; gap: 4px; }',
+      '.slim-cm-dialog .slim-cv-button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 11.5px/1 system-ui); cursor: pointer; transition: background-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-dialog .slim-cv-button:active { transform: scale(0.97); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dialog .slim-cv-button:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); color: var(--dsw-alias-label-primary); } }',
+      '.slim-cm-dialog .slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: block; }',
+      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary, #10b981); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 10%, transparent); }',
+      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: slim-copy-pop 200ms var(--slim-ease-out); }',
+      // Header
+      '.slim-cm-header { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 20px 13px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
+      '.slim-cm-header-text { min-width: 0; }',
+      '.slim-cm-title { margin: 0; font: var(--dsw-font-m-18, 600 17px/1.35 system-ui); color: var(--dsw-alias-label-primary); letter-spacing: -0.01em; }',
+      '.slim-cm-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary, #6b7280); }',
+      '.slim-cm-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 18px; line-height: 1; transition: background-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-close:active { transform: scale(0.94); }',
+      '.slim-cm-close:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 1px; }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-close:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); } }',
+      // Body
+      '.slim-cm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 16px; display: flex; flex-direction: column; gap: 14px; }',
+      '.slim-cm-body > * { flex-shrink: 0; }',
+      '.slim-cm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.slim-cm-legend { display: inline-flex; align-items: center; gap: 14px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-legend-item { display: inline-flex; align-items: center; gap: 6px; }',
+      '.slim-cm-legend-tick { width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-label-tertiary, #94a3b8); display: inline-block; }',
+      '.slim-cm-legend-summary-icon { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: flex-end; width: 8px; height: 16px; }',
+      '.slim-cm-legend-summary-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #2563eb); margin-bottom: 1.5px; }',
+      '.slim-cm-legend-tick-summary { width: 4px; height: 10px; border-radius: 2px; background: var(--dsw-alias-brand-primary, #2563eb); display: inline-block; }',
+      // Ruler Card & Fixed Tooltip Slot (zero layout shift on hover)
+      '.slim-cm-ruler-card { position: relative; border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); padding: 12px 14px 12px; }',
+      '.slim-cm-tooltip-slot { height: 58px; display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }',
+      '.slim-cm-tooltip { box-sizing: border-box; max-width: 100%; padding: 7px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); background: var(--dsw-alias-bg-layer-1, #ffffff); box-shadow: 0 3px 10px rgba(0,0,0,0.06); display: flex; flex-direction: column; gap: 3px; }',
+      '.slim-cm-tooltip-head { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow: hidden; font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-weight: 600; color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-tooltip-preview { font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 620px; }',
+      '.slim-cm-tooltip-hint { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-tertiary, #94a3b8); }',
+      '.slim-cm-ruler-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding: 6px 4px 6px; user-select: none; -webkit-user-select: none; }',
+      '.slim-cm-ruler-track { position: relative; display: flex; align-items: flex-end; min-width: 100%; width: max-content; height: 94px; padding: 0 8px; box-sizing: border-box; }',
+      '.slim-cm-ruler-baseline { position: absolute; left: 0; right: 0; bottom: 26px; height: 1.5px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.34)); pointer-events: none; }',
+      '.slim-cm-tick-cell { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 94px; cursor: pointer; touch-action: none; }',
+      // Calendar-style continuous range selection bands
+      '.slim-cm-tick-band { position: absolute; bottom: 27px; top: 8px; left: 3px; right: 3px; border-radius: 7px; pointer-events: none; box-sizing: border-box; border: 1px solid transparent; transition: background-color 130ms var(--slim-ease-out), border-color 130ms var(--slim-ease-out); }',
+      '.slim-cm-tick-band[data-pos="single"] { left: 3px; right: 3px; border-radius: 7px; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 16%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 46%, transparent); }',
+      '.slim-cm-tick-band[data-pos="start"] { left: 3px; right: 0; border-radius: 7px 0 0 7px; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 21%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 44%, transparent); border-right-width: 0; }',
+      '.slim-cm-tick-band[data-pos="middle"] { left: 0; right: 0; border-radius: 0; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 10%, transparent); border-top-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 24%, transparent); border-bottom-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 24%, transparent); border-left-width: 0; border-right-width: 0; }',
+      '.slim-cm-tick-band[data-pos="end"] { left: 0; right: 3px; border-radius: 0 7px 7px 0; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 21%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 44%, transparent); border-left-width: 0; }',
+      // Instant zero-lag response during active drag
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band, .slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { transition: none; }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="single"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 22%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 55%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="start"], .slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="end"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 24%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 52%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="middle"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 13%, transparent); border-top-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 32%, transparent); border-bottom-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 32%, transparent); }',
+      // Tick stems & summary crown
+      '.slim-cm-tick-stem { position: relative; z-index: 2; width: 3px; height: 28px; border-radius: 2px 2px 0 0; margin-bottom: 27px; background: var(--dsw-alias-label-tertiary, #94a3b8); transform-origin: bottom; transition: background-color 140ms var(--slim-ease-out), transform 130ms var(--slim-ease-out), box-shadow 140ms var(--slim-ease-out); }',
+      '.slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-stem { width: 5px; height: 48px; border-radius: 2.5px 2.5px 0 0; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 72%, var(--dsw-alias-label-secondary, #64748b)); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-tick-cell:hover .slim-cm-tick-stem { background: var(--dsw-alias-label-primary); transform: scaleY(1.07); } }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-stem { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--slim-group-accent, #2563eb) 22%, transparent); }',
+      '.slim-cm-tick-cell[data-kind="summary"][data-selected="true"] .slim-cm-tick-stem { box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--slim-group-accent, #2563eb) 28%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { background: var(--dsw-alias-brand-primary, #2563eb); transform: scaleY(1.08); }',
+      '.slim-cm-tick-crown { position: absolute; top: 10px; z-index: 3; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #2563eb); box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-2, #f8fafc); pointer-events: none; transition: background-color 140ms var(--slim-ease-out), transform 130ms var(--slim-ease-out); }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-crown { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); transform: scale(1.1); }',
+      '.slim-cm-tick-notch { position: absolute; bottom: 23px; z-index: 2; width: 8px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.4)); pointer-events: none; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-notch { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); height: 2.5px; }',
+      '.slim-cm-tick-label { position: absolute; bottom: 4px; z-index: 2; font: var(--dsw-font-xxs-12, 11px/1.2 ui-monospace, SFMono-Regular, monospace); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #94a3b8); white-space: nowrap; pointer-events: none; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-label, .slim-cm-tick-cell:hover .slim-cm-tick-label, .slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-label { color: var(--dsw-alias-label-primary); font-weight: 500; }',
+      // Cross-stage Group Tag (#1, #2, #3)
+      '.slim-cm-group-tag { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 18px; padding: 0 5px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 16%, transparent); color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 78%, var(--dsw-alias-label-primary, #0f172a)); border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #2563eb) 38%, transparent); flex: none; }',
+      // Storage-style Segmented Token Proportion Bar
+      '.slim-cm-segbar-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); background: var(--dsw-alias-bg-layer-2, #f8fafc); }',
+      '.slim-cm-segbar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-segbar-strong { color: var(--dsw-alias-label-primary); font-weight: 600; }',
+      '.slim-cm-segbar-track { display: flex; align-items: stretch; gap: 2px; width: 100%; height: 9px; padding: 1.5px; box-sizing: border-box; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128,128,128,0.24)) 55%, var(--dsw-alias-bg-layer-1, #ffffff)); overflow: hidden; }',
+      '.slim-cm-segbar-seg { height: 100%; border-radius: 999px; background: var(--slim-group-accent, #2563eb); min-width: 6px; transition: width 220ms var(--slim-ease-out), opacity 160ms var(--slim-ease-out); }',
+      // Selected Task Chips
+      '.slim-cm-tasks-section { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-cm-tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-tasks-list { display: flex; flex-wrap: wrap; gap: 7px; }',
+      '.slim-cm-task-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 5px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #2563eb) 36%, transparent); background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 7%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-variant-numeric: tabular-nums; transition: border-color 140ms var(--slim-ease-out), background-color 140ms var(--slim-ease-out); }',
+      '.slim-cm-task-meta { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-task-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 13px; line-height: 1; padding: 0; transition: background-color 120ms var(--slim-ease-out), color 120ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-task-remove:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.14)); color: var(--dsw-alias-label-primary); } }',
+      // Agent-style Generation Progress
+      '.slim-cm-progress-wrap { display: flex; flex-direction: column; gap: 12px; padding: 4px 0; }',
+      '.slim-cm-progress-bar { position: relative; width: 100%; height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-cm-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2563eb); transition: width 240ms var(--slim-ease-out); }',
+      '.slim-cm-progress-fill[data-indeterminate="true"] { width: 34%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary, #2563eb) 45%, var(--dsw-alias-brand-primary, #2563eb) 55%, transparent); animation: slim-cm-indeterminate 1.35s var(--slim-ease-in-out) infinite; transition: none; }',
+      '.slim-cm-progress-rows { display: flex; flex-direction: column; gap: 7px; }',
+      '.slim-cm-progress-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); transition: border-color 180ms var(--slim-ease-out), background-color 180ms var(--slim-ease-out); }',
+      '.slim-cm-progress-row[data-state="running"] { border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 36%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 5%, var(--dsw-alias-bg-layer-2)); }',
+      '.slim-cm-progress-left { display: flex; align-items: center; gap: 8px; min-width: 0; }',
+      '.slim-cm-task-icon-slot { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; }',
+      '.slim-cm-ring-spinner { width: 14px; height: 14px; box-sizing: border-box; border: 1.75px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 24%, transparent); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-progress-status { flex: none; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-progress-status[data-tone="running"] { color: var(--dsw-alias-brand-primary, #2563eb); font-weight: 500; }',
+      '.slim-cm-progress-status[data-tone="success"] { color: var(--dsw-alias-state-success-primary, #10b981); font-weight: 500; }',
+      '.slim-cm-progress-status[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); font-weight: 500; }',
+      // Preview KPI Strip
+      '.slim-cm-kpi-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }',
+      '.slim-cm-kpi-card { padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); display: flex; flex-direction: column; gap: 3px; }',
+      '.slim-cm-kpi-label { font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-tertiary, #94a3b8); }',
+      '.slim-cm-kpi-value { font: var(--dsw-font-s-strong-14, 600 15px/1.3 ui-monospace, SFMono-Regular, monospace); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary); display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }',
+      '.slim-cm-kpi-value[data-tone="saved"] { color: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-kpi-value[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-kpi-sub { font: var(--dsw-font-xxs-12, 11.5px/1.2 ui-monospace, SFMono-Regular, monospace); font-weight: 500; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      // Preview Table & Smooth CSS Grid Accordion
+      '.slim-cm-preview-table { flex: 0 0 auto; display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 10px); overflow: hidden; background: var(--dsw-alias-bg-layer-2); }',
+      '.slim-cm-preview-head { display: grid; grid-template-columns: 40px minmax(140px, 1.6fr) 88px 88px 102px 26px; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-tertiary); font-weight: 500; }',
+      '.slim-cm-preview-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-cm-preview-row:first-of-type { border-top: 0; }',
+      '.slim-cm-preview-summary { display: grid; grid-template-columns: 40px minmax(140px, 1.6fr) 88px 88px 102px 26px; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; transition: background-color 140ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-preview-summary:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)); } }',
+      '.slim-cm-checkbox { appearance: none; -webkit-appearance: none; position: relative; width: 16px; height: 16px; margin: 0; border-radius: 4.5px; border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.38)); background: var(--dsw-alias-bg-layer-1, #ffffff); cursor: pointer; flex: none; transition: background-color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-checkbox:active:not(:disabled) { transform: scale(0.92); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-checkbox:hover:not(:disabled):not(:checked) { border-color: var(--dsw-alias-brand-primary, #2563eb); } }',
+      '.slim-cm-checkbox:checked { background: var(--dsw-alias-brand-primary, #2563eb); border-color: var(--dsw-alias-brand-primary, #2563eb); }',
+      '.slim-cm-checkbox:checked::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4.5px; height: 8px; border: solid var(--dsw-alias-label-primary-foreground, #ffffff); border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }',
+      '.slim-cm-checkbox:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 2px; }',
+      '.slim-cm-checkbox:disabled { cursor: not-allowed; opacity: 0.38; }',
+      '.slim-cm-num { font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-secondary); text-align: right; font-variant-numeric: tabular-nums; }',
+      '.slim-cm-delta { display: inline-flex; justify-content: flex-end; font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }',
+      '.slim-cm-delta[data-tone="saved"] { color: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-delta[data-tone="neutral"] { color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-delta[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-delta[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-row-sub { margin-top: 3px; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-row-sub[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-row-sub[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-accordion { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 200ms var(--slim-ease-out); }',
+      '.slim-cm-accordion[data-open="true"] { grid-template-rows: 1fr; }',
+      '.slim-cm-accordion-inner { overflow: hidden; min-height: 0; }',
+      '.slim-cm-diff { padding: 12px 14px 14px; border-top: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 10px; }',
+      '.slim-cm-diff-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }',
+      '.slim-cm-diff-pane { display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm, 8px); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
+      '.slim-cm-diff-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-diff-content { max-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 12.5px/1.6 system-ui); color: var(--dsw-alias-label-primary); user-select: text; }',
+      // Footer & Morphing Commit Button
+      '.slim-cm-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 20px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); background: var(--dsw-alias-bg-layer-1); flex-wrap: wrap; }',
+      '.slim-cm-footer-info { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-footer-actions { display: flex; align-items: center; gap: 8px; }',
+      '.slim-cm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: var(--dsw-radius-sm, 7px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); background: transparent; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 13px/1 system-ui); font-weight: 500; cursor: pointer; transition: background-color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), opacity 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-btn:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 1px; }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); } }',
+      '.slim-cm-btn:active:not(:disabled) { transform: scale(0.97); }',
+      '.slim-cm-btn:disabled { opacity: 0.45; cursor: not-allowed; }',
+      '.slim-cm-btn-primary { border-color: transparent; background: var(--dsw-alias-brand-primary, #2563eb); color: var(--dsw-alias-label-primary-foreground, #ffffff); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 88%, #000000); } }',
+      '.slim-cm-btn-commit { min-width: 148px; }',
+      '.slim-cm-btn-commit[data-commit-state="processing"] { opacity: 0.92; cursor: wait; }',
+      '.slim-cm-btn-commit[data-commit-state="done"] { opacity: 1; background: var(--dsw-alias-state-success-primary, #10b981); color: #ffffff; cursor: default; }',
+      '.slim-cm-btn-spinner { width: 13px; height: 13px; flex: none; box-sizing: border-box; border: 1.75px solid rgba(255, 255, 255, 0.34); border-top-color: currentColor; border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-btn-check { width: 14px; height: 14px; flex: none; animation: slim-cm-check-pop 200ms var(--slim-ease-out); }',
+      '.slim-cm-btn-sm { min-height: 26px; padding: 0 10px; font-size: 12px; }',
+      '.slim-cm-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 11%, transparent); color: var(--dsw-alias-brand-primary, #2563eb); }',
+      '.slim-cm-badge[data-tone="error"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 11%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-btn-danger { color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 34%, transparent); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent); } }',
+      '.slim-cm-details { margin-top: 8px; border-top: 0.5px dashed var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); padding-top: 8px; }',
+      '.slim-cm-details > summary { cursor: pointer; font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-brand-primary, #2563eb); user-select: none; }',
+      '.slim-cm-details-list { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-cm-details-label { font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); font-weight: 600; color: var(--dsw-alias-label-secondary); margin-bottom: 4px; }',
+      '.slim-cm-details-pre { margin: 0; padding: 8px 10px; border-radius: var(--dsw-radius-sm, 6px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 11.5px/1.5 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-primary); max-height: 200px; overflow-y: auto; overscroll-behavior: contain; user-select: text; }',
+      '.slim-cm-chevron-wrap { display: inline-flex; justify-content: center; transition: transform 180ms var(--slim-ease-out); }',
+      '.slim-cm-chevron-wrap[data-expanded="true"] { transform: rotate(180deg); }',
+      '@media (max-width: 680px) { .slim-cm-kpi-strip { gap: 6px; } .slim-cm-kpi-card { padding: 7px 9px; gap: 2px; } .slim-cm-kpi-value { font-size: 13.5px; } .slim-cm-diff-grid { grid-template-columns: 1fr; } .slim-cm-preview-head, .slim-cm-preview-summary { grid-template-columns: 32px 1fr 68px 68px 80px 22px; padding: 9px 8px; } }',
+      '@media (max-width: 440px) { .slim-cm-kpi-strip { grid-template-columns: 1fr; } }',
+      '@media (max-height: 640px) { .slim-cm-backdrop { padding: 10px; } .slim-cm-dialog { max-height: calc(100vh - 20px); } .slim-cm-header { padding: 11px 16px 9px; } .slim-cm-body { padding: 10px 16px; gap: 10px; } .slim-cm-kpi-card { padding: 7px 10px; gap: 2px; } .slim-cm-kpi-value { font-size: 13.5px; } .slim-cm-footer { padding: 10px 16px; } .slim-cm-diff-content { max-height: 150px; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cm-backdrop, .slim-cm-dialog, .slim-cm-ring-spinner, .slim-cm-btn-spinner, .slim-cm-dialog .slim-cv-spinner, .slim-cm-progress-fill[data-indeterminate="true"], .slim-cm-btn-check, .slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cm-ring-spinner, .slim-cm-dialog .slim-cv-spinner { border-style: dashed; border-color: var(--dsw-alias-brand-primary, #2563eb); } .slim-cm-btn-spinner { border-style: dashed; border-color: currentColor; } .slim-cm-backdrop, .slim-cm-dialog, .slim-cm-tick-stem, .slim-cm-tick-band, .slim-cm-tick-crown, .slim-cm-segbar-seg, .slim-cm-progress-fill, .slim-cm-progress-row, .slim-cm-accordion, .slim-cm-checkbox, .slim-cm-chevron-wrap, .slim-cm-btn, .slim-cm-close, .slim-cm-dialog .slim-cv-chevron, .slim-cm-dialog .slim-cv-button { transition: none; } .slim-cm-progress-fill[data-indeterminate="true"] { width: 100%; opacity: 0.4; } }',
+    ].join('\n')
+
+    const COMPACT_DOCK_STYLES = [
+      '.slim-cm-dock-pill { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); display: inline-flex; align-items: center; gap: 7px; height: 28px; box-sizing: border-box; max-width: 100%; padding: 0 6px 0 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1 system-ui); font-variant-numeric: tabular-nums; animation: slim-dock-in 180ms var(--slim-ease-out); }',
+      '.slim-cm-dock-pill[data-tone="ready"] { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 34%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); }',
+      '.slim-cm-dock-pill[data-tone="warn"] { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); }',
+      '@keyframes slim-dock-in { from { opacity: 0; transform: translateY(3px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '@keyframes slim-dock-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-dock-indet { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }',
+      '.slim-cm-dock-spinner { width: 11px; height: 11px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 28%, transparent); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-dock-spin 720ms linear infinite; }',
+      '.slim-cm-dock-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-dock-dot[data-tone="warn"] { background: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-dock-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.slim-cm-dock-bar { position: relative; width: 42px; height: 4px; flex: none; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 18%, transparent); overflow: hidden; }',
+      '.slim-cm-dock-bar-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2563eb); transition: width 220ms var(--slim-ease-out); }',
+      '.slim-cm-dock-bar-fill[data-indeterminate="true"] { width: 42%; animation: slim-dock-indet 1.25s cubic-bezier(0.77, 0, 0.175, 1) infinite; transition: none; }',
+      '.slim-cm-dock-btn { flex: none; height: 20px; padding: 0 8px; border-radius: 999px; border: 0.5px solid transparent; background: var(--dsw-alias-brand-primary, #2563eb); color: var(--dsw-alias-label-primary-foreground, #ffffff); font-size: 11px; font-weight: 500; line-height: 1; cursor: pointer; transition: opacity 130ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-dock-btn:active { transform: scale(0.96); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dock-btn:hover { opacity: 0.9; } }',
+      '.slim-cm-dock-btn-ghost { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dock-btn-ghost:hover { opacity: 1; color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cm-dock-pill, .slim-cm-dock-spinner, .slim-cm-dock-bar-fill[data-indeterminate="true"] { animation: none; } .slim-cm-dock-spinner { border-style: dashed; border-color: var(--dsw-alias-brand-primary, #2563eb); } .slim-cm-dock-bar-fill, .slim-cm-dock-btn { transition: none; } .slim-cm-dock-bar-fill[data-indeterminate="true"] { width: 100%; opacity: 0.4; } }',
     ].join('\n')
 
     const ZH = {
@@ -82,7 +367,10 @@ window.__ModuleLoader__.load({
       'page.subtitle': '查看当前会话的历史摘要、自动压缩记忆，以及每次压缩的执行情况。',
       'compaction.title': '历史摘要（主动压缩）',
       'compaction.emptyTitle': '尚未执行主动压缩',
-      'compaction.emptyBody': '输入 /compact 可将已积累的历史对话整合为固定历史摘要，释放上下文空间。',
+      'compaction.emptyBody': '输入 /compact 可自由选择轮次或已有摘要进行压缩，并在预览确认后替换上下文。',
+      'compaction.modeFull': '全量摘要',
+      'compaction.modePartial': '分段摘要',
+      'compaction.generation': '第 {gen} 代',
       'current.title': '自动压缩记忆',
       'current.covers': '覆盖至第 {turn} 轮',
       'current.updated': '更新于 {time}',
@@ -90,7 +378,7 @@ window.__ModuleLoader__.load({
       'current.emptyTitle': '还没有自动压缩记忆',
       'current.emptyBody': '完成一轮对话后，Slim 会自动压缩并在这里显示当前使用的工作记忆。',
       'current.emptyAfterCompactionTitle': '主动压缩后暂无新的自动记忆',
-      'current.emptyAfterCompactionBody': '上述历史摘要已覆盖至第 {turn} 轮；下一轮对话结束后将从头累积新的自动压缩记忆。',
+      'current.emptyAfterCompactionBody': '上述全量历史摘要已覆盖至第 {turn} 轮；下一轮对话结束后将从头累积新的自动压缩记忆。',
       'copy.action': '复制',
       'copy.copied': '已复制',
       'copy.failed': '复制失败',
@@ -112,6 +400,8 @@ window.__ModuleLoader__.load({
       'status.interrupted': '已中断',
       'kind.auto': '自动记忆',
       'kind.active': '主动摘要',
+      'kind.currentActive': '当前生效',
+      'kind.historicalActive': '历史版本',
       'metric.duration': '耗时',
       'metric.input': '输入',
       'metric.output': '输出',
@@ -122,6 +412,7 @@ window.__ModuleLoader__.load({
       'duration.seconds': '{value} 秒',
       'duration.minutes': '{value} 分钟',
       'record.turn': '第 {turn} 轮',
+      'record.range': '第 {start}～{end} 轮',
       'record.toggleExpand': '展开第 {turn} 轮压缩记录',
       'record.toggleCollapse': '收起第 {turn} 轮压缩记录',
       'record.activeToggleExpand': '展开第 {turn} 轮主动压缩记录',
@@ -144,7 +435,7 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': '上次失败',
       'record.lastFailure': '上次失败：{message}',
       'record.memoryTitle': '第 {turn} 轮完成后的完整记忆',
-      'record.activeSummaryTitle': '截至第 {turn} 轮的历史摘要',
+      'record.activeSummaryTitle': '主动压缩历史摘要',
       'record.memoryLoading': '正在读取完整记忆…',
       'record.memoryMissing': '没有找到这一轮保存的完整记忆。',
       'record.memoryEmpty': '这一轮尚未生成可查看的完整记忆。',
@@ -161,15 +452,37 @@ window.__ModuleLoader__.load({
       'live.now': '实时',
       'live.saved': '已保存',
       'error.unknown': '读取失败',
+      'settings.nav': 'Slim',
+      'settings.title': 'Slim 设置',
+      'settings.subtitle': '管理新建会话的 Slim 预设显示与自动压缩时机。',
+      'settings.presetsTitle': '新建会话预设',
+      'settings.presetPtcLabel': 'slim-ptc',
+      'settings.presetPtcDesc': '在新建会话的预设列表中显示 slim-ptc（代码工具编排模式）。',
+      'settings.presetStandardLabel': 'slim-标准',
+      'settings.presetStandardDesc': '在新建会话的预设列表中显示 slim-标准（直接工具调用模式）。',
+      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Slim 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
+      'settings.compressionTitle': '自动压缩策略',
+      'settings.delayLabel': '延迟一轮再压缩',
+      'settings.delayTagOn': '延迟一轮',
+      'settings.delayTagOff': '即时压缩',
+      'settings.delayDescOn': '保留最近一轮的完整工具过程，等下一轮结束后再进行后台压缩。',
+      'settings.delayDescOff': '每轮对话结束后，立即在后台更新补充记忆。',
+      'settings.delayNote': '手动 /compact 主动压缩不受此设置影响。',
+      'settings.loading': '正在读取 Slim 设置…',
+      'settings.loadError': '读取 Slim 设置失败，当前显示默认值。',
+      'settings.saveError': '保存 Slim 设置失败，请稍后重试。',
     }
 
     const EN = {
       'view.compression': 'Compression',
       'page.title': 'Compression memory',
-      'page.subtitle': 'Inspect this session’s historical summary, automatic compression memory, and compression history.',
-      'compaction.title': 'Historical summary (active /compact)',
+      'page.subtitle': 'Inspect this session’s historical summaries, automatic compression memory, and compression history.',
+      'compaction.title': 'Historical summaries (active /compact)',
       'compaction.emptyTitle': 'No historical summary yet',
-      'compaction.emptyBody': 'Run /compact to consolidate accumulated history into a fixed historical summary and free context space.',
+      'compaction.emptyBody': 'Run /compact to select turns or existing summaries, preview token savings, and confirm replacement.',
+      'compaction.modeFull': 'Full summary',
+      'compaction.modePartial': 'Segment summary',
+      'compaction.generation': 'Gen {gen}',
       'current.title': 'Automatic compression memory',
       'current.covers': 'Covers through turn {turn}',
       'current.updated': 'Updated {time}',
@@ -177,7 +490,7 @@ window.__ModuleLoader__.load({
       'current.emptyTitle': 'No automatic compression memory yet',
       'current.emptyBody': 'After a round completes, Slim compresses it automatically and shows the current working memory here.',
       'current.emptyAfterCompactionTitle': 'No new automatic memory since active compaction',
-      'current.emptyAfterCompactionBody': 'The historical summary above covers through turn {turn}. Fresh working memory will accumulate starting next turn.',
+      'current.emptyAfterCompactionBody': 'The full historical summary above covers through turn {turn}. Fresh working memory will accumulate starting next turn.',
       'copy.action': 'Copy',
       'copy.copied': 'Copied',
       'copy.failed': 'Copy failed',
@@ -199,6 +512,8 @@ window.__ModuleLoader__.load({
       'status.interrupted': 'Interrupted',
       'kind.auto': 'Auto memory',
       'kind.active': 'Historical summary',
+      'kind.currentActive': 'Active',
+      'kind.historicalActive': 'Superseded',
       'metric.duration': 'Duration',
       'metric.input': 'Input',
       'metric.output': 'Output',
@@ -209,6 +524,7 @@ window.__ModuleLoader__.load({
       'duration.seconds': '{value} s',
       'duration.minutes': '{value} min',
       'record.turn': 'Turn {turn}',
+      'record.range': 'Turns {start}–{end}',
       'record.toggleExpand': 'Expand compression record for turn {turn}',
       'record.toggleCollapse': 'Collapse compression record for turn {turn}',
       'record.activeToggleExpand': 'Expand active compaction record for turn {turn}',
@@ -231,7 +547,7 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': 'Previous failure',
       'record.lastFailure': 'Last failure: {message}',
       'record.memoryTitle': 'Full memory after turn {turn}',
-      'record.activeSummaryTitle': 'Historical summary through turn {turn}',
+      'record.activeSummaryTitle': 'Active historical summary',
       'record.memoryLoading': 'Loading full memory…',
       'record.memoryMissing': 'No saved full memory was found for this turn.',
       'record.memoryEmpty': 'This turn has not produced a viewable full memory yet.',
@@ -248,6 +564,97 @@ window.__ModuleLoader__.load({
       'live.now': 'Live',
       'live.saved': 'Saved',
       'error.unknown': 'Could not load',
+      'settings.nav': 'Slim',
+      'settings.title': 'Slim settings',
+      'settings.subtitle': 'Manage Slim preset visibility for new sessions and automatic compression timing.',
+      'settings.presetsTitle': 'New-session presets',
+      'settings.presetPtcLabel': 'slim-ptc',
+      'settings.presetPtcDesc': 'Show slim-ptc (code-orchestrated tool mode) in the new-session preset list.',
+      'settings.presetStandardLabel': 'slim-标准',
+      'settings.presetStandardDesc': 'Show slim-标准 (direct tool-calling mode) in the new-session preset list.',
+      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Slim preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
+      'settings.compressionTitle': 'Automatic compression',
+      'settings.delayLabel': 'Delay compression by one turn',
+      'settings.delayTagOn': '1-turn delay',
+      'settings.delayTagOff': 'Immediate',
+      'settings.delayDescOn': 'Keep the most recent completed turn’s full tool trace intact, then compress it in the background after the next turn finishes.',
+      'settings.delayDescOff': 'Update automatic working memory in the background immediately after each completed turn.',
+      'settings.delayNote': 'Manual /compact active compaction is unaffected by this setting.',
+      'settings.loading': 'Loading Slim settings…',
+      'settings.loadError': 'Could not load Slim settings; showing defaults.',
+      'settings.saveError': 'Could not save Slim settings. Please try again.',
+    }
+
+    // Pure whole-task ruler selection algebra:
+    // - Each task is an indivisible unit (never trimmed or split).
+    // - Clicking any tick inside an existing task cancels that entire task.
+    // - Clicking an unselected tick creates an independent single-tick task.
+    // - Dragging across a range removes all overlapped existing tasks as whole units and replaces them with the new range.
+    // - Adjacent non-overlapping tasks NEVER auto-merge.
+    let nextTaskSeq = 1
+    function newTaskId() {
+      return 'task-' + (nextTaskSeq++)
+    }
+
+    function toggleSingleTick(tasks, idx) {
+      const hit = tasks.some(t => idx >= t.startIdx && idx <= t.endIdx)
+      if (hit) {
+        return tasks.filter(t => idx < t.startIdx || idx > t.endIdx)
+      }
+      return [...tasks, { id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click' }]
+        .sort((a, b) => a.startIdx - b.startIdx)
+    }
+
+    function applyDragRange(tasks, fromIdx, toIdx, options = null) {
+      const lo = Math.min(fromIdx, toIdx)
+      const hi = Math.max(fromIdx, toIdx)
+      if (lo === hi) return toggleSingleTick(tasks, lo)
+      const kept = tasks.filter(t => t.endIdx < lo || t.startIdx > hi)
+      const id = options?.previewId || newTaskId()
+      return [...kept, { id, startIdx: lo, endIdx: hi, kind: 'drag' }]
+        .sort((a, b) => a.startIdx - b.startIdx)
+    }
+
+    const DRAG_MOVE_THRESHOLD_PX = 6
+
+    function hasCrossedDragThreshold(dragState, clientX) {
+      if (!dragState) return false
+      if (dragState.hasDragged) return true
+      if (typeof clientX !== 'number' || typeof dragState.anchorClientX !== 'number') return false
+      return Math.abs(clientX - dragState.anchorClientX) >= DRAG_MOVE_THRESHOLD_PX
+    }
+
+    function advanceDragOnPointerEnter(dragState, idx, clientX) {
+      if (!dragState) return null
+      if (dragState.hasDragged) {
+        return dragState.currentIdx === idx ? dragState : { ...dragState, currentIdx: idx }
+      }
+      if (!hasCrossedDragThreshold(dragState, clientX)) {
+        return dragState
+      }
+      return { ...dragState, currentIdx: idx, hasDragged: true }
+    }
+
+    function previewDragTasks(baseTasks, dragState) {
+      if (!dragState || !dragState.hasDragged || dragState.anchorIdx === dragState.currentIdx) {
+        return baseTasks
+      }
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { previewId: '__drag_preview__' })
+    }
+
+    function commitDragInteraction(baseTasks, dragState) {
+      if (!dragState) return baseTasks
+      if (!dragState.hasDragged) {
+        return toggleSingleTick(baseTasks, dragState.anchorIdx)
+      }
+      if (dragState.anchorIdx === dragState.currentIdx) {
+        return baseTasks
+      }
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx)
+    }
+
+    function formatRangeZh(startTurn, endTurn) {
+      return startTurn === endTurn ? '第 ' + startTurn + ' 轮' : '第 ' + startTurn + '～' + endTurn + ' 轮'
     }
 
     function errorText(error) {
@@ -285,6 +692,7 @@ window.__ModuleLoader__.load({
     }
 
     function recordKey(record) {
+      if (recordKind(record) === 'active' && record?.recordId) return 'active-id:' + record.recordId
       return recordKind(record) === 'active' ? 'active:' + record.seq : String(record.seq)
     }
 
@@ -323,11 +731,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function CopyIcon({ copied }) {
+      if (copied) {
+        return h('svg', { className: 'slim-cv-copy-icon', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M3.2 8.4l3.1 3.1 6.5-6.6', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+      return h('svg', { className: 'slim-cv-copy-icon', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('rect', { x: 5.5, y: 5.5, width: 7.5, height: 7.5, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.3 }),
+        h('path', { d: 'M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+      )
+    }
+
     function CopyButton({ text, t }) {
       const [state, setState] = React.useState('idle')
       const timer = React.useRef(null)
       React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-      async function onClick() {
+      async function onClick(event) {
+        event?.stopPropagation?.()
         const ok = await copyText(text)
         setState(ok ? 'copied' : 'failed')
         if (timer.current) clearTimeout(timer.current)
@@ -335,14 +756,23 @@ window.__ModuleLoader__.load({
       }
       const label = state === 'copied' ? t('copy.copied') : state === 'failed' ? t('copy.failed') : t('copy.action')
       return h('span', { className: 'slim-cv-copy-wrap' },
-        h('button', { type: 'button', className: 'slim-cv-button', onClick, title: label }, label),
+        h('button', {
+          type: 'button',
+          className: 'slim-cv-button slim-cv-copy-btn',
+          'data-copy-state': state,
+          onClick,
+          title: label,
+        },
+        h(CopyIcon, { copied: state === 'copied' }),
+        h('span', null, label)),
         h('span', { className: 'slim-cv-sr-only', 'aria-live': 'polite' }, state === 'copied' ? t('copy.copied') : ''),
       )
     }
 
     function StatusPill({ status, t }) {
+      const spinning = status === 'compressing' || status === 'retrying'
       return h('span', { className: 'slim-cv-status', 'data-status': status },
-        h('span', { className: 'slim-cv-status-dot', 'aria-hidden': 'true' }),
+        h('span', { className: spinning ? 'slim-cv-status-spinner' : 'slim-cv-status-dot', 'aria-hidden': 'true' }),
         t('status.' + status),
       )
     }
@@ -386,6 +816,86 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function prefersReducedMotion() {
+      try {
+        return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      } catch {
+        return false
+      }
+    }
+
+    function AnimatedNumber({ value, format = formatNumber, duration = 200 }) {
+      const target = Number.isFinite(value) ? Number(value) : 0
+      const [display, setDisplay] = React.useState(target)
+      const currentRef = React.useRef(target)
+
+      React.useEffect(() => {
+        if (!Number.isFinite(target)) return undefined
+        const from = currentRef.current
+        if (from === target || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+          currentRef.current = target
+          setDisplay(target)
+          return undefined
+        }
+        let rafId = null
+        let startTs = null
+        function step(ts) {
+          if (startTs === null) startTs = ts
+          const t = Math.min(1, (ts - startTs) / duration)
+          const eased = 1 - Math.pow(1 - t, 3)
+          const next = Math.round(from + (target - from) * eased)
+          currentRef.current = next
+          setDisplay(next)
+          if (t < 1) {
+            rafId = requestAnimationFrame(step)
+          } else {
+            currentRef.current = target
+            setDisplay(target)
+          }
+        }
+        rafId = requestAnimationFrame(step)
+        return () => {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+        }
+      }, [target, duration])
+
+      return format(display)
+    }
+
+    function TaskStatusIcon({ status, stale }) {
+      if (stale) {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M8 2.2L14.2 13H1.8L8 2.2Z', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.4, strokeLinejoin: 'round' }),
+          h('path', { d: 'M8 6.2v3.3M8 11.4h.01', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        )
+      }
+      if (status === 'running') {
+        return h('span', { className: 'slim-cm-ring-spinner', 'aria-hidden': 'true' })
+      }
+      if (status === 'success') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.5, fill: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 14%, transparent)', stroke: 'var(--dsw-alias-state-success-primary, #10b981)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.2 8.2l1.9 1.9 3.8-4', stroke: 'var(--dsw-alias-state-success-primary, #10b981)', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+      if (status === 'failed') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.5, fill: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 12%, transparent)', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        )
+      }
+      if (status === 'cancelled') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.2, stroke: 'var(--dsw-alias-label-tertiary, #94a3b8)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.5 8h5', stroke: 'var(--dsw-alias-label-tertiary, #94a3b8)', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        )
+      }
+      return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('circle', { cx: 8, cy: 8, r: 5.8, stroke: 'var(--dsw-alias-border-l2, #94a3b8)', strokeWidth: 1.3, strokeDasharray: '2.5 2.5' }),
+      )
+    }
+
     function readDismissedLocal(sessionId) {
       try {
         const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('slim:dismissed:' + sessionId) : null
@@ -409,13 +919,1381 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'dsh-slim: compression view locale')
       const t = ctx.locale.bind(NS)
 
+      // Track active preset per session so commandUi.decorate('/compact') only
+      // intercepts Slim sessions (slim / slim-standard) and never affects native presets.
+      const sessionPresets = new Map()
+      const compactSessionStates = new Map()
+      const compactStateListeners = new Map()
+
+      function createEmptyCompactState(launchSeq = 0) {
+        return {
+          open: false,
+          minimized: false,
+          phase: 'select', // 'select' | 'generating' | 'preview'
+          launchSeq,
+          commitStatus: 'idle', // 'idle' | 'processing' | 'done'
+          tasks: [],
+          previewId: null,
+          preview: null,
+          checkedIds: new Set(),
+          userToggledIds: new Set(),
+          expandedIds: new Set(),
+          refreshingPreview: false,
+          error: null,
+          commitError: null,
+        }
+      }
+
+      function getCompactState(sessionId) {
+        if (!sessionId) return createEmptyCompactState()
+        let state = compactSessionStates.get(sessionId)
+        if (!state) {
+          state = createEmptyCompactState()
+          compactSessionStates.set(sessionId, state)
+        }
+        return state
+      }
+
+      function setCompactState(sessionId, updater) {
+        if (!sessionId) return
+        const prev = getCompactState(sessionId)
+        const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
+        compactSessionStates.set(sessionId, next)
+        const listeners = compactStateListeners.get(sessionId)
+        if (listeners) {
+          for (const fn of listeners) fn(next)
+        }
+      }
+
+      function subscribeCompactState(sessionId, fn) {
+        if (!sessionId) return () => {}
+        let set = compactStateListeners.get(sessionId)
+        if (!set) {
+          set = new Set()
+          compactStateListeners.set(sessionId, set)
+        }
+        set.add(fn)
+        return () => {
+          set.delete(fn)
+          if (set.size === 0) compactStateListeners.delete(sessionId)
+        }
+      }
+
+      function syncCheckedFromPreview(prevChecked, userToggledIds, previewSnapshot) {
+        const next = new Set()
+        for (const g of previewSnapshot?.groups ?? []) {
+          if (g.status !== 'success' || g.stale) continue
+          if (userToggledIds && userToggledIds.has(g.id)) {
+            if (prevChecked.has(g.id)) next.add(g.id)
+          } else if (g.defaultChecked) {
+            next.add(g.id)
+          }
+        }
+        return next
+      }
+
+      function pruneExpandedFromPreview(prevExpanded, previewSnapshot) {
+        if (!prevExpanded || prevExpanded.size === 0) return prevExpanded
+        const staleIds = new Set()
+        for (const g of previewSnapshot?.groups ?? []) {
+          if (g.stale) staleIds.add(g.id)
+        }
+        if (staleIds.size === 0) return prevExpanded
+        const next = new Set()
+        for (const id of prevExpanded) {
+          if (!staleIds.has(id)) next.add(id)
+        }
+        return next
+      }
+
+      function openCompactDialog(sessionId) {
+        if (!sessionId) return
+        setCompactState(sessionId, prev => {
+          const canRestore = prev.minimized && (prev.phase === 'generating' || (prev.phase === 'preview' && prev.previewId))
+          if (canRestore) {
+            return {
+              ...prev,
+              open: true,
+              minimized: false,
+              refreshingPreview: prev.phase === 'preview',
+              commitError: null,
+            }
+          }
+          return {
+            ...createEmptyCompactState(prev.launchSeq + 1),
+            open: true,
+            minimized: false,
+          }
+        })
+      }
+
+      function minimizeCompactDialog(sessionId) {
+        if (!sessionId) return
+        setCompactState(sessionId, prev => {
+          if (prev.phase === 'generating' || (prev.phase === 'preview' && prev.previewId)) {
+            return { ...prev, open: false, minimized: true }
+          }
+          return createEmptyCompactState(prev.launchSeq)
+        })
+      }
+
+      function discardCompactDialog(sessionId) {
+        if (!sessionId) return
+        const prev = getCompactState(sessionId)
+        const pid = prev.previewId
+        setCompactState(sessionId, createEmptyCompactState(prev.launchSeq + 1))
+        if (pid) {
+          if (prev.phase === 'generating') {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+          }
+          void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+        }
+      }
+
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['commandUi'], scope => {
+          if (typeof scope?.commandUi?.decorate !== 'function') return
+          scope.effect(() => scope.commandUi.decorate({
+            name: 'compact',
+            available: session => isSlimPreset(sessionPresets.get(session?.sessionId)),
+            ui: {
+              kind: 'action',
+              run: session => { openCompactDialog(session?.sessionId) },
+            },
+          }), 'dsh-slim: /compact interactive dialog decoration')
+        })
+      }
+
+      function useCompactSessionState(sessionId) {
+        const [state, setState] = React.useState(() => getCompactState(sessionId))
+        React.useEffect(() => {
+          setState(getCompactState(sessionId))
+          return subscribeCompactState(sessionId, setState)
+        }, [sessionId])
+        return state
+      }
+
+      function CompactDialogModal({ sessionId, compactState }) {
+        const {
+          open, phase, commitStatus, tasks, previewId, preview,
+          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, commitError,
+        } = compactState
+        const [loading, setLoading] = React.useState(false)
+        const [ruler, setRuler] = React.useState(null)
+        const [hoveredIdx, setHoveredIdx] = React.useState(null)
+        const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
+        const [dense, setDense] = React.useState(false)
+        const [closing, setClosing] = React.useState(false)
+        const commitPhase = commitStatus || 'idle'
+        const commitPhaseRef = React.useRef(commitPhase)
+        commitPhaseRef.current = commitPhase
+        const closeTimersRef = React.useRef([])
+        const rulerScrollRef = React.useRef(null)
+        const dragPointerXRef = React.useRef(null)
+        const dragStateRef = React.useRef(null)
+        dragStateRef.current = dragState
+        const updateDragState = React.useCallback((updater) => {
+          const next = typeof updater === 'function' ? updater(dragStateRef.current) : updater
+          dragStateRef.current = next
+          setDragState(next)
+        }, [])
+
+        React.useEffect(() => () => {
+          for (const id of closeTimersRef.current) clearTimeout(id)
+          closeTimersRef.current = []
+          // If unmounted mid-close after a confirmed commit, finalize state cleanup immediately.
+          if (commitPhaseRef.current === 'done') {
+            const cur = getCompactState(sessionId)
+            if (cur.commitStatus === 'done') {
+              setCompactState(sessionId, createEmptyCompactState(cur.launchSeq + 1))
+            }
+          }
+        }, [sessionId])
+
+        const setTasks = React.useCallback((updater) => {
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            tasks: typeof updater === 'function' ? updater(prev.tasks) : updater,
+          }))
+        }, [sessionId])
+
+        // Load ruler when modal opens in 'select' phase
+        React.useEffect(() => {
+          if (!open || !sessionId || phase !== 'select') return undefined
+          setLoading(true)
+          setHoveredIdx(null)
+          setDragState(null)
+          setClosing(false)
+
+          const controller = new AbortController()
+          let active = true
+          async function load() {
+            try {
+              const res = await ctx.connection.rpc.call('/dsh-slim', 'compactInspect', { sessionId }, controller.signal)
+              if (!active || controller.signal.aborted) return
+              if (!res?.ok) throw new Error(res?.error?.message || '读取对话轮次失败')
+              setRuler(res.value)
+              setDense((res.value?.items?.length ?? 0) > 20)
+            } catch (err) {
+              if (active && !controller.signal.aborted) {
+                setCompactState(sessionId, prev => ({ ...prev, error: errorText(err) }))
+              }
+            } finally {
+              if (active && !controller.signal.aborted) setLoading(false)
+            }
+          }
+          void load()
+          return () => {
+            active = false
+            controller.abort()
+          }
+        }, [open, sessionId, phase])
+
+        // Refresh live token estimates & stale flags when preview is open & idle (pauses immediately on commit!)
+        React.useEffect(() => {
+          if (!open || !sessionId || phase !== 'preview' || !previewId || commitPhase !== 'idle') return undefined
+          const controller = new AbortController()
+          let stopped = false
+          let timer = null
+
+          async function refreshLive() {
+            if (stopped || commitPhaseRef.current !== 'idle') return
+            try {
+              const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
+                sessionId,
+                previewId,
+              }, controller.signal)
+              if (stopped || controller.signal.aborted || commitPhaseRef.current !== 'idle') return
+              if (!pr?.ok) {
+                const code = pr?.error?.code
+                if (code === 'PREVIEW_NOT_FOUND' || String(pr?.error?.message || '').includes('过期')) {
+                  setCompactState(sessionId, prev => {
+                    if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
+                    return {
+                      ...createEmptyCompactState(prev.launchSeq + 1),
+                      open: true,
+                      error: '之前的预览已过期或已被释放，请重新选择轮次。',
+                    }
+                  })
+                  return
+                }
+                return
+              }
+              const snapshot = pr.value
+              setCompactState(sessionId, prev => {
+                if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
+                return {
+                  ...prev,
+                  preview: snapshot,
+                  refreshingPreview: false,
+                  checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                  expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
+                }
+              })
+            } catch {
+              // Keep refreshingPreview gate until a live snapshot confirms validity so stale cached content is never flashed.
+            } finally {
+              if (!stopped && commitPhaseRef.current === 'idle') timer = setTimeout(refreshLive, 2500)
+            }
+          }
+          void refreshLive()
+          return () => {
+            stopped = true
+            controller.abort()
+            if (timer) clearTimeout(timer)
+          }
+        }, [open, sessionId, phase, previewId, commitPhase])
+
+        // Global pointerup + edge auto-scroll during active ruler drag
+        const isDraggingActive = Boolean(dragState)
+        React.useEffect(() => {
+          if (!isDraggingActive) return undefined
+          let rafId = null
+
+          function pickTickIndexAtClientX(clientX) {
+            const scroller = rulerScrollRef.current
+            if (!scroller) return null
+            const rect = scroller.getBoundingClientRect()
+            const clampedX = Math.max(rect.left + 2, Math.min(rect.right - 2, clientX))
+            const cells = scroller.querySelectorAll('.slim-cm-tick-cell[data-index]')
+            if (!cells.length) return null
+            let bestIdx = null
+            let bestDist = Infinity
+            for (const cell of cells) {
+              const r = cell.getBoundingClientRect()
+              if (clampedX >= r.left && clampedX <= r.right) {
+                return Number(cell.getAttribute('data-index'))
+              }
+              const cx = (r.left + r.right) / 2
+              const dist = Math.abs(clampedX - cx)
+              if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = Number(cell.getAttribute('data-index'))
+              }
+            }
+            return bestIdx
+          }
+
+          function stepAutoScroll() {
+            const ds = dragStateRef.current
+            const scroller = rulerScrollRef.current
+            const px = dragPointerXRef.current
+            if (ds && ds.hasDragged && scroller && px != null && scroller.scrollWidth > scroller.clientWidth) {
+              const rect = scroller.getBoundingClientRect()
+              const hotZone = Math.min(48, Math.max(24, rect.width * 0.12))
+              let delta = 0
+              if (px > rect.right - hotZone) {
+                const ratio = Math.min(2, (px - (rect.right - hotZone)) / hotZone)
+                delta = Math.round(4 + ratio * 12)
+              } else if (px < rect.left + hotZone) {
+                const ratio = Math.min(2, ((rect.left + hotZone) - px) / hotZone)
+                delta = -Math.round(4 + ratio * 12)
+              }
+              if (delta !== 0) {
+                const prevLeft = scroller.scrollLeft
+                scroller.scrollLeft = Math.max(0, Math.min(scroller.scrollWidth - scroller.clientWidth, prevLeft + delta))
+                if (scroller.scrollLeft !== prevLeft) {
+                  const idx = pickTickIndexAtClientX(px)
+                  if (idx != null) {
+                    setHoveredIdx(idx)
+                    updateDragState(prev => (prev && prev.currentIdx !== idx)
+                      ? { ...prev, currentIdx: idx, hasDragged: true }
+                      : prev)
+                  }
+                }
+              }
+            }
+            if (typeof requestAnimationFrame === 'function') {
+              rafId = requestAnimationFrame(stepAutoScroll)
+            }
+          }
+
+          function onPointerMove(e) {
+            dragPointerXRef.current = e.clientX
+            const ds = dragStateRef.current
+            if (!ds) return
+            const wasDragging = ds.hasDragged
+            const nowDragging = hasCrossedDragThreshold(ds, e.clientX)
+            if (!nowDragging) return
+            if (!wasDragging) {
+              const idx = pickTickIndexAtClientX(e.clientX)
+              if (idx != null) setHoveredIdx(idx)
+              updateDragState(prev => (prev && !prev.hasDragged)
+                ? { ...prev, hasDragged: true, currentIdx: idx != null ? idx : prev.currentIdx }
+                : prev)
+            }
+            const scroller = rulerScrollRef.current
+            if (scroller) {
+              const rect = scroller.getBoundingClientRect()
+              if (e.clientX < rect.left || e.clientX > rect.right) {
+                const idx = pickTickIndexAtClientX(e.clientX)
+                if (idx != null) {
+                  setHoveredIdx(idx)
+                  updateDragState(prev => (prev && prev.currentIdx !== idx)
+                    ? { ...prev, currentIdx: idx, hasDragged: true }
+                    : prev)
+                }
+              }
+            }
+          }
+
+          function finishDrag() {
+            const ds = dragStateRef.current
+            dragPointerXRef.current = null
+            if (ds) {
+              setTasks(() => commitDragInteraction(ds.baseTasks, ds))
+            }
+            updateDragState(null)
+          }
+
+          function cancelDrag() {
+            dragPointerXRef.current = null
+            updateDragState(null)
+          }
+
+          if (typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(stepAutoScroll)
+          }
+          window.addEventListener('pointermove', onPointerMove)
+          window.addEventListener('pointerup', finishDrag)
+          window.addEventListener('pointercancel', cancelDrag)
+          return () => {
+            if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+            window.removeEventListener('pointermove', onPointerMove)
+            window.removeEventListener('pointerup', finishDrag)
+            window.removeEventListener('pointercancel', cancelDrag)
+          }
+        }, [isDraggingActive, setTasks])
+
+        const handleMinimizeOrClose = React.useCallback(() => {
+          if (commitPhase !== 'idle') return
+          minimizeCompactDialog(sessionId)
+        }, [sessionId, commitPhase])
+
+        const handleDiscardAll = React.useCallback(() => {
+          if (commitPhase !== 'idle') return
+          discardCompactDialog(sessionId)
+        }, [sessionId, commitPhase])
+
+        React.useEffect(() => {
+          if (!open) return undefined
+          function onKeyDown(e) {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              if (dragStateRef.current) {
+                dragPointerXRef.current = null
+                setDragState(null)
+                return
+              }
+              handleMinimizeOrClose()
+            }
+          }
+          window.addEventListener('keydown', onKeyDown)
+          return () => window.removeEventListener('keydown', onKeyDown)
+        }, [open, handleMinimizeOrClose])
+
+        if (!open) return null
+
+        const items = ruler?.items ?? []
+
+        const isLiveDragRange = Boolean(dragState && dragState.hasDragged && dragState.currentIdx !== dragState.anchorIdx)
+        const displayTasks = previewDragTasks(dragState ? dragState.baseTasks : tasks, dragState)
+
+        // Build lookup from tick index -> { task, taskIndex, color }
+        const tickAssignment = new Map()
+        displayTasks.forEach((task, taskIndex) => {
+          const color = GROUP_COLORS[taskIndex % GROUP_COLORS.length]
+          for (let i = task.startIdx; i <= task.endIdx; i += 1) {
+            tickAssignment.set(i, { task, taskIndex, color })
+          }
+        })
+
+        const dragLo = isLiveDragRange ? Math.min(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragHi = isLiveDragRange ? Math.max(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragOverlappedCount = isLiveDragRange
+          ? dragState.baseTasks.filter(t => !(t.endIdx < dragLo || t.startIdx > dragHi)).length
+          : 0
+
+        function describeTask(task) {
+          const slice = items.slice(task.startIdx, task.endIdx + 1)
+          const first = slice[0]
+          const last = slice[slice.length - 1]
+          if (!first || !last) return null
+          const rangeLabel = formatRangeZh(first.startTurn, last.endTurn)
+          const isAll = task.kind === 'all' || (task.startIdx === 0 && task.endIdx === items.length - 1)
+          let typeLabel = '区间合并'
+          if (slice.length === 1 && first.kind === 'summary' && !(isAll && ruler?.hasMemory)) {
+            typeLabel = '摘要再压缩'
+          } else if (isAll) {
+            typeLabel = '全量压缩'
+          } else if (slice.length === 1) {
+            typeLabel = '单轮压缩'
+          }
+          let tokens = slice.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
+          if (isAll && ruler?.hasMemory) tokens += (ruler.memoryEstimatedTokens ?? 0)
+          return { rangeLabel, typeLabel, tokens, isAll, itemIds: slice.map(it => it.id) }
+        }
+
+        const describedTasks = displayTasks.map((task, idx) => ({
+          task,
+          idx,
+          color: GROUP_COLORS[idx % GROUP_COLORS.length],
+          info: describeTask(task),
+        })).filter(entry => entry.info !== null)
+
+        const totalVisibleContextTokens = items.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
+          + (ruler?.hasMemory ? (ruler.memoryEstimatedTokens ?? 0) : 0)
+        const totalSelectedTokens = describedTasks.reduce((sum, e) => sum + e.info.tokens, 0)
+        const selectedSharePercent = totalVisibleContextTokens > 0
+          ? Math.min(100, Math.round((totalSelectedTokens / totalVisibleContextTokens) * 100))
+          : 0
+
+        async function startGeneration() {
+          if (describedTasks.length === 0) return
+          const mySeq = getCompactState(sessionId).launchSeq + 1
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            launchSeq: mySeq,
+            commitStatus: 'idle',
+            error: null,
+            commitError: null,
+            phase: 'generating',
+            previewId: null,
+            preview: null,
+          }))
+          try {
+            const groupsPayload = describedTasks.map((entry, idx) => ({
+              id: entry.task.id || ('group-' + (idx + 1)),
+              itemIds: entry.info.itemIds,
+              isFull: entry.info.isAll,
+            }))
+            const res = await ctx.connection.rpc.call('/dsh-slim', 'compactGenerate', {
+              sessionId,
+              groups: groupsPayload,
+            })
+            const cur = getCompactState(sessionId)
+            if (cur.launchSeq !== mySeq || cur.phase !== 'generating') {
+              // User cancelled, discarded, or started a newer run while compactGenerate was in-flight: clean up late backend preview.
+              const latePid = res?.ok ? res.value?.previewId : null
+              if (latePid) {
+                void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: latePid }).catch(() => {})
+                void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: latePid }).catch(() => {})
+              }
+              return
+            }
+            if (!res?.ok) throw new Error(res?.error?.message || '启动主动压缩失败')
+            const initial = res.value
+            if (initial.status !== 'running') {
+              if (initial.status === 'cancelled') {
+                setCompactState(sessionId, prev => prev.launchSeq === mySeq
+                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null }
+                  : prev)
+              } else {
+                setCompactState(sessionId, prev => prev.launchSeq === mySeq
+                  ? {
+                      ...prev,
+                      phase: 'preview',
+                      previewId: initial.previewId,
+                      preview: initial,
+                      refreshingPreview: false,
+                      checkedIds: syncCheckedFromPreview(new Set(), new Set(), initial),
+                      userToggledIds: new Set(),
+                      expandedIds: new Set(),
+                    }
+                  : prev)
+              }
+            } else {
+              setCompactState(sessionId, prev => prev.launchSeq === mySeq
+                ? {
+                    ...prev,
+                    phase: 'generating',
+                    previewId: initial.previewId,
+                    preview: initial,
+                    userToggledIds: new Set(),
+                    expandedIds: new Set(),
+                  }
+                : prev)
+            }
+          } catch (err) {
+            setCompactState(sessionId, prev => prev.launchSeq === mySeq
+              ? {
+                  ...prev,
+                  error: errorText(err),
+                  phase: 'select',
+                  open: true,
+                  minimized: false,
+                  previewId: null,
+                  preview: null,
+                }
+              : prev)
+          }
+        }
+
+        async function cancelGeneration() {
+          const prev = getCompactState(sessionId)
+          const pid = prev.previewId
+          setCompactState(sessionId, cur => ({
+            ...cur,
+            launchSeq: cur.launchSeq + 1,
+            phase: 'select',
+            minimized: false,
+            previewId: null,
+            preview: null,
+            error: null,
+          }))
+          if (pid) {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+            void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+          }
+        }
+
+        async function confirmCommit() {
+          const committableIds = [...checkedIds].filter(id => {
+            const g = (preview?.groups ?? []).find(item => item.id === id)
+            return g && g.status === 'success' && !g.stale
+          })
+          const targetPreviewId = previewId
+          if (!targetPreviewId || committableIds.length === 0 || commitPhaseRef.current !== 'idle') return
+          commitPhaseRef.current = 'processing'
+          setCompactState(sessionId, prev => ({ ...prev, commitStatus: 'processing', commitError: null }))
+          try {
+            const res = await ctx.connection.rpc.call('/dsh-slim', 'compactCommit', {
+              sessionId,
+              previewId: targetPreviewId,
+              selectedGroupIds: committableIds,
+            })
+            if (getCompactState(sessionId).previewId !== targetPreviewId) return
+            if (!res?.ok) {
+              throw new Error(res?.error?.message || '替换失败，请重试')
+            }
+            commitPhaseRef.current = 'done'
+            setCompactState(sessionId, prev => prev.previewId === targetPreviewId
+              ? { ...prev, commitStatus: 'done', commitError: null }
+              : prev)
+            const reduced = prefersReducedMotion()
+            const holdMs = reduced ? 120 : 480
+            const fadeMs = reduced ? 0 : 160
+            const t1 = setTimeout(() => {
+              setClosing(true)
+              const t2 = setTimeout(() => {
+                setCompactState(sessionId, prev => prev.previewId === targetPreviewId
+                  ? createEmptyCompactState(prev.launchSeq + 1)
+                  : prev)
+                setClosing(false)
+              }, fadeMs)
+              closeTimersRef.current.push(t2)
+            }, holdMs)
+            closeTimersRef.current.push(t1)
+          } catch (err) {
+            commitPhaseRef.current = 'idle'
+            setClosing(false)
+            setCompactState(sessionId, prev => prev.previewId === targetPreviewId
+              ? { ...prev, commitStatus: 'idle', commitError: errorText(err) }
+              : prev)
+          }
+        }
+
+        function shouldShowTickLabel(idx, item, isSelected) {
+          if (items.length <= 16) return true
+          if (idx === 0 || idx === items.length - 1) return true
+          if (item.kind === 'summary' || isSelected || hoveredIdx === idx) return true
+          const step = items.length > 40 ? 5 : 3
+          return idx % step === 0
+        }
+
+        const hoveredItem = hoveredIdx != null ? items[hoveredIdx] : null
+        const tickWidth = dense ? 30 : items.length > 12 ? 42 : 56
+
+        let headerTitle = '主动压缩 · 选择轮次'
+        let headerSubtitle = '单击独立压缩，拖选合并。模型默认参考全部精简历史和补充记忆，确认后只替换选中内容。'
+        if (phase === 'generating') {
+          headerTitle = '正在生成压缩摘要'
+          headerSubtitle = '各选区正在独立生成候选摘要；可暂时收起继续聊天，生成完成后再回来确认。'
+        } else if (phase === 'preview') {
+          headerTitle = '压缩结果预览与确认'
+          headerSubtitle = '以下为候选摘要，尚未替换原有历史；可暂时收起继续聊天，或勾选后确认替换。'
+        }
+
+        const previewGroups = preview?.groups ?? []
+        const succeededGroups = previewGroups.filter(g => g.status === 'success' && !g.stale)
+        const checkedGroups = succeededGroups.filter(g => checkedIds.has(g.id))
+        const totalBeforeSelected = checkedGroups.reduce((sum, g) => sum + (g.beforeTokens ?? 0), 0)
+        const totalAfterSelected = checkedGroups.reduce((sum, g) => sum + (g.afterTokens ?? 0), 0)
+        const totalSavedSelected = checkedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
+        const totalNetPercent = totalBeforeSelected > 0
+          ? Math.round((Math.abs(totalSavedSelected) / totalBeforeSelected) * 100)
+          : 0
+        const netTone = totalSavedSelected > 0 ? 'saved' : totalSavedSelected < 0 ? 'warn' : 'neutral'
+
+        const completedCount = preview?.completedCount ?? 0
+        const totalCount = Math.max(1, preview?.totalCount ?? (previewGroups.length || 1))
+        const isProgressIndeterminate = completedCount === 0 || totalCount <= 1
+        const exactProgressPct = Math.round((completedCount / totalCount) * 100)
+
+        const modalNode = h('div', {
+          className: 'slim-cm-backdrop',
+          'data-closing': closing ? 'true' : 'false',
+          role: 'presentation',
+          onClick: e => { if (e.target === e.currentTarget) handleMinimizeOrClose() },
+        },
+        h('style', null, COMPACT_MODAL_STYLES),
+        h('div', {
+          className: 'slim-cm-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': headerTitle,
+        },
+        h('div', { className: 'slim-cm-header' },
+          h('div', { className: 'slim-cm-header-text' },
+            h('h2', { className: 'slim-cm-title' }, headerTitle),
+            h('p', { className: 'slim-cm-subtitle' }, headerSubtitle),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-close',
+            disabled: commitPhase !== 'idle',
+            'aria-label': phase === 'select' ? '关闭' : '暂时收起',
+            title: phase === 'select' ? '关闭' : '暂时收起（保留当前进度/预览）',
+            onClick: handleMinimizeOrClose,
+          }, '×'),
+        ),
+        h('div', { className: 'slim-cm-body' },
+          error ? h('div', { className: 'slim-cv-error', role: 'alert' }, error) : null,
+
+          phase === 'select' && loading
+            ? h(LoadingLine, { label: '正在读取当前会话轮次…' })
+            : null,
+
+          phase === 'select' && !loading && items.length === 0
+            ? h(EmptyState, {
+                title: '当前还没有可压缩的已完成轮次',
+                body: '请先完成至少一轮对话后再使用 /compact 主动压缩。',
+              })
+            : null,
+
+          phase === 'select' && !loading && items.length > 0
+            ? h(React.Fragment, null,
+              h('div', { className: 'slim-cm-toolbar' },
+                h('div', { className: 'slim-cm-toolbar-group' },
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    onClick: () => setTasks([{ id: newTaskId(), startIdx: 0, endIdx: items.length - 1, kind: 'all' }]),
+                  }, '一键全选'),
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    disabled: tasks.length === 0,
+                    onClick: () => setTasks([]),
+                  }, '清空选择'),
+                  items.length > 14 ? h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    onClick: () => setDense(d => !d),
+                  }, dense ? '舒适间距' : '紧凑刻度') : null,
+                ),
+                h('div', { className: 'slim-cm-legend' },
+                  h('span', { className: 'slim-cm-legend-item' },
+                    h('span', { className: 'slim-cm-legend-tick', 'aria-hidden': 'true' }),
+                    '单轮对话',
+                  ),
+                  h('span', { className: 'slim-cm-legend-item' },
+                    h('span', { className: 'slim-cm-legend-summary-icon', 'aria-hidden': 'true' },
+                      h('span', { className: 'slim-cm-legend-summary-dot' }),
+                      h('span', { className: 'slim-cm-legend-tick-summary' }),
+                    ),
+                    '已有摘要',
+                  ),
+                ),
+              ),
+              h('div', { className: 'slim-cm-ruler-card' },
+                h('div', { className: 'slim-cm-tooltip-slot' },
+                  isLiveDragRange
+                    ? h('div', { className: 'slim-cm-tooltip', role: 'status' },
+                        h('div', { className: 'slim-cm-tooltip-head' },
+                          '正在拖选：' + formatRangeZh(items[dragLo].startTurn, items[dragHi].endTurn),
+                          h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                            dragOverlappedCount > 0 ? '合并为 1 份摘要 · 替换重叠选区' : '合并为 1 份摘要'),
+                        ),
+                      )
+                    : hoveredItem
+                      ? h('div', { className: 'slim-cm-tooltip' },
+                          h('div', { className: 'slim-cm-tooltip-head' },
+                            h('span', null, hoveredItem.label),
+                            hoveredItem.kind === 'summary'
+                              ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                                  hoveredItem.generation > 1 ? '已有摘要 · 第 ' + hoveredItem.generation + ' 代' : '已有摘要')
+                              : hoveredItem.deferred
+                                ? h('span', { className: 'slim-cv-kind' }, '延迟一轮 · 含工具记录')
+                                : !hoveredItem.coveredByMemory
+                                  ? h('span', { className: 'slim-cv-kind' }, '未自动压缩 · 含工具记录')
+                                  : h('span', { className: 'slim-cv-kind' }, '已自动压缩'),
+                            h('span', { className: 'slim-cm-task-meta' }, '约 ' + formatNumber(hoveredItem.estimatedMainTokens) + ' tokens'),
+                          ),
+                          hoveredItem.preview
+                            ? h('div', { className: 'slim-cm-tooltip-preview' }, hoveredItem.preview)
+                            : null,
+                        )
+                      : h('div', { className: 'slim-cm-tooltip-hint' }, '悬停刻度查看轮次预览 · 单击独立压缩 · 按住拖动合并区间'),
+                ),
+                h('div', { className: 'slim-cm-ruler-scroll', ref: rulerScrollRef },
+                  h('div', { className: 'slim-cm-ruler-track', role: 'listbox', 'aria-label': '对话轮次刻度尺' },
+                    h('div', { className: 'slim-cm-ruler-baseline', 'aria-hidden': 'true' }),
+                    items.map((item, idx) => {
+                      const assigned = tickAssignment.get(idx)
+                      const isDragging = isLiveDragRange && idx >= dragLo && idx <= dragHi
+                      const isSelected = Boolean(assigned)
+                      let bandPos = null
+                      if (assigned) {
+                        bandPos = assigned.task.startIdx === assigned.task.endIdx ? 'single'
+                          : idx === assigned.task.startIdx ? 'start'
+                            : idx === assigned.task.endIdx ? 'end' : 'middle'
+                      }
+                      const cellStyle = {
+                        minWidth: tickWidth + 'px',
+                        ...(assigned ? { '--slim-group-accent': assigned.color.accent } : {}),
+                      }
+                      return h('div', {
+                        key: item.id,
+                        className: 'slim-cm-tick-cell',
+                        style: cellStyle,
+                        role: 'option',
+                        'aria-selected': isSelected ? 'true' : 'false',
+                        'aria-label': item.label + (item.kind === 'summary' ? '（已有摘要）' : ''),
+                        'data-kind': item.kind,
+                        'data-selected': isSelected ? 'true' : 'false',
+                        'data-dragging': isDragging ? 'true' : 'false',
+                        'data-index': idx,
+                        onMouseEnter: () => setHoveredIdx(idx),
+                        onMouseLeave: () => setHoveredIdx(cur => cur === idx ? null : cur),
+                        onPointerDown: e => {
+                          if (e.button !== 0) return
+                          e.preventDefault()
+                          dragPointerXRef.current = e.clientX
+                          updateDragState({ anchorIdx: idx, currentIdx: idx, anchorClientX: e.clientX, anchorClientY: e.clientY, hasDragged: false, baseTasks: tasks })
+                        },
+                        onPointerEnter: e => {
+                          setHoveredIdx(idx)
+                          updateDragState(prev => advanceDragOnPointerEnter(prev, idx, e.clientX))
+                        },
+                      },
+                      bandPos
+                        ? h('div', {
+                            className: 'slim-cm-tick-band',
+                            'data-pos': bandPos,
+                          })
+                        : null,
+                      item.kind === 'summary'
+                        ? h('span', { className: 'slim-cm-tick-crown', 'aria-hidden': 'true' })
+                        : null,
+                      h('div', { className: 'slim-cm-tick-stem', 'aria-hidden': 'true' }),
+                      h('div', { className: 'slim-cm-tick-notch', 'aria-hidden': 'true' }),
+                      shouldShowTickLabel(idx, item, isSelected)
+                        ? h('span', { className: 'slim-cm-tick-label' }, item.shortLabel)
+                        : null)
+                    }),
+                  ),
+                ),
+              ),
+              // Storage-style segmented token proportion bar (honest current visible context share)
+              h('div', { className: 'slim-cm-segbar-card' },
+                h('div', { className: 'slim-cm-segbar-head' },
+                  h('span', null,
+                    '当前可见上下文约 ',
+                    h('span', { className: 'slim-cm-segbar-strong' }, formatNumber(totalVisibleContextTokens)),
+                    ' tokens（估算）',
+                  ),
+                  h('span', null,
+                    describedTasks.length > 0
+                      ? h(React.Fragment, null,
+                          '已选约 ',
+                          h('span', { className: 'slim-cm-segbar-strong' }, h(AnimatedNumber, { value: totalSelectedTokens })),
+                          ' tokens（占 ',
+                          h(AnimatedNumber, { value: selectedSharePercent, format: v => v + '%' }),
+                          '）',
+                        )
+                      : '点击或拖选刻度以查看占比',
+                  ),
+                ),
+                h('div', { className: 'slim-cm-segbar-track', 'aria-hidden': 'true' },
+                  describedTasks.map(({ task, idx, color, info }) => {
+                    const pct = totalVisibleContextTokens > 0
+                      ? Math.max(0.5, (info.tokens / totalVisibleContextTokens) * 100)
+                      : 0
+                    return h('div', {
+                      key: task.id,
+                      className: 'slim-cm-segbar-seg',
+                      style: { width: pct + '%', '--slim-group-accent': color.accent },
+                      title: '#' + (idx + 1) + ' ' + info.rangeLabel + ' · 约 ' + formatNumber(info.tokens) + ' tokens',
+                    })
+                  }),
+                ),
+              ),
+              h('div', { className: 'slim-cm-tasks-section' },
+                h('div', { className: 'slim-cm-tasks-head' },
+                  h('span', null, describedTasks.length > 0
+                    ? '已选压缩任务（将生成 ' + describedTasks.length + ' 份独立摘要）'
+                    : '尚未选择任何轮次'),
+                ),
+                describedTasks.length > 0
+                  ? h('div', { className: 'slim-cm-tasks-list' },
+                      describedTasks.map(({ task, idx, color, info }) =>
+                        h('span', {
+                          key: task.id,
+                          className: 'slim-cm-task-chip',
+                          style: { '--slim-group-accent': color.accent },
+                        },
+                        h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                        h('strong', null, info.rangeLabel),
+                        h('span', { className: 'slim-cm-task-meta' }, info.typeLabel + ' · ~' + formatNumber(info.tokens)),
+                        h('button', {
+                          type: 'button',
+                          className: 'slim-cm-task-remove',
+                          'aria-label': '移除任务 #' + (idx + 1),
+                          onClick: () => setTasks(prev => prev.filter(t => t.id !== task.id)),
+                        }, '×')),
+                      ),
+                    )
+                  : null,
+              ),
+            )
+            : null,
+
+          phase === 'generating' && !preview
+            ? h('div', { className: 'slim-cm-progress-wrap' },
+                h('div', { className: 'slim-cm-tasks-head' },
+                  h('span', null, '正在启动压缩任务…'),
+                  h('span', null, '准备中'),
+                ),
+                h('div', { className: 'slim-cm-progress-bar', role: 'progressbar' },
+                  h('div', { className: 'slim-cm-progress-fill', 'data-indeterminate': 'true' }),
+                ),
+                h('div', { className: 'slim-cm-progress-rows' },
+                  describedTasks.map(({ task, idx, color, info }) =>
+                    h('div', {
+                      key: task.id,
+                      className: 'slim-cm-progress-row',
+                      'data-state': 'running',
+                      style: { '--slim-group-accent': color.accent },
+                    },
+                    h('div', { className: 'slim-cm-progress-left' },
+                      h('span', { className: 'slim-cm-task-icon-slot' }, h(TaskStatusIcon, { status: 'running', stale: false })),
+                      h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                      h('span', null, h('strong', null, info.rangeLabel), ' · 压缩前约 ' + formatNumber(info.tokens) + ' tokens'),
+                    ),
+                    h('span', { className: 'slim-cm-progress-status', 'data-tone': 'running' }, '启动中…')),
+                  ),
+                ),
+              )
+            : null,
+
+          phase === 'generating' && preview
+            ? h('div', { className: 'slim-cm-progress-wrap' },
+                h('div', { className: 'slim-cm-tasks-head' },
+                  h('span', null, '正在生成摘要（已完成 ' + completedCount + ' / ' + totalCount + '）'),
+                  h('span', null, isProgressIndeterminate ? '生成中…' : exactProgressPct + '%'),
+                ),
+                h('div', {
+                  className: 'slim-cm-progress-bar',
+                  role: 'progressbar',
+                  'aria-valuenow': isProgressIndeterminate ? undefined : completedCount,
+                  'aria-valuemax': totalCount,
+                },
+                h('div', {
+                  className: 'slim-cm-progress-fill',
+                  'data-indeterminate': isProgressIndeterminate ? 'true' : 'false',
+                  style: isProgressIndeterminate ? undefined : { width: exactProgressPct + '%' },
+                })),
+                h('div', { className: 'slim-cm-progress-rows' },
+                  previewGroups.map((g, idx) => {
+                    const color = GROUP_COLORS[idx % GROUP_COLORS.length]
+                    const statusText = g.stale ? '已过期：' + (g.staleReason || '历史已变化')
+                      : g.status === 'running' ? '生成中…'
+                        : g.status === 'success' ? '已完成 · ~' + formatNumber(g.afterTokens) + ' tokens'
+                          : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
+                            : g.status === 'cancelled' ? '已取消' : '等待中'
+                    const statusTone = g.stale || g.status === 'failed' ? 'error'
+                      : g.status === 'running' ? 'running'
+                        : g.status === 'success' ? 'success' : 'pending'
+                    return h('div', {
+                      key: g.id,
+                      className: 'slim-cm-progress-row',
+                      'data-state': g.stale ? 'stale' : g.status,
+                      style: { '--slim-group-accent': color.accent },
+                    },
+                    h('div', { className: 'slim-cm-progress-left' },
+                      h('span', { className: 'slim-cm-task-icon-slot' }, h(TaskStatusIcon, { status: g.status, stale: g.stale })),
+                      h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                      h('span', null,
+                        h('strong', null, '第 ' + g.label + ' 轮'),
+                        g.stale || g.beforeTokens == null
+                          ? ' · 已失效'
+                          : ' · 压缩前约 ' + formatNumber(g.beforeTokens) + ' tokens',
+                      ),
+                    ),
+                    h('span', { className: 'slim-cm-progress-status', 'data-tone': statusTone }, statusText))
+                  }),
+                ),
+              )
+            : null,
+
+          phase === 'preview' && refreshingPreview
+            ? h(LoadingLine, { label: '正在校验预览与当前历史的一致性…' })
+            : null,
+
+          phase === 'preview' && !refreshingPreview && preview
+            ? h(React.Fragment, null,
+              commitError ? h('div', { className: 'slim-cv-error', role: 'alert' }, commitError) : null,
+              // Compact 3-column KPI summary strip for currently checked groups
+              h('div', { className: 'slim-cm-kpi-strip' },
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换前估算'),
+                  h('div', { className: 'slim-cm-kpi-value' },
+                    checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalBeforeSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
+                ),
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换后估算'),
+                  h('div', { className: 'slim-cm-kpi-value' },
+                    checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalAfterSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
+                ),
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '预计净变化'),
+                  h('div', { className: 'slim-cm-kpi-value', 'data-tone': checkedGroups.length > 0 ? netTone : 'neutral' },
+                    checkedGroups.length === 0
+                      ? '未勾选'
+                      : totalSavedSelected > 0
+                        ? h(React.Fragment, null,
+                            '节省 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                            h('span', { className: 'slim-cm-kpi-sub' }, '-', h(AnimatedNumber, { value: totalSavedSelected })),
+                          )
+                        : totalSavedSelected === 0
+                          ? h(React.Fragment, null, '持平 0%', h('span', { className: 'slim-cm-kpi-sub' }, '0'))
+                          : h(React.Fragment, null,
+                              '增加 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                              h('span', { className: 'slim-cm-kpi-sub' }, '+', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) })),
+                            ),
+                  ),
+                ),
+              ),
+              h('div', { className: 'slim-cm-preview-table' },
+                h('div', { className: 'slim-cm-preview-head' },
+                  h('span', null, '替换'),
+                  h('span', null, '轮次'),
+                  h('span', { style: { textAlign: 'right' } }, '压缩前(估)'),
+                  h('span', { style: { textAlign: 'right' } }, '压缩后(估)'),
+                  h('span', { style: { textAlign: 'right' } }, '变化'),
+                  h('span', null),
+                ),
+                previewGroups.map((g, idx) => {
+                  const color = GROUP_COLORS[idx % GROUP_COLORS.length]
+                  const isSuccess = g.status === 'success' && !g.stale
+                  const isChecked = isSuccess && checkedIds.has(g.id)
+                  const isExpanded = expandedIds.has(g.id)
+                  let deltaText = '—'
+                  let deltaTone = 'neutral'
+                  if (g.stale) {
+                    deltaText = '已过期'
+                    deltaTone = 'error'
+                  } else if (!isSuccess) {
+                    deltaText = '失败'
+                    deltaTone = 'error'
+                  } else if (g.savedTokens > 0) {
+                    deltaText = '节省 ' + Math.abs(g.savedPercent ?? 0) + '%'
+                    deltaTone = 'saved'
+                  } else if (g.savedTokens === 0) {
+                    deltaText = '持平 0%'
+                    deltaTone = 'neutral'
+                  } else {
+                    deltaText = '增加 ' + Math.abs(g.savedPercent ?? 0) + '%'
+                    deltaTone = 'warn'
+                  }
+                  const scopeBadge = g.stale ? null : (g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null)
+                  const beforeDetails = !g.stale && Array.isArray(g.beforeDetails) ? g.beforeDetails : []
+                  const totalDetailChars = beforeDetails.reduce((sum, d) => sum + (d.chars || d.content?.length || 0), 0)
+                  return h('div', {
+                    key: g.id,
+                    className: 'slim-cm-preview-row',
+                    style: { '--slim-group-accent': color.accent },
+                  },
+                  h('div', {
+                    className: 'slim-cm-preview-summary',
+                    onClick: () => setCompactState(sessionId, prev => {
+                      const next = new Set(prev.expandedIds)
+                      if (next.has(g.id)) next.delete(g.id)
+                      else next.add(g.id)
+                      return { ...prev, expandedIds: next }
+                    }),
+                  },
+                  h('input', {
+                    type: 'checkbox',
+                    className: 'slim-cm-checkbox',
+                    checked: isChecked,
+                    disabled: !isSuccess || commitPhase !== 'idle',
+                    'aria-label': '替换 ' + g.label,
+                    onClick: e => e.stopPropagation(),
+                    onChange: e => {
+                      const checked = e.target.checked
+                      setCompactState(sessionId, prev => {
+                        const nextChecked = new Set(prev.checkedIds)
+                        if (checked) nextChecked.add(g.id)
+                        else nextChecked.delete(g.id)
+                        const nextToggled = new Set(prev.userToggledIds)
+                        nextToggled.add(g.id)
+                        return { ...prev, checkedIds: nextChecked, userToggledIds: nextToggled }
+                      })
+                    },
+                  }),
+                  h('div', null,
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                      h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                      h('strong', null, '第 ' + g.label + ' 轮'),
+                      g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已过期') : null,
+                      scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
+                    ),
+                    g.stale
+                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || '历史已变化，无法替换')
+                      : !isSuccess
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
+                        : g.uncheckedReason
+                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
+                          : null,
+                  ),
+                  h('span', { className: 'slim-cm-num' }, g.stale || g.beforeTokens == null ? '—' : '~' + formatNumber(g.beforeTokens)),
+                  h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
+                  h('span', { className: 'slim-cm-delta', 'data-tone': deltaTone }, deltaText),
+                  h('span', { className: 'slim-cm-chevron-wrap', 'data-expanded': isExpanded ? 'true' : 'false' }, h(Chevron))),
+                  h('div', { className: 'slim-cm-accordion', 'data-open': isExpanded ? 'true' : 'false' },
+                    h('div', { className: 'slim-cm-accordion-inner' },
+                      g.stale
+                        ? h('div', { className: 'slim-cm-diff' },
+                            h('div', { className: 'slim-cm-diff-pane' },
+                              h('div', { className: 'slim-cm-diff-pane-head' },
+                                h('span', null, '第 ' + g.label + ' 轮 · 候选已失效'),
+                                h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已清除失效内容'),
+                              ),
+                              h('div', { className: 'slim-cm-diff-content' },
+                                (g.staleReason || '原始历史已撤回或修改，原候选摘要及工作记录已清除。')
+                                + ' 请放弃本条或重新运行 /compact 选择当前有效轮次。',
+                              ),
+                            ),
+                          )
+                        : h('div', { className: 'slim-cm-diff' },
+                            h('div', { className: 'slim-cm-diff-grid' },
+                              h('div', { className: 'slim-cm-diff-pane' },
+                                h('div', { className: 'slim-cm-diff-pane-head' },
+                                  h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
+                                  h('span', null,
+                                    '主请求约 ' + formatNumber(g.beforeTokens) + ' tokens'
+                                    + (g.inputChars > 0 ? ' · 压缩输入 ' + formatNumber(g.inputChars) + ' 字符' : ''),
+                                  ),
+                                ),
+                                h('div', { className: 'slim-cm-diff-content' },
+                                  h('div', null, g.beforeContent || '（无内容）'),
+                                  beforeDetails.length > 0
+                                    ? h('details', { className: 'slim-cm-details' },
+                                        h('summary', null, '展开查看选中轮次的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
+                                        h('div', { className: 'slim-cm-details-list' },
+                                          beforeDetails.map((detail, di) =>
+                                            h('div', { key: di },
+                                              h('div', { className: 'slim-cm-details-label' }, detail.label),
+                                              h('pre', { className: 'slim-cm-details-pre' }, detail.content),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                                ),
+                              ),
+                              h('div', { className: 'slim-cm-diff-pane' },
+                                h('div', { className: 'slim-cm-diff-pane-head' },
+                                  h('span', null, '新生成摘要'),
+                                  h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+                                    isSuccess ? '约 ' + formatNumber(g.afterTokens) + ' tokens' : '未生成',
+                                    isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
+                                  ),
+                                ),
+                                h('div', { className: 'slim-cm-diff-content' },
+                                  isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                              ),
+                            ),
+                          ),
+                    ),
+                  ))
+                }),
+              ),
+            )
+            : null,
+        ),
+        h('div', { className: 'slim-cm-footer' },
+          phase === 'select'
+            ? h(React.Fragment, null,
+                h('div', { className: 'slim-cm-footer-info' },
+                  describedTasks.length > 0
+                    ? h(React.Fragment, null,
+                        '已选 ', describedTasks.length, ' 项任务 · 压缩前约 ',
+                        h(AnimatedNumber, { value: totalSelectedTokens }),
+                        ' tokens（估算）',
+                      )
+                    : '请选择至少一个刻度或拖动选择区间',
+                ),
+                h('div', { className: 'slim-cm-footer-actions' },
+                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-primary',
+                    disabled: loading || describedTasks.length === 0,
+                    onClick: () => void startGeneration(),
+                  }, '开始压缩'),
+                ),
+              )
+            : phase === 'generating'
+              ? h(React.Fragment, null,
+                  h('div', { className: 'slim-cm-footer-info' }, '正在调用压缩模型，尚未改动原有历史'),
+                  h('div', { className: 'slim-cm-footer-actions' },
+                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '暂时收起'),
+                    h('button', { type: 'button', className: 'slim-cm-btn slim-cm-btn-danger', onClick: () => void cancelGeneration() }, '取消生成'),
+                  ),
+                )
+              : h(React.Fragment, null,
+                  h('div', { className: 'slim-cm-footer-info' },
+                    refreshingPreview
+                      ? '正在校验当前历史，请稍候…'
+                      : checkedGroups.length > 0
+                        ? h(React.Fragment, null,
+                            '已勾选 ', checkedGroups.length, ' / ', succeededGroups.length, ' 项 · ',
+                            totalSavedSelected >= 0
+                              ? h(React.Fragment, null, '预计释放约 ', h(AnimatedNumber, { value: totalSavedSelected }), ' tokens')
+                              : h(React.Fragment, null, '预计增加约 ', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) }), ' tokens'),
+                          )
+                        : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
+                  ),
+                  h('div', { className: 'slim-cm-footer-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn',
+                      disabled: commitPhase !== 'idle',
+                      onClick: handleMinimizeOrClose,
+                    }, '暂时收起'),
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn slim-cm-btn-danger',
+                      disabled: commitPhase !== 'idle',
+                      onClick: handleDiscardAll,
+                    }, '全部放弃'),
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn slim-cm-btn-primary slim-cm-btn-commit',
+                      'data-commit-state': commitPhase,
+                      disabled: refreshingPreview || checkedGroups.length === 0 || commitPhase !== 'idle',
+                      onClick: () => void confirmCommit(),
+                    },
+                    commitPhase === 'processing'
+                      ? h(React.Fragment, null, h('span', { className: 'slim-cm-btn-spinner', 'aria-hidden': 'true' }), '正在替换…')
+                      : commitPhase === 'done'
+                        ? h(React.Fragment, null,
+                            h('svg', { className: 'slim-cm-btn-check', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+                              h('path', { d: 'M3.2 8.4l3.1 3.1 6.5-6.6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                            ),
+                            '已替换',
+                          )
+                        : '替换已勾选内容'),
+                  ),
+                ),
+        )))
+
+        return createPortal && typeof document !== 'undefined' && document.body
+          ? createPortal(modalNode, document.body)
+          : modalNode
+      }
+
+      function CompactDialogOverlay({ sessionId, useProjection }) {
+        const preset = useProjection('agentPreset')
+        React.useEffect(() => {
+          if (!sessionId) return undefined
+          sessionPresets.set(sessionId, preset)
+          return () => {
+            if (sessionPresets.get(sessionId) === preset) sessionPresets.delete(sessionId)
+          }
+        }, [sessionId, preset])
+
+        const compactState = useCompactSessionState(sessionId)
+
+        // Poll generating jobs in the background even when minimized so the dock pill updates automatically.
+        React.useEffect(() => {
+          if (!sessionId || compactState.phase !== 'generating' || !compactState.previewId) return undefined
+          const pid = compactState.previewId
+          let stopped = false
+          let timer = null
+
+          async function poll() {
+            try {
+              const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
+                sessionId,
+                previewId: pid,
+              })
+              if (stopped) return
+              if (!pr?.ok) {
+                setCompactState(sessionId, prev => prev.previewId === pid
+                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: pr?.error?.message || '读取压缩进度失败' }
+                  : prev)
+                return
+              }
+              const snapshot = pr.value
+              if (snapshot.status !== 'running') {
+                if (snapshot.status === 'cancelled') {
+                  setCompactState(sessionId, prev => prev.previewId === pid
+                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null }
+                    : prev)
+                } else {
+                  setCompactState(sessionId, prev => prev.previewId === pid
+                    ? {
+                        ...prev,
+                        phase: 'preview',
+                        preview: snapshot,
+                        refreshingPreview: false,
+                        checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                        expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
+                      }
+                    : prev)
+                }
+                return
+              }
+              setCompactState(sessionId, prev => prev.previewId === pid ? { ...prev, preview: snapshot } : prev)
+            } catch (err) {
+              if (!stopped) {
+                setCompactState(sessionId, prev => prev.previewId === pid
+                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: errorText(err) }
+                  : prev)
+              }
+              return
+            }
+            if (!stopped) timer = setTimeout(poll, 350)
+          }
+
+          timer = setTimeout(poll, 250)
+          return () => {
+            stopped = true
+            if (timer) clearTimeout(timer)
+          }
+        }, [sessionId, compactState.phase, compactState.previewId])
+
+        if (!compactState.open || !isSlimPreset(preset)) return null
+        return h(CompactDialogModal, { sessionId, compactState })
+      }
+
+      function CompactDockIndicator({ sessionId, useProjection }) {
+        const preset = useProjection('agentPreset')
+        const compactState = useCompactSessionState(sessionId)
+        if (!isSlimPreset(preset)) return null
+        if (compactState.open || !compactState.minimized) return null
+        const isGenerating = compactState.phase === 'generating'
+        if (!isGenerating && !(compactState.phase === 'preview' && compactState.previewId)) return null
+
+        const preview = compactState.preview
+        const completed = preview?.completedCount ?? 0
+        const total = Math.max(1, preview?.totalCount ?? (compactState.tasks?.length || 1))
+        const dockIndet = !preview || completed === 0 || total <= 1
+        const dockPct = Math.round((completed / total) * 100)
+        const groups = preview?.groups ?? []
+        const hasIssues = !isGenerating && groups.some(g => g.stale || g.status === 'failed')
+        const pillTone = isGenerating ? 'running' : hasIssues ? 'warn' : 'ready'
+        const label = isGenerating
+          ? (preview ? '主动压缩中 ' + completed + '/' + total : '主动压缩启动中…')
+          : '预览待确认 · ' + (preview?.succeededCount ?? 0) + ' 项可用'
+
+        return h('span', { className: 'slim-cm-dock-pill', 'data-tone': pillTone, role: 'status' },
+          h('style', null, COMPACT_DOCK_STYLES),
+          isGenerating
+            ? h('span', { className: 'slim-cm-dock-spinner', 'aria-hidden': 'true' })
+            : h('span', { className: 'slim-cm-dock-dot', 'data-tone': hasIssues ? 'warn' : 'ready', 'aria-hidden': 'true' }),
+          h('span', { className: 'slim-cm-dock-text' }, label),
+          isGenerating
+            ? h('span', { className: 'slim-cm-dock-bar', 'aria-hidden': 'true' },
+                h('span', {
+                  className: 'slim-cm-dock-bar-fill',
+                  'data-indeterminate': dockIndet ? 'true' : 'false',
+                  style: dockIndet ? undefined : { width: dockPct + '%' },
+                }),
+              )
+            : null,
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-dock-btn',
+            onClick: () => openCompactDialog(sessionId),
+          }, isGenerating ? '查看进度' : '恢复预览'),
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-dock-btn slim-cm-dock-btn-ghost',
+            onClick: () => discardCompactDialog(sessionId),
+          }, isGenerating ? '取消' : '放弃'),
+        )
+      }
+
       function WaitNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
         const latest = useProjection('turnOutline')?.at(-1)
-        // DSH opens the turn before pre-step, then publishes its prompt when
-        // pre-step returns. Confirm the actual wait with the host before showing it.
-        const turn = running && preset === 'slim' && latest?.prompt === '' ? latest.turn : null
+        const turn = running && isSlimPreset(preset) && latest?.prompt === '' ? latest.turn : null
         const [visible, setVisible] = React.useState(null)
         React.useEffect(() => {
           setVisible(null)
@@ -443,16 +2321,17 @@ window.__ModuleLoader__.load({
         }, [sessionId, turn])
         if (visible?.sessionId !== sessionId || visible?.turn !== turn) return null
         return h('span', {
-          role: 'status', title: WAIT_LABEL,
-          style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, currentColor)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-        }, WAIT_LABEL)
+          role: 'status', title: WAIT_LABEL, className: 'slim-wait-bar',
+        },
+        h('style', null, WAIT_STYLES),
+        h('span', { className: 'slim-wait-spinner', 'aria-hidden': 'true' }),
+        h('span', { className: 'slim-wait-text' }, WAIT_LABEL))
       }
 
-      // One-time conversation UI notice when automatic compression finally fails.
       function FailureNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
-        const isSlim = !preset || preset === 'slim'
+        const isSlim = !preset || isSlimPreset(preset)
         const [notice, setNotice] = React.useState(null)
         const dismissedRef = React.useRef({ sessionId: null, ids: new Set() })
         if (dismissedRef.current.sessionId !== sessionId) {
@@ -530,19 +2409,17 @@ window.__ModuleLoader__.load({
         }, t('notice.dismiss')))
       }
 
-      // A row sequence can be reused after withdrawal and regeneration.
-      // A numeric presentation revision alone is not a content identity.
-      const recordVersion = row => (row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision) + ':' + recordKind(row)
+      const recordVersion = row => (row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision) + ':' + recordKind(row) + (row.recordId ? ':' + row.recordId : '')
 
       function CompressionView({ sessionId, useSession, useProjection, t }) {
         const preset = useProjection('agentPreset')
-        const nonSlim = typeof preset === 'string' && preset.length > 0 && preset !== 'slim'
+        const nonSlim = typeof preset === 'string' && preset.length > 0 && !isSlimPreset(preset)
         const running = useSession(snapshot => snapshot.running)
         const runningRef = React.useRef(false)
         runningRef.current = running
         const lifecycleRef = React.useRef(null)
         const [state, setState] = React.useState({
-          sessionId: null, loading: true, error: null, overview: null, current: null, compaction: null, records: [],
+          sessionId: null, loading: true, error: null, overview: null, current: null, compaction: null, compactions: [], records: [],
         })
         const [expanded, setExpanded] = React.useState(() => new Set())
         const [summaries, setSummaries] = React.useState({})
@@ -550,7 +2427,7 @@ window.__ModuleLoader__.load({
         const [now, setNow] = React.useState(Date.now())
 
         React.useEffect(() => {
-          setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, records: [] })
+          setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, compactions: [], records: [] })
           setExpanded(new Set())
           setSummaries({})
           setVisibleCount(PAGE_SIZE)
@@ -577,12 +2454,10 @@ window.__ModuleLoader__.load({
               active = overview.active === true
               const historyChanged = lastHistory !== overview.revision
               const memoryChanged = lastCurrent !== overview.currentRevision
-              // Don't keep displaying a retired value while its replacement
-              // RPC is pending or failing. Only discard the changed section.
               if ((lastHistory !== -1 && historyChanged) || (lastCurrent !== -1 && memoryChanged)) {
                 setState(previous => previous.sessionId !== sessionId ? previous : {
                   ...previous, ...(historyChanged ? { records: [] } : {}),
-                  ...(memoryChanged ? { current: null, compaction: null } : {}),
+                  ...(memoryChanged ? { current: null, compaction: null, compactions: [] } : {}),
                 })
               }
               let records
@@ -599,6 +2474,7 @@ window.__ModuleLoader__.load({
               }
               let current
               let compaction
+              let compactions
               let nextCurrent = lastCurrent
               if (memoryChanged) {
                 const currentResult = await call('compressionCurrent', { sessionId })
@@ -606,6 +2482,7 @@ window.__ModuleLoader__.load({
                 if (!currentResult?.ok) throw new Error(currentResult?.error?.message || t('error.unknown'))
                 current = currentResult.value.memory ?? null
                 compaction = currentResult.value.compaction ?? null
+                compactions = Array.isArray(currentResult.value.compactions) ? currentResult.value.compactions : []
                 nextCurrent = currentResult.value.revision
               }
               if (stopped) return
@@ -615,10 +2492,9 @@ window.__ModuleLoader__.load({
                 if (records !== undefined) next.records = records
                 if (current !== undefined) next.current = current
                 if (compaction !== undefined) next.compaction = compaction
+                if (compactions !== undefined) next.compactions = compactions
                 return next
               })
-              // Advance cursors only for a complete refresh. If the current
-              // memory read fails, the fetched list hasn't been published yet.
               lastHistory = nextHistory
               lastCurrent = nextCurrent
             } catch (error) {
@@ -646,6 +2522,21 @@ window.__ModuleLoader__.load({
         const records = ready ? state.records : []
         const current = ready ? state.current : null
         const compaction = ready ? state.compaction : null
+        const compactions = ready
+          ? (state.compactions && state.compactions.length > 0
+            ? state.compactions
+            : compaction ? [{
+                id: 'legacy:' + (compaction.coversThroughSeq ?? 0),
+                startTurn: 1,
+                endTurn: compaction.coversThroughTurn ?? 1,
+                mode: 'full',
+                generation: 1,
+                summary: compaction.summary,
+                updatedAt: compaction.updatedAt,
+                chars: compaction.chars,
+                generator: compaction.generator,
+              }] : [])
+          : []
         const overview = ready ? state.overview : null
         const hasActive = records.some(record => ACTIVE_STATUSES.has(record.status))
 
@@ -667,7 +2558,7 @@ window.__ModuleLoader__.load({
           }))
           try {
             const payload = kind === 'active'
-              ? { sessionId, seq: record.seq, kind: 'active' }
+              ? { sessionId, seq: record.seq, kind: 'active', ...(record.recordId ? { recordId: record.recordId } : {}) }
               : { sessionId, seq: record.seq }
             const result = await ctx.connection.rpc.call('/dsh-slim', 'compressionSummary', payload, signal)
             if (signal.aborted) return
@@ -704,7 +2595,6 @@ window.__ModuleLoader__.load({
         function toggle(record) {
           const key = recordKey(record)
           if (!expanded.has(key)) {
-            // A failed read stays visible until the user reopens this row.
             setSummaries(previous => {
               if (previous[key]?.status !== 'error') return previous
               const next = { ...previous }
@@ -718,6 +2608,13 @@ window.__ModuleLoader__.load({
             else next.add(key)
             return next
           })
+        }
+
+        function recordTitle(record) {
+          if (recordKind(record) === 'active' && Number.isInteger(record.startTurn) && Number.isInteger(record.endTurn) && record.startTurn !== record.endTurn) {
+            return t('record.range', { start: record.startTurn, end: record.endTurn })
+          }
+          return t('record.turn', { turn: record.turn })
         }
 
         function renderRecordBody(record) {
@@ -796,7 +2693,7 @@ window.__ModuleLoader__.load({
           const duration = formatDuration(elapsedOf(record, now), t)
           const retries = Math.max(0, (record.attempts || 0) - 1)
           const showInlineError = record.errorMessage && (record.status === 'failed' || record.status === 'retrying')
-          const bodyId = 'slim-cv-record-' + key.replace(':', '-')
+          const bodyId = 'slim-cv-record-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
           const expandKey = isActive ? 'record.activeToggleExpand' : 'record.toggleExpand'
           const collapseKey = isActive ? 'record.activeToggleCollapse' : 'record.toggleCollapse'
           return h('div', { className: 'slim-cv-card slim-cv-record', key },
@@ -808,8 +2705,15 @@ window.__ModuleLoader__.load({
             },
             h('span', { className: 'slim-cv-record-main' },
               h('span', { className: 'slim-cv-record-top' },
-                h('span', { className: 'slim-cv-turn' }, t('record.turn', { turn: record.turn })),
+                h('span', { className: 'slim-cv-turn' }, recordTitle(record)),
                 h(KindBadge, { kind, t }),
+                isActive && record.status === 'success' && typeof record.isCurrentActive === 'boolean'
+                  ? h('span', { className: 'slim-cv-kind', 'data-state': record.isCurrentActive ? 'current' : 'historical' },
+                      t(record.isCurrentActive ? 'kind.currentActive' : 'kind.historicalActive'))
+                  : null,
+                isActive && record.generation > 1
+                  ? h('span', { className: 'slim-cv-kind' }, t('compaction.generation', { gen: record.generation }))
+                  : null,
                 h(StatusPill, { status: record.status, t }),
               ),
               h('span', { className: 'slim-cv-metrics' },
@@ -827,6 +2731,7 @@ window.__ModuleLoader__.load({
 
         const visibleRecords = records.slice(0, visibleCount)
         const remaining = Math.max(0, records.length - visibleCount)
+        const fullCompaction = compactions.find(seg => seg.mode === 'full') ?? compaction
 
         return h('div', { className: 'slim-compression-view' },
           h('style', null, STYLES),
@@ -841,18 +2746,35 @@ window.__ModuleLoader__.load({
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-compaction-title' },
                   h('div', { className: 'slim-cv-section-head' },
                     h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-compaction-title' }, t('compaction.title')),
-                    compaction ? h(CopyButton, { text: compaction.summary, t }) : null,
+                    compactions.length === 1 ? h(CopyButton, { text: compactions[0].summary, t }) : null,
                   ),
-                  compaction
-                    ? h('div', { className: 'slim-cv-card slim-cv-current-card' },
-                        h('div', { className: 'slim-cv-meta' },
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.covers', { turn: compaction.coversThroughTurn ?? '—' })),
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(compaction.updatedAt) })),
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(compaction.chars) })),
-                        ),
-                        h('div', { className: 'slim-cv-memory-box' },
-                          h('div', { className: 'slim-cv-memory-text' }, compaction.summary),
-                        ),
+                  compactions.length > 0
+                    ? h('div', { className: 'slim-cv-segment-list' },
+                        compactions.map(seg => {
+                          const rangeTitle = seg.startTurn === seg.endTurn
+                            ? t('record.turn', { turn: seg.startTurn })
+                            : t('record.range', { start: seg.startTurn, end: seg.endTurn })
+                          return h('div', { key: seg.id, className: 'slim-cv-card slim-cv-current-card' },
+                            h('div', { className: 'slim-cv-segment-head' },
+                              h('div', { className: 'slim-cv-segment-title-wrap' },
+                                h('span', { className: 'slim-cv-segment-range' }, rangeTitle),
+                                h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                                  t(seg.mode === 'full' ? 'compaction.modeFull' : 'compaction.modePartial')),
+                                seg.generation > 1
+                                  ? h('span', { className: 'slim-cv-kind' }, t('compaction.generation', { gen: seg.generation }))
+                                  : null,
+                              ),
+                              compactions.length > 1 ? h(CopyButton, { text: seg.summary, t }) : null,
+                            ),
+                            h('div', { className: 'slim-cv-meta' },
+                              h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(seg.updatedAt) })),
+                              h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(seg.chars) })),
+                            ),
+                            h('div', { className: 'slim-cv-memory-box' },
+                              h('div', { className: 'slim-cv-memory-text' }, seg.summary),
+                            ),
+                          )
+                        }),
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
@@ -876,10 +2798,10 @@ window.__ModuleLoader__.load({
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
-                      : compaction
+                      : fullCompaction
                         ? h(EmptyState, {
                             title: t('current.emptyAfterCompactionTitle'),
-                            body: t('current.emptyAfterCompactionBody', { turn: compaction.coversThroughTurn ?? '—' }),
+                            body: t('current.emptyAfterCompactionBody', { turn: fullCompaction.endTurn ?? fullCompaction.coversThroughTurn ?? '—' }),
                           })
                         : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
                 ),
@@ -908,6 +2830,10 @@ window.__ModuleLoader__.load({
         )
       }
 
+      ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+        name: 'conversation.input.overlay', id: 'slim-compact-dialog', order: 20,
+      }, CompactDialogOverlay))
+
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock', id: 'slim-wait', order: -10,
       }, WaitNotice))
@@ -916,12 +2842,187 @@ window.__ModuleLoader__.load({
         name: 'conversation.composer.dock', id: 'slim-failure-notice', order: -9,
       }, FailureNotice))
 
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock', id: 'slim-compact-dock', order: -8,
+      }, CompactDockIndicator))
+
+      function SlimSettingsIcon({ size = 16 }) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M8 2.2 2.5 5.1 8 8l5.5-2.9L8 2.2Z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+          h('path', { d: 'M2.5 8.1 8 11l5.5-2.9', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('path', { d: 'M2.5 11.1 8 14l5.5-2.9', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+
+      function ToggleSwitch({ checked, disabled, label, onToggle }) {
+        return h('button', {
+          type: 'button',
+          role: 'switch',
+          className: 'slim-switch',
+          'aria-checked': checked ? 'true' : 'false',
+          'aria-label': label,
+          disabled: Boolean(disabled),
+          onClick: onToggle,
+        }, h('span', { className: 'slim-switch-thumb', 'aria-hidden': 'true' }))
+      }
+
+      function SlimSettingsSection() {
+        const [settings, setSettings] = React.useState({
+          enableSlimPtc: true,
+          enableSlimStandard: true,
+          delayCompressionByOneTurn: false,
+        })
+        const [loading, setLoading] = React.useState(true)
+        const [savingKey, setSavingKey] = React.useState(null)
+        const [error, setError] = React.useState(null)
+
+        React.useEffect(() => {
+          const controller = new AbortController()
+          let active = true
+          async function load() {
+            try {
+              const result = await ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal)
+              if (!active || controller.signal.aborted) return
+              if (result?.ok && result.value) {
+                setSettings({
+                  enableSlimPtc: result.value.enableSlimPtc !== false,
+                  enableSlimStandard: result.value.enableSlimStandard !== false,
+                  delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+                })
+                setError(null)
+              } else {
+                setError(result?.error?.message || t('settings.loadError'))
+              }
+            } catch {
+              if (active && !controller.signal.aborted) setError(t('settings.loadError'))
+            } finally {
+              if (active && !controller.signal.aborted) setLoading(false)
+            }
+          }
+          void load()
+          return () => {
+            active = false
+            controller.abort()
+          }
+        }, [])
+
+        async function toggleSetting(key) {
+          if (loading || savingKey) return
+          const previous = settings
+          const nextValue = !previous[key]
+          setSettings({ ...previous, [key]: nextValue })
+          setSavingKey(key)
+          setError(null)
+          try {
+            const result = await ctx.connection.rpc.call('/dsh-slim', 'updateSettings', { [key]: nextValue })
+            if (result?.ok && result.value) {
+              setSettings({
+                enableSlimPtc: result.value.enableSlimPtc !== false,
+                enableSlimStandard: result.value.enableSlimStandard !== false,
+                delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+              })
+            } else {
+              setSettings(previous)
+              setError(result?.error?.message || t('settings.saveError'))
+            }
+          } catch {
+            setSettings(previous)
+            setError(t('settings.saveError'))
+          } finally {
+            setSavingKey(null)
+          }
+        }
+
+        const busy = loading || savingKey !== null
+        return h('div', { className: 'slim-settings' },
+          h('style', null, SETTINGS_STYLES),
+          h('header', { className: 'slim-settings-header' },
+            h('h2', { className: 'slim-settings-title' }, t('settings.title')),
+            h('p', { className: 'slim-settings-subtitle' }, t('settings.subtitle')),
+          ),
+          error ? h('div', { className: 'slim-settings-error', role: 'alert' }, error) : null,
+          h('section', { className: 'slim-settings-group' },
+            h('h3', { className: 'slim-settings-group-title' }, t('settings.presetsTitle')),
+            h('div', { className: 'slim-settings-card' },
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetPtcLabel')),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetPtcDesc')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.enableSlimPtc,
+                  disabled: busy,
+                  label: t('settings.presetPtcLabel'),
+                  onToggle: () => toggleSetting('enableSlimPtc'),
+                }),
+              ),
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetStandardLabel')),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetStandardDesc')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.enableSlimStandard,
+                  disabled: busy,
+                  label: t('settings.presetStandardLabel'),
+                  onToggle: () => toggleSetting('enableSlimStandard'),
+                }),
+              ),
+            ),
+            h('p', { className: 'slim-settings-hint' }, t('settings.presetsHint')),
+          ),
+          h('section', { className: 'slim-settings-group' },
+            h('h3', { className: 'slim-settings-group-title' }, t('settings.compressionTitle')),
+            h('div', { className: 'slim-settings-card' },
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
+                    h('span', {
+                      className: 'slim-settings-mode-tag',
+                      'data-active': settings.delayCompressionByOneTurn ? 'true' : 'false',
+                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayTagOn' : 'settings.delayTagOff')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' },
+                    h('span', {
+                      key: settings.delayCompressionByOneTurn ? 'delay-on' : 'delay-off',
+                      className: 'slim-settings-rule-live',
+                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayDescOn' : 'settings.delayDescOff')),
+                  ),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.delayNote')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.delayCompressionByOneTurn,
+                  disabled: busy,
+                  label: t('settings.delayLabel'),
+                  onToggle: () => toggleSetting('delayCompressionByOneTurn'),
+                }),
+              ),
+            ),
+          ),
+        )
+      }
+
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view', id: 'compression', order: 20, locale: NS,
         label: () => t('view.compression'),
       }, CompressionView))
+
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section', id: 'dsh-slim', order: 65, locale: NS,
+        label: () => t('settings.nav'),
+      }, SlimSettingsSection))
+
+      ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name: 'settings.section.icon', id: 'dsh-slim',
+      }, SlimSettingsIcon))
     }
 
-    return { name: 'dsh-slim-client', inject: ['locale', 'slots', 'connection'], apply }
+    return {
+      name: 'dsh-slim-client',
+      inject: ['locale', 'slots', 'connection'],
+      apply,
+      _testing: { toggleSingleTick, applyDragRange, previewDragTasks, commitDragInteraction, advanceDragOnPointerEnter },
+    }
   },
 })

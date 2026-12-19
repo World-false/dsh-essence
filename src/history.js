@@ -1,4 +1,5 @@
 import {
+  compressionEndReason,
   describeEndReason,
   finalAssistantEvent,
   formatResultBlocks,
@@ -228,12 +229,17 @@ function trimSurrogatePair(text, end, total) {
 }
 
 function compressionArgs(record) {
-  if (record.validJson === false) return `原始参数（非法 JSON，原样保留）：\n${record.rawArguments}`
+  if (record.validJson === false) return `Raw arguments (invalid JSON):\n${record.rawArguments}`
   try {
     return JSON.stringify(record.arguments, null, 2)
   } catch {
     return String(record.rawArguments ?? '')
   }
+}
+
+function compressionResult(record) {
+  const content = resultContentOfRecord(record)
+  return content === undefined ? undefined : formatResultBlocks(content, { compression: true })
 }
 
 function normalizedResultForComparison(text) {
@@ -257,7 +263,7 @@ function findExactWrapperChildResultDuplicates(round) {
     // requiring a wrapper parent here excluded every real PTC entry.
     if (!record.isWrapper) continue
     if (record.resultEvent === undefined) continue
-    const normalized = normalizedResultForComparison(resultTextOfRecord(record))
+    const normalized = normalizedResultForComparison(compressionResult(record))
     if (normalized.length === 0) continue
     wrappers.set(record.displayId, normalized)
   }
@@ -266,7 +272,7 @@ function findExactWrapperChildResultDuplicates(round) {
     if (!parent?.isWrapper || record.isWrapper || record.resultEvent === undefined) continue
     const wrapperText = wrappers.get(parent.displayId)
     if (wrapperText === undefined) continue
-    const normalized = normalizedResultForComparison(resultTextOfRecord(record))
+    const normalized = normalizedResultForComparison(compressionResult(record))
     if (normalized.length > 0 && normalized === wrapperText) {
       duplicates.set(record.displayId, parent.displayId)
     }
@@ -278,47 +284,52 @@ function findExactWrapperChildResultDuplicates(round) {
  * Full, chronological records for the compression model. Material is returned
  * as fragments so the caller can pack or split them without dropping bytes.
  */
-export function buildCompressionMaterial(rounds) {
+export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
   const fragments = []
   for (const round of rounds) {
     const { items, finalEvent, closed } = timelineForRound(round)
     const duplicateResults = findExactWrapperChildResultDuplicates(round)
-    fragments.push(`## 第 ${round.turn} 轮\n状态：${closed ? describeEndReason(round.endReason) : '尚未结束'}\n`)
+    fragments.push(`## Turn ${round.turn}\nStatus: ${closed ? compressionEndReason(round.endReason) : 'in progress'}\n`)
     for (const item of items) {
+      // In a partial preview the shared history already carries the visible dialogue.
+      // Keep the event positions relative to calls, and retain anything absent from that projection.
+      if (item.message && includedSeqs?.has(item.seq)) {
+        fragments.push(`[${item.kind} · see dialogue for Turn ${round.turn}]\n`)
+        continue
+      }
       if (item.kind === 'user') {
-        fragments.push(`${item.first ? '### 用户原话（用户真实输入，原样保留）' : '### 用户追加原话（本轮进行中追加，原样保留）'}\n${textOf(item.message) || '（无文本；可能只有附件）'}\n`)
+        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${textOf(item.message) || '(No text, possibly attachments only)'}\n`)
       } else if (item.kind === 'replacement-context') {
-        fragments.push(`### 原生替换上下文（不是用户原话）\n${formatResultBlocks(item.message.content)}\n`)
+        fragments.push(`### Native replacement context (not user text)\n${formatResultBlocks(item.message.content, { compression: true })}\n`)
       } else if (item.kind === 'interim') {
-        fragments.push(`### 助手中途汇报（已发送给用户；不是待发送草稿）\n${textOf(item.message)}\n`)
+        fragments.push(`### Assistant progress (delivered, not a draft)\n${textOf(item.message)}\n`)
       } else if (item.kind === 'prior-reply') {
-        fragments.push(`### 助手先行回复（已发送给用户；不是最终回复，同一轮随后继续）\n${textOf(item.message)}\n`)
+        fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${textOf(item.message)}\n`)
       } else if (item.kind === 'operation') {
         const record = item.record
-        const resultText = resultTextOfRecord(record)
+        const resultText = compressionResult(record)
         const duplicateOf = duplicateResults.get(record.displayId)
         const resultSection = duplicateOf !== undefined
-          ? `返回结果：与上方 [${duplicateOf}] 的返回结果完全相同（仅统一换行并去掉首尾空白），此处只引用一次，不重复正文；原记录未改动。`
-          : (resultText === undefined ? '（没有保存到结束记录；调用结果未知）' : (resultText || '（空内容）'))
+          ? `Same result as [${duplicateOf}] above after normalizing line endings and trimming outer whitespace. Original record unchanged.`
+          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText || '(Empty)'))
         fragments.push([
-          `### 工具调用 [${record.displayId}] · ${record.name}`,
-          `状态：${record.statusLabel}${record.error?.code ? `（${record.error.code}）` : ''}`,
-          `说明：${summarizeInvocation(record)}`,
-          '调用参数：',
+          `### Tool call [${record.displayId}] · ${record.name}`,
+          `Status: ${record.status}${record.error?.code ? ` (${record.error.code})` : ''}`,
+          'Arguments:',
           compressionArgs(record),
-          '返回结果（会话保存内容）：',
+          'Recorded result:',
           resultSection,
           '',
         ].join('\n'))
       } else if (item.kind === 'final') {
         const abnormal = round.endReason?.kind !== 'completed'
-        fragments.push(`${abnormal ? '### 助手最后已发送内容（本轮未正常完成；已发送给用户）' : '### 助手最终回复（已经发送给用户；不要再次发送或重新作答）'}\n${textOf(item.message)}\n`)
+        fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${textOf(item.message)}\n`)
       }
     }
     if (!finalEvent) {
       fragments.push(closed
-        ? '### 本轮结束状态\n本轮没有保存到最终助手回复，不能视为已经回答完成。\n'
-        : '### 当前记录结尾\n本轮仍在进行中。\n')
+        ? '### End of turn\nNo final reply recorded. Do not assume completion.\n'
+        : '### End of available records\nTurn still in progress.\n')
     }
   }
   return fragments
@@ -337,7 +348,7 @@ export function createCompressionQueue(fragments) {
 }
 
 function takeFragmentPrefix(text, part, maxChars) {
-  const suffix = `\n（同一段材料续，第 ${part} 片）\n`
+  const suffix = `\n(continued, part ${part})\n`
   let cut = maxChars - suffix.length
   const newline = text.lastIndexOf('\n', cut - 1)
   if (newline >= Math.floor(cut * 0.5)) cut = newline + 1
@@ -403,4 +414,266 @@ export function findRound(transcript, turn) {
   const round = transcript.byTurn.get(turn)
   if (!round) return undefined
   return round
+}
+
+const HISTORY_LOOKUP_TOOLS = new Set(['read_chat_turn', 'read_tool_call', 'history_turn', 'history_tool'])
+const MAX_SEARCH_HITS = 30
+const MAX_SEARCH_OUTPUT_CHARS = 8000
+const MAX_SNIPPETS_PER_HIT = 2
+const SNIPPET_RADIUS = 55
+const MAX_SNIPPET_CHARS = 140
+const MAX_OCCURRENCE_COUNT = 100
+
+function isHistoryLookupOperation(record) {
+  if (HISTORY_LOOKUP_TOOLS.has(record.name)) return true
+  return Boolean(record.isWrapper && record.hasChildren && record.children.every(child => isHistoryLookupOperation(child)))
+}
+
+export function normalizeSearchKeywords(keywords) {
+  const seen = new Set()
+  const terms = []
+  for (const item of keywords) {
+    const raw = item.trim()
+    if (!raw) continue
+    const lower = raw.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    terms.push({ raw, lower })
+  }
+  return terms
+}
+
+function buildSnippet(text, pos, len) {
+  let start = Math.max(0, pos - SNIPPET_RADIUS)
+  let end = Math.min(text.length, pos + len + SNIPPET_RADIUS)
+  if (start > 0) {
+    const code = text.charCodeAt(start)
+    if (code >= 0xDC00 && code <= 0xDFFF) start += 1
+  }
+  end = trimSurrogatePair(text, end, text.length)
+  const raw = text.slice(start, end).replace(/\s+/g, ' ').trim()
+  const clipped = raw.length > MAX_SNIPPET_CHARS ? `${raw.slice(0, MAX_SNIPPET_CHARS - 1)}…` : raw
+  return `${start > 0 ? '…' : ''}${clipped}${end < text.length ? '…' : ''}`
+}
+
+function matchText(text, terms) {
+  if (!text) return null
+  const lower = text.toLowerCase()
+  const matched = []
+  let occurrences = 0
+  for (const term of terms) {
+    const first = lower.indexOf(term.lower)
+    if (first === -1) continue
+    matched.push({ term, pos: first })
+    let count = 1
+    let cursor = first + term.lower.length
+    while (occurrences + count < MAX_OCCURRENCE_COUNT) {
+      const next = lower.indexOf(term.lower, cursor)
+      if (next === -1) break
+      count += 1
+      cursor = next + term.lower.length
+    }
+    occurrences = Math.min(MAX_OCCURRENCE_COUNT, occurrences + count)
+  }
+  if (matched.length === 0) return null
+  matched.sort((a, b) => a.pos - b.pos)
+  const snippets = []
+  const used = []
+  for (const hit of matched) {
+    if (snippets.length >= MAX_SNIPPETS_PER_HIT) break
+    if (used.some(p => Math.abs(p - hit.pos) < SNIPPET_RADIUS)) continue
+    used.push(hit.pos)
+    snippets.push(buildSnippet(text, hit.pos, hit.term.lower.length))
+  }
+  if (snippets.length < MAX_SNIPPETS_PER_HIT && matched.length === 1) {
+    const only = matched[0]
+    const second = lower.indexOf(only.term.lower, only.pos + SNIPPET_RADIUS * 2)
+    if (second !== -1) snippets.push(buildSnippet(text, second, only.term.lower.length))
+  }
+  return {
+    matchedTerms: matched.map(m => m.term.raw),
+    occurrences,
+    snippets,
+  }
+}
+
+function searchFieldsOfOperation(record, skipResult) {
+  const fields = [{ label: '工具名', text: record.name }]
+  if (record.isProgram && record.validJson && record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments) && typeof record.arguments.code === 'string') {
+    fields.push({ label: '程序代码', text: record.arguments.code })
+    const rest = Object.fromEntries(Object.entries(record.arguments).filter(([k]) => k !== 'code'))
+    if (Object.keys(rest).length > 0) fields.push({ label: '调用参数', text: JSON.stringify(rest) })
+  } else {
+    fields.push({ label: '调用参数', text: prettyArguments(record) })
+  }
+  if (record.error) {
+    const errText = [record.error.name, record.error.code, record.error.reason].filter(Boolean).join(' ')
+    if (errText) fields.push({ label: '错误信息', text: errText })
+  }
+  if (!skipResult) {
+    const resultText = resultTextOfRecord(record)
+    if (resultText) fields.push({ label: '返回结果', text: resultText })
+  }
+  return fields
+}
+
+function selectSearchHits(hits) {
+  if (hits.length <= MAX_SEARCH_HITS) return hits
+  const perTurnSeen = new Map()
+  const scored = hits.map((hit, order) => {
+    const rankInTurn = perTurnSeen.get(hit.turn) ?? 0
+    perTurnSeen.set(hit.turn, rankInTurn + 1)
+    const diversityBonus = rankInTurn < 2 ? 2 : 0
+    return { hit, order, score: hit.matchedTerms.length * 10 + diversityBonus }
+  })
+  scored.sort((a, b) => b.score - a.score || a.order - b.order)
+  return scored.slice(0, MAX_SEARCH_HITS).sort((a, b) => a.order - b.order).map(item => item.hit)
+}
+
+function formatRemainingDistribution(allHits, shownSet) {
+  const counts = new Map()
+  for (const hit of allHits) {
+    if (shownSet.has(hit)) continue
+    counts.set(hit.turn, (counts.get(hit.turn) ?? 0) + 1)
+  }
+  const parts = [...counts.entries()].slice(0, 12).map(([t, c]) => `第 ${t} 轮（${c} 条）`)
+  if (counts.size > 12) parts.push(`等共 ${counts.size} 个轮次`)
+  return parts.join('、')
+}
+
+/** Keyword search across effective history (dialogue, tool args/code, saved results). */
+export function formatHistorySearch(rounds, rawKeywords, { turn } = {}) {
+  const terms = normalizeSearchKeywords(rawKeywords)
+  const hits = []
+  for (const round of rounds) {
+    const { items } = timelineForRound(round)
+    const duplicates = findExactWrapperChildResultDuplicates(round)
+    const wrappersWithChildDuplicate = new Set()
+    for (const [childId, wrapperId] of duplicates.entries()) {
+      const child = round.operations.byDisplayId.get(childId)
+      if (child && !isHistoryLookupOperation(child)) wrappersWithChildDuplicate.add(wrapperId)
+    }
+    for (const item of items) {
+      if (item.kind === 'operation') {
+        const record = item.record
+        if (isHistoryLookupOperation(record)) continue
+        const fields = searchFieldsOfOperation(record, wrappersWithChildDuplicate.has(record.displayId))
+        const matchedFields = []
+        const matchedTermSet = new Set()
+        const snippets = []
+        let occurrences = 0
+        for (const field of fields) {
+          const res = matchText(field.text, terms)
+          if (!res) continue
+          matchedFields.push(field.label)
+          for (const t of res.matchedTerms) matchedTermSet.add(t)
+          occurrences = Math.min(MAX_OCCURRENCE_COUNT, occurrences + res.occurrences)
+          for (const snippet of res.snippets) {
+            if (snippets.length < MAX_SNIPPETS_PER_HIT) snippets.push(`[${field.label}] ${snippet}`)
+          }
+        }
+        if (matchedFields.length === 0) continue
+        const kindLabel = record.isWrapper ? '程序入口' : '工具调用'
+        const parentNote = record.parent ? `（父调用 [${record.parent.displayId}]）` : ''
+        hits.push({
+          turn: round.turn,
+          call: record.displayId,
+          sourceLabel: `${kindLabel} [${record.displayId}] ${record.name}${parentNote} · ${matchedFields.join('、')}`,
+          matchedTerms: [...matchedTermSet],
+          occurrences,
+          snippets,
+        })
+        continue
+      }
+      let sourceLabel
+      let text
+      if (item.kind === 'user') {
+        sourceLabel = item.first ? '用户消息' : '用户追加'
+        text = assistantText(item.message)
+      } else if (item.kind === 'replacement-context') {
+        sourceLabel = '原生替换上下文'
+        text = formatResultBlocks(item.message.content)
+      } else if (item.kind === 'interim') {
+        sourceLabel = '助手中途汇报'
+        text = assistantText(item.message)
+      } else if (item.kind === 'prior-reply') {
+        sourceLabel = '助手先行回复'
+        text = assistantText(item.message)
+      } else if (item.kind === 'live-assistant') {
+        sourceLabel = '助手已发送内容'
+        text = assistantText(item.message)
+      } else if (item.kind === 'final') {
+        sourceLabel = round.endReason?.kind !== 'completed' ? '助手最后已发送内容' : '助手最终回复'
+        text = assistantText(item.message)
+      }
+      if (!sourceLabel || !text) continue
+      const res = matchText(text, terms)
+      if (!res) continue
+      hits.push({
+        turn: round.turn,
+        call: null,
+        sourceLabel,
+        matchedTerms: res.matchedTerms,
+        occurrences: res.occurrences,
+        snippets: res.snippets,
+      })
+    }
+  }
+
+  const scope = turn !== undefined ? `第 ${turn} 轮` : `当前会话全部 ${rounds.length} 轮`
+  const header = [
+    `关键词搜索：${terms.map(t => t.raw).join(' / ')}`,
+    `范围：${scope}（英文不区分大小写，任意关键词命中即返回；已跳过历史查询工具自身记录）`,
+  ]
+  if (hits.length === 0) {
+    return {
+      matchCount: 0,
+      text: [
+        ...header,
+        '未找到匹配记录。可尝试中英文同义词、更短的词根，或调用 read_chat_turn({ mode: "list" }) 查看轮次目录。',
+      ].join('\n') + '\n',
+    }
+  }
+
+  const matchedTurns = [...new Set(hits.map(h => h.turn))]
+  header.push(`共命中 ${hits.length} 条记录（分布在 ${matchedTurns.length} 个轮次：第 ${matchedTurns.join('、')} 轮）`)
+
+  const candidates = selectSearchHits(hits)
+  const lines = [...header, '']
+  const shown = []
+  let charBudget = lines.join('\n').length
+  for (const hit of candidates) {
+    const countNote = hit.occurrences > 1 ? `（${hit.occurrences >= MAX_OCCURRENCE_COUNT ? '100+' : hit.occurrences} 处）` : ''
+    const block = [
+      `第 ${hit.turn} 轮 · ${hit.sourceLabel}｜命中：${hit.matchedTerms.join('、')}${countNote}`,
+      ...hit.snippets.map(s => `  片段：${s}`),
+    ]
+    const blockChars = block.reduce((sum, l) => sum + l.length + 1, 0)
+    if (shown.length > 0 && charBudget + blockChars > MAX_SEARCH_OUTPUT_CHARS) break
+    lines.push(...block)
+    shown.push(hit)
+    charBudget += blockChars
+  }
+
+  if (shown.length < hits.length) {
+    const shownSet = new Set(shown)
+    lines.push('', `仅展示 ${shown.length}/${hits.length} 条命中。其余命中分布：${formatRemainingDistribution(hits, shownSet)}。可传入 turn 缩小范围或换更精确的关键词。`)
+  }
+
+  const firstTool = shown.find(h => h.call) ?? hits.find(h => h.call)
+  const firstDialogue = shown.find(h => !h.call) ?? hits.find(h => !h.call)
+  lines.push('')
+  if (firstTool) {
+    lines.push(`读取完整工具记录：read_tool_call({ turn: ${firstTool.turn}, call: ${JSON.stringify(firstTool.call)}, mode: "result" })（省略 mode 可查看参数/代码）。`)
+  }
+  if (firstDialogue) {
+    lines.push(`读取整轮问答与工作概览：read_chat_turn({ turn: ${firstDialogue.turn} })。`)
+  } else if (firstTool) {
+    lines.push(`查看该轮完整上下文：read_chat_turn({ turn: ${firstTool.turn} })。`)
+  }
+
+  return {
+    matchCount: hits.length,
+    text: lines.join('\n').trimEnd() + '\n',
+  }
 }

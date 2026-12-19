@@ -112,14 +112,32 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
   }
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(Loader, { baseUrl: `${pathToFileURL(root).href}/` })
-  await ctx.plugin(AgentPresetRegistry, { default: 'ptc', selectedDefault: 'ptc' })
+  await ctx.plugin(AgentPresetRegistry, { default: 'standard', selectedDefault: 'standard' })
+  await ctx.plugin(AgentPreset, { id: 'standard', name: 'Standard', plugins: [{ name: pathToFileURL(markerPath).href }] })
   await ctx.plugin(AgentPreset, { id: 'ptc', name: 'PTC', plugins: [{ name: pathToFileURL(markerPath).href }] })
   await ctx.plugin(AgentPreset, {
     id: 'slim',
-    name: 'Slim',
+    name: 'slim-ptc',
     plugins: [{
       name: new URL('../src/index.js', import.meta.url).href,
       config: {
+        presetId: 'slim',
+        mode: 'ptc',
+        storageDir: join(root, 'state'),
+        compressionRetries: 0,
+        compressionRetryDelayMs: 1,
+        catchupBackoffMs: 60000,
+      },
+    }],
+  })
+  await ctx.plugin(AgentPreset, {
+    id: 'slim-standard',
+    name: 'slim-标准',
+    plugins: [{
+      name: new URL('../src/index.js', import.meta.url).href,
+      config: {
+        presetId: 'slim-standard',
+        mode: 'standard',
         storageDir: join(root, 'state'),
         compressionRetries: 0,
         compressionRetryDelayMs: 1,
@@ -159,7 +177,7 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
         agentOptions: { provider: 'fake', model: 'fake-1' },
         // This is what the session controller's composition setup does: bind
         // the agent to the default PTC preset before announcing it.
-        setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'ptc') },
+        setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'standard') },
       })
       handles.push(handle)
       return handle.agent
@@ -176,7 +194,7 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
   }
 }
 
-test('blank session created as PTC then switched to Slim through the real registry gets Slim for its first and later turns', async t => {
+test('blank session created as Standard then switched to slim-standard through the real registry gets Slim for its first and later turns', async t => {
   const host = await createPresetHost(t)
   const { ctx, adapter } = host
   const agent = await host.createAgent('session-switch-slim')
@@ -187,18 +205,18 @@ test('blank session created as PTC then switched to Slim through the real regist
     tools: ctx.tools.getAll(agent).map(tool => tool.name).sort(),
     ownDerive: Object.hasOwn(agent.session, 'deriveMessages'),
   })
-  assert.deepEqual(state(), { preset: 'ptc', tools: ['probe_marker'], ownDerive: false })
+  assert.deepEqual(state(), { preset: 'standard', tools: ['probe_marker'], ownDerive: false })
 
   // Repeated switching inside the blank window: attach, detach, attach again.
   for (let round = 0; round < 2; round += 1) {
-    assert.equal(await ctx.agentPresets.select(agent, 'slim'), 'slim')
-    assert.deepEqual(state(), { preset: 'slim', tools: ['read_chat_turn', 'read_tool_call'], ownDerive: true })
+    assert.equal(await ctx.agentPresets.select(agent, 'slim-standard'), 'slim-standard')
+    assert.deepEqual(state(), { preset: 'slim-standard', tools: ['read_chat_turn', 'read_tool_call'], ownDerive: true })
     assert.notEqual(agent.session.deriveMessages, nativeDerive)
-    assert.equal(await ctx.agentPresets.select(agent, 'ptc'), 'ptc')
-    assert.deepEqual(state(), { preset: 'ptc', tools: ['probe_marker'], ownDerive: false })
+    assert.equal(await ctx.agentPresets.select(agent, 'standard'), 'standard')
+    assert.deepEqual(state(), { preset: 'standard', tools: ['probe_marker'], ownDerive: false })
     assert.equal(agent.session.deriveMessages, nativeDerive, 'switching away must restore the native derivation, not leave a Slim wrapper')
   }
-  assert.equal(await ctx.agentPresets.select(agent, 'slim'), 'slim')
+  assert.equal(await ctx.agentPresets.select(agent, 'slim-standard'), 'slim-standard')
 
   adapter.mainQueue.push(
     { calls: [
@@ -299,8 +317,8 @@ test('blank session created as PTC then switched to Slim through the real regist
 
   // DSH itself locks the preset after the first turn starts. The rejected
   // reverse selection must leave the live Slim controller untouched.
-  await assert.rejects(ctx.agentPresets.select(agent, 'ptc'), error => error?.code === 'agent-preset/locked')
-  assert.deepEqual(state(), { preset: 'slim', tools: ['read_chat_turn', 'read_tool_call'], ownDerive: true })
+  await assert.rejects(ctx.agentPresets.select(agent, 'standard'), error => error?.code === 'agent-preset/locked')
+  assert.deepEqual(state(), { preset: 'slim-standard', tools: ['read_chat_turn', 'read_tool_call'], ownDerive: true })
   host.send(agent, 'SLIM-QUESTION-THREE')
   await agent.whenIdle()
   await waitFor(() => adapter.compressionCount === 3)
@@ -316,12 +334,12 @@ test('switching away before the first turn really removes Slim from the next req
   const { ctx, adapter } = host
 
   const backToPtc = await host.createAgent('session-switch-back')
-  assert.equal(await ctx.agentPresets.select(backToPtc, 'slim'), 'slim')
+  assert.equal(await ctx.agentPresets.select(backToPtc, 'slim-standard'), 'slim-standard')
   // Another plugin could wrap the session method after Slim attached and keep
   // a reference to Slim's wrapper. Once Slim is removed, that stale reference
   // must fall back to native derivation rather than still producing Slim context.
   const staleSlimWrapper = backToPtc.session.deriveMessages
-  assert.equal(await ctx.agentPresets.select(backToPtc, 'ptc'), 'ptc')
+  assert.equal(await ctx.agentPresets.select(backToPtc, 'standard'), 'standard')
   assert.equal(Object.hasOwn(backToPtc.session, 'deriveMessages'), false)
   assert.deepEqual(ctx.tools.getAll(backToPtc).map(tool => tool.name), ['probe_marker'])
   const staleContext = staleSlimWrapper()
@@ -330,7 +348,7 @@ test('switching away before the first turn really removes Slim from the next req
 
   const staysPtc = await host.createAgent('session-switch-ptc-only')
   const becomesSlim = await host.createAgent('session-switch-one-slim')
-  assert.equal(await ctx.agentPresets.select(becomesSlim, 'slim'), 'slim')
+  assert.equal(await ctx.agentPresets.select(becomesSlim, 'slim-standard'), 'slim-standard')
   assert.deepEqual(ctx.tools.getAll(staysPtc).map(tool => tool.name), ['probe_marker'])
   assert.equal(Object.hasOwn(staysPtc.session, 'deriveMessages'), false)
   assert.deepEqual(ctx.tools.getAll(becomesSlim).map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
@@ -375,7 +393,7 @@ test('after a live switch to Slim, restart with real persistence restores the re
   const sessionRoot = join(root, 'sessions')
   let host = await createPresetHost(t, { root, sessionRoot })
   let agent = await host.createAgent('session-switch-restart')
-  assert.equal(await host.ctx.agentPresets.select(agent, 'slim'), 'slim')
+  assert.equal(await host.ctx.agentPresets.select(agent, 'slim-standard'), 'slim-standard')
   host.adapter.mainQueue.push({ text: 'RESTART-SLIM-REPLY-ONE' })
   host.send(agent, 'RESTART-SLIM-QUESTION-ONE')
   await agent.whenIdle()
@@ -385,7 +403,7 @@ test('after a live switch to Slim, restart with real persistence restores the re
 
   host = await createPresetHost(t, { root, sessionRoot })
   const { ctx, adapter } = host
-  assert.deepEqual((await ctx.agentPresets.list()).map(row => row.id).sort(), ['ptc', 'slim'])
+  assert.deepEqual((await ctx.agentPresets.list()).map(row => row.id).sort(), ['ptc', 'slim', 'slim-standard', 'standard'])
   const resumed = await ctx.agents.resume({
     resumeSessionId: 'session-switch-restart',
     agentOptions: { provider: 'fake', model: 'fake-1' },
@@ -396,8 +414,8 @@ test('after a live switch to Slim, restart with real persistence restores the re
   })
   t.after(async () => { await resumed.dispose().catch(() => {}) })
   agent = resumed.agent
-  assert.equal(ctx.agentPresets.presetForSession(agent.session), 'slim')
-  assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'slim')
+  assert.equal(ctx.agentPresets.presetForSession(agent.session), 'slim-standard')
+  assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'slim-standard')
   assert.deepEqual(ctx.tools.getAll(agent).map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
   assert.equal(Object.hasOwn(agent.session, 'deriveMessages'), true)
   await sleep(40)
@@ -431,15 +449,15 @@ test('a blank session whose Slim selection is appended during setup, before the 
     sessionId: 'session-switch-during-setup',
     agentOptions: { provider: 'fake', model: 'fake-1' },
     setup: async (agentCtx, agent) => {
-      await ctx.agentPresets.mount(agentCtx, 'ptc')
+      await ctx.agentPresets.mount(agentCtx, 'standard')
       assert.equal(ctx.agents.get(agent.id), undefined, 'the agent is not published while setup runs')
-      await ctx.agentPresets.select(agent, 'slim')
+      await ctx.agentPresets.select(agent, 'slim-standard')
     },
   })
   t.after(async () => { await handle.dispose().catch(() => {}) })
   const agent = handle.agent
-  assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'slim')
-  assert.equal(ctx.agentPresets.presetForSession(agent.session), 'slim')
+  assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'slim-standard')
+  assert.equal(ctx.agentPresets.presetForSession(agent.session), 'slim-standard')
   assert.equal(Object.hasOwn(agent.session, 'deriveMessages'), true, 'Slim controller must attach from the real creation event')
   assert.deepEqual(ctx.tools.getAll(agent).map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
 
@@ -453,4 +471,108 @@ test('a blank session whose Slim selection is appended during setup, before the 
   assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
   assert.equal(textOf(request.messages.at(-1)), 'SETUP-SELECTED-SLIM-QUESTION')
   assert.match(textOf(host.compressionCalls()[0].messages[1]), /SETUP-SELECTED-SLIM-REPLY/)
+})
+
+test('slim-ptc (slim) and slim-standard coexist in one host without double attachment, duplicate labels, or cross-session interference', async t => {
+  const root = tempDir(t, 'dsh-slim-dual-coexist-')
+  const sessionRoot = join(root, 'sessions')
+  let host = await createPresetHost(t, { root, sessionRoot })
+  const { ctx, adapter } = host
+
+  // 1. Blank session repeatedly switches across all 4 presets including direct slim <-> slim-standard switches.
+  const switcher = await host.createAgent('session-dual-switch')
+  const nativeDerive = switcher.session.deriveMessages
+  for (const target of ['slim-standard', 'slim', 'slim-standard', 'ptc', 'slim', 'standard', 'slim-standard', 'slim']) {
+    assert.equal(await ctx.agentPresets.select(switcher, target), target)
+    assert.equal(ctx.agentPresets.composedPreset(switcher.ctx), target)
+    const isSlim = target === 'slim' || target === 'slim-standard'
+    assert.equal(Object.hasOwn(switcher.session, 'deriveMessages'), isSlim)
+    if (!isSlim) assert.equal(switcher.session.deriveMessages, nativeDerive)
+    else assert.deepEqual(ctx.tools.getAll(switcher).map(tool => tool.name).sort(), ['read_chat_turn', 'read_tool_call'])
+  }
+
+  // 2. Concurrent slim-ptc (slim), slim-standard, and native standard sessions in the same host.
+  const slimStd = await host.createAgent('session-dual-std')
+  const nativeStd = await host.createAgent('session-dual-native')
+  assert.equal(await ctx.agentPresets.select(slimStd, 'slim-standard'), 'slim-standard')
+
+  adapter.mainQueue.push(
+    { text: 'PTC-R1' }, { text: 'STD-R1' }, { text: 'NATIVE-R1' },
+    { text: 'PTC-R2' }, { text: 'STD-R2' },
+  )
+  host.send(switcher, 'PTC-Q1')
+  await switcher.whenIdle()
+  await host.waitMemory(switcher.id, 1)
+
+  host.send(slimStd, 'STD-Q1')
+  await slimStd.whenIdle()
+  await host.waitMemory(slimStd.id, 1)
+
+  host.send(nativeStd, 'NATIVE-Q1')
+  await nativeStd.whenIdle()
+
+  host.send(switcher, 'PTC-Q2')
+  await switcher.whenIdle()
+  await host.waitMemory(switcher.id, 2)
+
+  host.send(slimStd, 'STD-Q2')
+  await slimStd.whenIdle()
+  await host.waitMemory(slimStd.id, 2)
+
+  // Exactly 4 compressions total: 2 for slim (switcher) + 2 for slim-standard (slimStd) + 0 for nativeStd.
+  const compressions = host.compressionCalls()
+  assert.equal(compressions.length, 4)
+  assert.equal(compressions.filter(c => c.sessionId === switcher.id).length, 2)
+  assert.equal(compressions.filter(c => c.sessionId === slimStd.id).length, 2)
+  assert.equal(compressions.filter(c => c.sessionId === nativeStd.id).length, 0)
+
+  const ptcTurn2 = host.mainCalls().filter(c => c.sessionId === switcher.id)[1]
+  const stdTurn2 = host.mainCalls().filter(c => c.sessionId === slimStd.id)[1]
+  const nativeCall = host.mainCalls().find(c => c.sessionId === nativeStd.id)
+
+  // No duplicate turn headers and mode-specific policy wording!
+  const ptcText = contentsOf(ptcTurn2)
+  const stdText = contentsOf(stdTurn2)
+  assert.equal((ptcText.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-ptc must wrap turn 1 exactly once')
+  assert.equal((stdText.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-standard must wrap turn 1 exactly once')
+  assert.match(textOf(ptcTurn2.messages[0]), /run_code/, 'slim-ptc policy mentions run_code')
+  assert.doesNotMatch(textOf(stdTurn2.messages[0]), /run_code/, 'slim-standard policy omits run_code')
+  assert.equal(textOf(nativeCall.messages[0]).includes('Slim context policy'), false)
+  assert.equal(contentsOf(nativeCall).includes('Slim 补充记忆'), false)
+
+  // 3. Cold restart in the same dual-mode host restores BOTH legacy slim and slim-standard sessions cleanly.
+  await host.dispose()
+  host = await createPresetHost(t, { root, sessionRoot })
+  const resumedPtc = await host.ctx.agents.resume({
+    resumeSessionId: 'session-dual-switch',
+    agentOptions: { provider: 'fake', model: 'fake-1' },
+    setup: async (agentCtx, newAgent) => {
+      await host.ctx.agentPresets.mount(agentCtx, host.ctx.agentPresets.presetForSession(newAgent.session) ?? undefined)
+    },
+  })
+  const resumedStd = await host.ctx.agents.resume({
+    resumeSessionId: 'session-dual-std',
+    agentOptions: { provider: 'fake', model: 'fake-1' },
+    setup: async (agentCtx, newAgent) => {
+      await host.ctx.agentPresets.mount(agentCtx, host.ctx.agentPresets.presetForSession(newAgent.session) ?? undefined)
+    },
+  })
+  t.after(async () => {
+    await resumedPtc.dispose().catch(() => {})
+    await resumedStd.dispose().catch(() => {})
+  })
+  assert.equal(host.ctx.agentPresets.composedPreset(resumedPtc.agent.ctx), 'slim')
+  assert.equal(host.ctx.agentPresets.composedPreset(resumedStd.agent.ctx), 'slim-standard')
+  host.adapter.mainQueue.push({ text: 'PTC-R3' }, { text: 'STD-R3' })
+  host.send(resumedPtc.agent, 'PTC-Q3')
+  await resumedPtc.agent.whenIdle()
+  await host.waitMemory(resumedPtc.agent.id, 3)
+  host.send(resumedStd.agent, 'STD-Q3')
+  await resumedStd.agent.whenIdle()
+  await host.waitMemory(resumedStd.agent.id, 3)
+  assert.equal(host.compressionCalls().length, 2, '1 compression per resumed Slim session')
+  const ptcTurn3 = host.mainCalls().find(c => c.sessionId === resumedPtc.agent.id)
+  const stdTurn3 = host.mainCalls().find(c => c.sessionId === resumedStd.agent.id)
+  assert.equal((contentsOf(ptcTurn3).match(/\[第 2 轮/g) ?? []).length, 1)
+  assert.equal((contentsOf(stdTurn3).match(/\[第 2 轮/g) ?? []).length, 1)
 })

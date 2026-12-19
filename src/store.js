@@ -99,6 +99,59 @@ export function effectiveDigests(view) {
   return digests
 }
 
+/**
+ * Per-round provenance of each closed round's effective material. Because
+ * `effective.js` already retires any history lookup whose prefix changed, a
+ * round's own material hash captures both edits inside the round and any
+ * earlier retraction that invalidated a lookup used by this round.
+ */
+const roundDigestsByView = new WeakMap()
+export function effectiveRoundDigests(view) {
+  const transcript = view?.transcript ?? view
+  const cached = roundDigestsByView.get(transcript)
+  if (cached) return cached
+  const map = new Map()
+  for (const round of transcript.closedRounds) {
+    const hash = createHash('sha256').update('dsh-slim/round-material/v1\n')
+    hash.update(JSON.stringify([round.turn, round.startSeq, round.endSeq])).update('\n')
+    for (const fragment of buildCompressionMaterial([round])) {
+      hash.update(JSON.stringify(fragment)).update('\n')
+    }
+    map.set(round.endSeq, 'round-v1:' + hash.digest('hex'))
+  }
+  roundDigestsByView.set(transcript, map)
+  return map
+}
+
+/**
+ * Compute a provenance digest for an ordered contiguous slice of closed rounds.
+ * Returns null if any seq is missing, out of order, or no longer contiguous in
+ * `transcript.closedRounds`.
+ */
+export function computeRangeDigest(view, roundEndSeqs) {
+  if (!Array.isArray(roundEndSeqs) || roundEndSeqs.length === 0) return null
+  const transcript = view?.transcript ?? view
+  const closed = transcript?.closedRounds ?? []
+  if (closed.length === 0) return null
+  const firstIdx = closed.findIndex(round => round.endSeq === roundEndSeqs[0])
+  if (firstIdx < 0 || firstIdx + roundEndSeqs.length > closed.length) return null
+  const roundDigests = effectiveRoundDigests(transcript)
+  const hash = createHash('sha256').update('dsh-slim/range-material/v1\n')
+  for (let i = 0; i < roundEndSeqs.length; i += 1) {
+    const round = closed[firstIdx + i]
+    if (!round || round.endSeq !== roundEndSeqs[i]) return null
+    const digest = roundDigests.get(round.endSeq)
+    if (!digest) return null
+    hash.update(JSON.stringify([round.turn, round.endSeq, digest])).update('\n')
+  }
+  return 'range-v1:' + hash.digest('hex')
+}
+
+export function matchesRangeDigest(view, roundEndSeqs, rangeDigest) {
+  if (typeof rangeDigest !== 'string' || !rangeDigest.startsWith('range-v1:')) return false
+  return computeRangeDigest(view, roundEndSeqs) === rangeDigest
+}
+
 export function matchesDigest(digests, seq, digest) {
   return typeof digest === 'string' && digest.startsWith('effective-v1:') && digests?.get(seq) === digest
 }
@@ -112,6 +165,7 @@ export function emptyState(sessionId) {
     schema: 1,
     sessionId,
     compaction: null,
+    compactions: [],
     memory: null,
     archive: null,
     spill: null,

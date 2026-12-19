@@ -2,7 +2,7 @@
 // slot, not the current position of a replacement. Never fall back to the
 // original body when a native message is missing or changed.
 import { createHash } from 'node:crypto'
-import { buildOperations, isDisabledClock, isRealUserMessage, visibleBlocks } from './events.js'
+import { buildOperations, isRealUserMessage, isTimeContext, visibleBlocks } from './events.js'
 
 const upstream = new WeakMap()
 const cache = new WeakMap()
@@ -194,15 +194,43 @@ function mappedEntries(session, index, nodes, incoming) {
   return { entries, cacheable }
 }
 
-// Durable provenance for our own tool's returned pages. Ordinary appends
-// (including new turns and system context) add nothing to this fingerprint.
-// Changed evidence conservatively expires copied queries; the actual source
-// can still be queried directly. No matching of words inside the results.
-function lookupBasis(events, byOrigin) {
+function isHistoryLookupResult(event, name) {
+  return typeof event.data.meta?.slimHistoryBasis === 'string' || HISTORY_TOOLS.has(name)
+}
+
+function collectLookupCutoffSeqs(calls) {
+  const cutoffs = new Set()
+  for (const call of calls) {
+    const name = call.event.data.name
+    for (const e of call.nested) {
+      if (e.type === 'tool/ptc-dispatch' && isHistoryLookupResult(e, e.data.name)) {
+        cutoffs.add(e.seq)
+      }
+    }
+    for (const raw of call.results) {
+      if (isHistoryLookupResult(raw, name)) {
+        cutoffs.add(raw.seq)
+      }
+    }
+  }
+  return cutoffs
+}
+
+// Durable provenance for our own tool's returned pages. A lookup at result seq
+// S could only observe effective history with raw.seq < S, so later retractions
+// or replacements strictly after S do not invalidate earlier lookups. Ordinary
+// appends add nothing to this fingerprint; any edit, retraction, replacement or
+// reorder within the prefix before S conservatively expires that lookup and any
+// later dependent lookup. No matching of words inside the results.
+function computeLookupBases(events, byOrigin, cutoffSeqs) {
   let hash
   const write = v => { (hash ??= createHash('sha256')).update(JSON.stringify(v)).update('\n') }
+  const bases = new Map()
   let priorOrder = -1
   for (const raw of events) {
+    if (cutoffSeqs.has(raw.seq)) {
+      bases.set(raw.seq, hash ? hash.copy().digest('hex') : ORIGINAL_BASIS)
+    }
     if (raw.surfaceOp !== 'append') continue
     const before = messageOf(raw)
     const entry = byOrigin.get(raw.seq)
@@ -215,12 +243,13 @@ function lookupBasis(events, byOrigin) {
       else priorOrder = entry.order
     }
   }
-  return hash ? hash.digest('hex') : ORIGINAL_BASIS
+  const current = hash ? hash.digest('hex') : ORIGINAL_BASIS
+  return { current, bases }
 }
 
 function wasLookupRetired(event, name, basis) {
   const stamp = event.data.meta?.slimHistoryBasis
-  return (typeof stamp === 'string' || HISTORY_TOOLS.has(name)) && (stamp ?? ORIGINAL_BASIS) !== basis
+  return isHistoryLookupResult(event, name) && (stamp ?? ORIGINAL_BASIS) !== basis
 }
 
 function hideResult(entry) {
@@ -252,7 +281,8 @@ function appendNested(call, round, order) {
 // Raw nested details need an unchanged effective root invocation and, if
 // committed, an unchanged root result. Missing or ambiguous roots grant no
 // access. The result of an expired Slim lookup (or wrapper) isn't evidence.
-function connectTools(index, byOrigin, basis) {
+function connectTools(index, byOrigin, lookupBases) {
+  const basisFor = seq => lookupBases.bases.get(seq) ?? lookupBases.current
   for (const call of index.calls) {
     const { event: start, anchor, turn } = call
     const { callId, name, step } = start.data
@@ -260,7 +290,7 @@ function connectTools(index, byOrigin, basis) {
     const blocks = parent?.message?.role === 'assistant'
       ? parent.message.content.filter(b => b.type === 'tool-call' && b.id === callId) : []
     const invoked = blocks.length === 1 ? blocks[0] : undefined
-    const staleChild = call.nested.some(e => e.type === 'tool/ptc-dispatch' && wasLookupRetired(e, e.data.name, basis))
+    const staleChild = call.nested.some(e => e.type === 'tool/ptc-dispatch' && wasLookupRetired(e, e.data.name, basisFor(e.seq)))
     let allowNested = invoked && !staleChild && parent.seq === anchor &&
       name === invoked.name && same(start.data.arguments, invoked.arguments)
     let hasResult = false
@@ -274,7 +304,7 @@ function connectTools(index, byOrigin, basis) {
       if (entry.seq !== raw.seq || !same(entry.message, raw.data.message)) allowNested = false
       // Native result rewrites retain the same result identity. Even a newly
       // projected image/paragraph may coexist with old lookup text.
-      if (staleChild || wasLookupRetired(raw, name, basis)) {
+      if (staleChild || wasLookupRetired(raw, name, basisFor(raw.seq))) {
         hideResult(entry)
         allowNested = false
       }
@@ -328,14 +358,14 @@ export function captureEffective(session, programToolName = 'run_code', nativeMe
   for (const entry of entries) {
     if (!entry.event) continue
     byOrigin.set(entry.originSeq, entry)
-    if (entry.event.type === 'user/message' && !isRealUserMessage(entry.message) && !isDisabledClock(entry.message) &&
+    if (entry.event.type === 'user/message' && !isRealUserMessage(entry.message) && !isTimeContext(entry.message) &&
         index.slots.get(entry.seq)?.dialogue) {
       entry.event.replacesDialogue = true
     }
     index.rounds.get(entry.turn)?.events.push(entry.event)
   }
-  const basis = lookupBasis(events, byOrigin)
-  connectTools(index, byOrigin, basis)
+  const lookupBases = computeLookupBases(events, byOrigin, collectLookupCutoffSeqs(index.calls))
+  connectTools(index, byOrigin, lookupBases)
 
   const rounds = []
   for (const round of index.rounds.values()) {
@@ -345,7 +375,7 @@ export function captureEffective(session, programToolName = 'run_code', nativeMe
   }
   const transcript = {
     rounds, closedRounds: rounds.filter(r => r.closed), openRound: rounds.find(r => !r.closed) ?? null,
-    byTurn: new Map(rounds.map(r => [r.turn, r])), entries, lookupBasis: basis,
+    byTurn: new Map(rounds.map(r => [r.turn, r])), entries, lookupBasis: lookupBases.current,
   }
   const view = { events, entries, transcript }
   // rc.3 guarantees a deeply frozen, identity-stable full snapshot. Only cache

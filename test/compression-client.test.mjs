@@ -78,7 +78,7 @@ function mountCompressionView(rpc) {
         tree = view({
           sessionId: 'synthetic-session',
           useSession: select => select({ running: false }),
-          useProjection: () => 'slim',
+          useProjection: () => 'slim-standard',
           t,
         })
         const pending = effects
@@ -390,7 +390,7 @@ test('conversation dock FailureNotice shows once on final auto-compression failu
         tree = noticeView({
           sessionId: 'synthetic-session',
           useSession: select => select({ running: false }),
-          useProjection: () => 'slim',
+          useProjection: () => 'slim-standard',
         })
         const pending = effects
         effects = []

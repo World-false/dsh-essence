@@ -1,4 +1,6 @@
 import { buildSlimMessages } from './context.js'
+import { compactedSeqSet, fullCompactionAnchor } from './controller.js'
+import { isDelayCompressionEnabled } from './settings.js'
 import { effectiveDigests } from './store.js'
 
 const CJK = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/
@@ -84,26 +86,13 @@ function isHistoryQueryRecord(record) {
  * Deterministic pressure reduction. Normal operation never calls this: full
  * Q&A is kept until the projected prompt would exceed the configured budget (or
  * the provider already reported overflow). Raw events are never changed.
- *
- * Only reductions that actually lower the estimated token count are retained.
- * Archived Q&A is irreversible, so a pre-emptive cut or an overflow cut only
- * commits new archival when the resulting projected prompt fits the target.
- * If a non-cuttable item (a single huge user input, tool definitions, or a
- * history-query result) still exceeds the target after every safe reduction,
- * the original Q&A stays visible and only transient live-turn reductions are
- * kept when they actually help. A retry is requested by the caller only when
- * `fit` is true.
- *
- * Order within the live turn: largest old tool results first (retrieval results
- * and their PTC wrappers are protected), then reasoning blocks in older
- * assistant messages. Visible text and tool-call pairing stay intact.
  */
 export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, minimalCut = false }) {
   const { transcript, entries } = snapshot
   const projected = new Map(entries.filter(item => item.seq !== undefined).map(item => [item.seq, item.message]))
   const digests = effectiveDigests(transcript)
   const target = Math.max(0, Math.floor(targetSlimTokens))
-  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id })
+  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id, mode: ctl.config?.mode, delayCompressionByOneTurn: isDelayCompressionEnabled(ctl) })
   const tokenCount = state => estimateMessagesTokens(messagesForState(state))
 
   const result = await ctl.mutate((original) => {
@@ -112,11 +101,6 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
     const open = transcript.openRound
     const baseSpill = open && original.spill?.turn === open.turn ? original.spill : null
 
-    // 1. Collect live-turn tool results that may be replaced by a retrieval
-    //    pointer. A history result is the answer the model just requested; in
-    //    PTC its text is part of the outer run_code wrapper, so protect every
-    //    wrapper containing a history call as well. Trimming that wrapper would
-    //    hide the answer behind another pointer to the same history call.
     const resultCandidates = []
     if (open) {
       const existingResults = new Set(baseSpill?.resultSeqs ?? [])
@@ -192,18 +176,15 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       return changed ? next : start
     }
 
-    // Maximum savings available without touching permanent Q&A. When no
-    // candidate exists this is exactly originalTokens.
     const transientOnly = applyTransient(original, false)
     const transientSavings = Math.max(0, originalTokens - tokenCount(transientOnly))
 
-    // 2. Evaluate every possible archive prefix. Each prefix removes the oldest
-    //    remaining Q&A rounds from the ordinary region (plus one archive notice).
-    //    Only keep archive variants whose combined archive+transient result can
-    //    actually reach the target; otherwise a notice can even be larger than
-    //    the removed Q&A and would increase pressure.
-    const hiddenThrough = Math.max(original.archive?.throughSeq ?? -1, original.compaction?.coversThroughSeq ?? -1)
-    const remainingRounds = transcript.closedRounds.filter(round => round.endSeq > hiddenThrough)
+    // Evaluate archive prefixes over remaining uncompacted Q&A rounds.
+    const hiddenThrough = Math.max(original.archive?.throughSeq ?? -1, fullCompactionAnchor(original))
+    const compactedSeqs = compactedSeqSet(original, transcript.closedRounds)
+    const remainingRounds = transcript.closedRounds.filter(
+      round => round.endSeq > hiddenThrough && !compactedSeqs.has(round.endSeq),
+    )
     const variants = [{ state: original, tokens: originalTokens, k: 0 }]
     for (let index = 0; index < remainingRounds.length; index += 1) {
       const round = remainingRounds[index]
@@ -215,12 +196,6 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
     }
 
     if (minimalCut && originalTokens <= target) {
-      // Provider-confirmed overflow even though our estimate says the request
-      // fits. Start with the smallest single safe cut: first one live-turn
-      // tool-result/reasoning spill; only when none exists, archive just the
-      // smallest oldest-round prefix that strictly reduces the estimate. The
-      // caller keeps this attempt tentative and rolls it back if the retry also
-      // overflows, so no permanent history loss is accepted speculatively.
       const oneTransient = applyTransient(original, false, 1)
       if (oneTransient !== original && tokenCount(oneTransient) < originalTokens) return oneTransient
       const smallestBeneficialArchive = variants.find(variant => variant.k > 0 && variant.tokens < originalTokens)
@@ -237,9 +212,6 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       return tokenCount(next) <= target ? next : original
     }
 
-    // 3. No combination of archive and transient cuts reaches the target. Do
-    //    not commit any new archive. Keep only a transient live-turn reduction
-    //    if it genuinely reduces the estimate.
     const next = transientOnly
     return next !== original && tokenCount(next) < originalTokens ? next : original
   })

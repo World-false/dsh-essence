@@ -12,7 +12,8 @@ import { parseTranscript } from '../src/events.js'
 import { reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
 import {
-  buildActiveCompactionSystemPrompt, buildCompressionSystemPrompt, isEmptyMemory, SLIM_POLICY_TEXT,
+  buildActiveCompactionSystemPrompt, buildActiveCompactionUserPrompt,
+  buildCompressionSystemPrompt, buildCompressionUserPrompt, buildSlimPolicyText, isEmptyMemory, SLIM_POLICY_TEXT,
 } from '../src/prompts.js'
 import { proofsFor } from './helpers/memory-fixture.mjs'
 import { emptyState } from '../src/store.js'
@@ -154,10 +155,10 @@ test('a text-only reply sent before a steering message stays a complete reply, n
   const view = projectedFixture({ events, surfaceNodes, projectedBySeq })
   const reference = compressionHistory(view, events.length).map(line => line.text)
   assert.deepEqual(reference, [
-    '[第 3 轮 · 用户]\nU1-初始提问',
-    '[第 3 轮 · 助手先行回复（已发送给用户，随后同一轮继续）]\nREPLY-1-完整回复',
-    '[第 3 轮 · 用户追加]\nU2-同一轮追加',
-    '[第 3 轮 · 助手最终回复]\nREPLY-2-最终回复',
+    '[Turn 3 · User]\nU1-初始提问',
+    '[Turn 3 · Earlier assistant reply (delivered, turn continued)]\nREPLY-1-完整回复',
+    '[Turn 3 · User follow-up]\nU2-同一轮追加',
+    '[Turn 3 · Final assistant reply]\nREPLY-2-最终回复',
   ])
   assert.equal(compactionDialogue(view), reference.join('\n\n'))
 
@@ -170,9 +171,9 @@ test('a text-only reply sent before a steering message stays a complete reply, n
   assert.match(overview, /助手最终回复：\nREPLY-2-最终回复/)
   assert.equal(overview.includes('中途汇报：'), false, 'a text-only reply is not a tool-step interim report')
   const packed = buildCompressionMaterial([round]).join('\n')
-  assert.match(packed, /助手先行回复（已发送给用户；不是最终回复，同一轮随后继续）\nREPLY-1-完整回复/)
-  assert.match(packed, /助手最终回复（已经发送给用户；不要再次发送或重新作答）\nREPLY-2-最终回复/)
-  assert.match(packed, /用户追加原话（本轮进行中追加，原样保留）\nU2-同一轮追加/)
+  assert.match(packed, /Earlier assistant reply \(delivered, turn continued\)\nREPLY-1-完整回复/)
+  assert.match(packed, /Final assistant reply \(delivered, do not answer again\)\nREPLY-2-最终回复/)
+  assert.match(packed, /User follow-up \(verbatim, same turn\)\nU2-同一轮追加/)
 })
 
 test('interrupted text is verbatim, even if it quotes a label, and the status stays separate', () => {
@@ -225,42 +226,61 @@ test('compression stream requires an explicit successful stop and rejects missin
 
 test('compression prompt distinguishes evidence and visible Q&A without imposing length or bullet quotas', () => {
   const prompt = buildCompressionSystemPrompt()
-  assert.match(prompt, /中文 Markdown/)
-  assert.match(prompt, /原样沿用/)
-  assert.match(prompt, /旧记忆和助手回复本身不能证实/)
-  assert.match(prompt, /read_chat_turn 和 read_tool_call/)
-  assert.match(prompt, /问答清楚表达的内容通常无需复述/)
-  assert.match(prompt, /本轮新增记录.*下一轮通常也会作为问答原文保留/)
-  assert.match(prompt, /无需为本轮新增条目/)
-  assert.match(prompt, /不要还原已撤回的内容/)
-  assert.match(prompt, /也不要自动新增核验任务/)
+  assert.match(prompt, /English Markdown/)
+  assert.match(prompt, /Reuse accurate unchanged English memory verbatim/)
+  assert.match(prompt, /Prior memory and replies cannot substantiate/)
+  assert.match(prompt, /read_chat_turn and read_tool_call/)
+  assert.match(prompt, /Avoid repeating facts clear from the summar(?:y|ies) or dialogue/)
+  assert.match(prompt, /new records.*remain visible verbatim next turn/)
+  assert.match(prompt, /needs no new entry/)
+  assert.match(prompt, /Never restore withdrawn content/)
+  assert.match(prompt, /do not automatically add verification tasks/)
   assert.doesNotMatch(prompt, /4096|1–4|精简|尽可能详细|token|字数/)
   assert.doesNotMatch(prompt, /^## 历史索引$/m)
 })
 
+test('both compressors issue English instructions and preserve Chinese source material', () => {
+  const source = '请保留「原文」和 v1.2.3，见 https://example.org/a'
+  const previous = { summary: source, coversThroughTurn: 1 }
+  const auto = buildCompressionUserPrompt({
+    historySummary: source, history: source, previousMemory: source, records: source, turn: 3, batchIndex: 1, batchCount: 2,
+  })
+  const active = buildActiveCompactionUserPrompt({
+    previousCompaction: previous, dialogueHistory: source, previousMemory: previous,
+    uncoveredRecords: source, uncoveredFromTurn: 2, throughTurn: 3,
+  })
+  for (const [system, input] of [[buildCompressionSystemPrompt(), auto], [buildActiveCompactionSystemPrompt(), active]]) {
+    assert.match(system, /English Markdown/)
+    assert.match(input, /English/)
+    assert.equal(input.split(source).length, 5)
+    assert.doesNotMatch(system + input.replaceAll(source, ''), /\p{Script=Han}/u)
+  }
+  assert.equal(isEmptyMemory('## 记忆\n暂无需要保留的信息。'), true)
+})
+
 test('both compressors prefer turn-level references and require evidence for tool IDs', () => {
   for (const prompt of [buildCompressionSystemPrompt(), buildActiveCompactionSystemPrompt()]) {
-    assert.match(prompt, /优先写明第几轮、要查什么/)
-    assert.match(prompt, /原始工具调用记录中核对轮次、编号和调用内容/)
-    assert.match(prompt, /不要根据调用顺序或数量推算/)
-    assert.match(prompt, /无法核实就省略编号/)
+    assert.match(prompt, /prefer the turn number and what to check/)
+    assert.match(prompt, /original tool records confirm the turn, ID and call content/)
+    assert.match(prompt, /Never infer IDs from order or counts/)
+    assert.match(prompt, /If unverified, omit the ID/)
   }
 })
 
 test('the automatic prompt ends with a two-line empty response recognized by Slim', () => {
   const prompt = buildCompressionSystemPrompt()
-  const example = prompt.slice(prompt.lastIndexOf('## 记忆'))
-  assert.equal(example, '## 记忆\n暂无需要保留的信息。')
+  const example = prompt.slice(prompt.lastIndexOf('## Memory'))
+  assert.equal(example, '## Memory\nNothing to retain.')
   assert.equal(isEmptyMemory(example), true)
   assert.equal(isEmptyMemory(example + '\n（本轮只是问候。）'), false)
-  assert.match(prompt, /整份工作记忆.*不得附加/)
-  assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /暂无需要保留的信息/)
+  assert.match(prompt, /entire memory.*no explanation/)
+  assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /Nothing to retain/)
 })
 
 test('the main policy separates memory coverage from replacement of Q&A by /compact', () => {
   assert.match(SLIM_POLICY_TEXT, /Memory coverage indicates update progress only/)
-  assert.match(SLIM_POLICY_TEXT, /`\/compact` replaces the previous summary, covered Q&A and working memory/)
-  assert.match(SLIM_POLICY_TEXT, /summary through turn 6 and memory through turn 9, turns 7–9 normally remain visible verbatim/)
+  assert.match(SLIM_POLICY_TEXT, /Active `\/compact` can replace either the full completed history or selected turn ranges/)
+  assert.match(SLIM_POLICY_TEXT, /Full compaction also replaces working memory so it starts fresh; partial compaction leaves working memory and unselected turns intact/)
 })
 
 test('memory and archive are bound to their effective input prefix, so a same-seq/same-turn different branch is rejected', () => {
@@ -341,14 +361,14 @@ test('compression only references matching PTC results, preserving both historic
   const round = parseTranscript(events).rounds[0]
   const material = buildCompressionMaterial([round]).join('\n')
   assert.equal(material.match(/UNIQUE-OUTPUT/g)?.length, 1)
-  assert.match(material, /与上方 \[P1\]/)
+  assert.match(material, /Same result as \[P1\]/)
   assert.match(material, /child-input/)
   assert.equal(round.operations.records.length, 2)
   for (const record of round.operations.records) assert.match(formatCallDetail(round, record), /UNIQUE-OUTPUT/)
   output.text += 'extra details'
   const distinct = buildCompressionMaterial(parseTranscript(events).rounds).join('\n')
   assert.equal(distinct.match(/UNIQUE-OUTPUT/g)?.length, 2)
-  assert.doesNotMatch(distinct, /与上方 \[P1\]/)
+  assert.doesNotMatch(distinct, /Same result as \[P1\]/)
 })
 
 test('long compression fragments keep the same usable budget across batches and preserve every character', () => {
@@ -356,7 +376,7 @@ test('long compression fragments keep the same usable budget across batches and 
   const chunks = packCompressionFragments([body], 1200)
   assert.ok(chunks.length < 55)
   assert.ok(chunks.every(chunk => chunk.length <= 1200 && chunk.isWellFormed()))
-  assert.equal(chunks.join('').replace(/\n（同一段材料续，第 \d+ 片）\n/g, ''), body)
+  assert.equal(chunks.join('').replace(/\n\(continued, part \d+\)\n/g, ''), body)
 })
 
 test('PTC history query pressure trimming protects both the inner read_tool_call result and its outer run_code wrapper', async () => {
@@ -443,4 +463,174 @@ test('PTC history query pressure trimming protects both the inner read_tool_call
   const wrapper = messages.find(message => message.toolCallId === 'rc-history')
   assert.ok(wrapper && text(wrapper).includes('INNER-HISTORY-PAYLOAD-'), 'the history answer remains readable in the live model context')
   assert.equal(text(wrapper).includes('[Slim 上下文保护]'), false)
+})
+
+
+test('main Slim policy guides proactive history lookup, narrowest query path including search, and live-state boundaries', () => {
+  assert.match(SLIM_POLICY_TEXT, /Proactively check original history/)
+  assert.match(SLIM_POLICY_TEXT, /why a past decision was made/)
+  assert.match(SLIM_POLICY_TEXT, /resumes interrupted work/)
+  assert.match(SLIM_POLICY_TEXT, /repeating a costly investigation/)
+  assert.match(SLIM_POLICY_TEXT, /read_chat_turn\(\{mode:"search", keywords:\[\.\.\.\]\}\)/)
+  assert.match(SLIM_POLICY_TEXT, /English and Chinese equivalents/)
+  assert.match(SLIM_POLICY_TEXT, /Skip history lookup when current context already answers/)
+  assert.match(SLIM_POLICY_TEXT, /inspect current files, environment or config when live state matters/)
+  assert.match(SLIM_POLICY_TEXT, /never re-execute completed, canceled or withdrawn instructions/)
+})
+
+
+
+test('standard-mode direct tool pressure trimming spills large ordinary tool outputs while protecting direct read_tool_call results', async () => {
+  const events = []
+  const surfaceNodes = []
+  const projectedBySeq = new Map()
+  let seq = 0
+  const add = (type, data) => {
+    const event = { type, seq: seq++, data }
+    events.push(event)
+    return event
+  }
+  add('turn/start', { turn: 1 })
+  const userMessage = { id: 'u-direct', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check history and read the large file directly' }] }
+  const userEv = add('user/message', userMessage)
+  surfaceNodes.push(userEv.seq)
+  projectedBySeq.set(userEv.seq, userMessage)
+
+  const historyArgs = JSON.stringify({ turn: 1, call: '001', mode: 'result' })
+  const assistantHist = {
+    id: 'a-direct-hist', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'call-hist', name: 'read_tool_call', arguments: historyArgs }],
+  }
+  const aHistEv = add('assistant/message', { turn: 1, step: 1, message: assistantHist })
+  surfaceNodes.push(aHistEv.seq)
+  projectedBySeq.set(aHistEv.seq, assistantHist)
+  add('tool/call', { turn: 1, step: 1, callId: 'call-hist', name: 'read_tool_call', arguments: historyArgs })
+  const histMsg = {
+    id: 't-direct-hist', role: 'tool', toolCallId: 'call-hist', source: { kind: 'tool', callId: 'call-hist' }, isError: false,
+    content: [{ type: 'text', text: `DIRECT_HISTORY_ANSWER ${'H'.repeat(5000)}` }],
+  }
+  const histEv = add('tool/result', { turn: 1, step: 1, message: histMsg })
+  surfaceNodes.push(histEv.seq)
+  projectedBySeq.set(histEv.seq, histMsg)
+
+  const readArgs = JSON.stringify({ path: '/tmp/large.log' })
+  const assistantRead = {
+    id: 'a-direct-read', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'call-read', name: 'read', arguments: readArgs }],
+  }
+  const aReadEv = add('assistant/message', { turn: 1, step: 2, message: assistantRead })
+  surfaceNodes.push(aReadEv.seq)
+  projectedBySeq.set(aReadEv.seq, assistantRead)
+  add('tool/call', { turn: 1, step: 2, callId: 'call-read', name: 'read', arguments: readArgs })
+  const readMsg = {
+    id: 't-direct-read', role: 'tool', toolCallId: 'call-read', source: { kind: 'tool', callId: 'call-read' }, isError: false,
+    content: [{ type: 'text', text: `DIRECT_LARGE_READ ${'L'.repeat(10000)}` }],
+  }
+  const readEv = add('tool/result', { turn: 1, step: 2, message: readMsg })
+  surfaceNodes.push(readEv.seq)
+  projectedBySeq.set(readEv.seq, readMsg)
+
+  surfaceNodes.sort((a, b) => a - b)
+  const snapshot = projectedFixture({ events, surfaceNodes, projectedBySeq })
+  let state = emptyState('session-guard-standard')
+  const ctl = {
+    session: { id: 'session-guard-standard' },
+    config: { programToolName: 'run_code' },
+    async mutate(fn) {
+      const proposed = await fn(state)
+      if (proposed === state) return { changed: false, state }
+      state = proposed
+      return { changed: true, state }
+    },
+  }
+
+  const result = await reducePromptPressure(ctl, { snapshot, targetSlimTokens: 2200 })
+  assert.equal(result.changed, true, 'the large direct read tool result should be spilled to make room')
+  assert.equal(result.fit, true)
+  const rendered = buildSlimMessages({ events, surfaceNodes, projectedBySeq, state: result.state, sessionId: 'session-guard-standard', programToolName: 'run_code' })
+  const texts = rendered.map(m => (m.content ?? []).map(b => b.text ?? '').join('')).join('\n')
+  assert.match(texts, /DIRECT_HISTORY_ANSWER/, 'direct read_tool_call result must stay protected')
+  assert.doesNotMatch(texts, /DIRECT_LARGE_READ/, 'large direct read result should be replaced with a Slim pointer')
+  assert.match(texts, /read_tool_call\(\{turn:1, call:"002"\}\)/)
+})
+
+test('buildSlimPolicyText adapts tool invocation guidance between ptc and standard modes', () => {
+  const ptc = buildSlimPolicyText('ptc')
+  const std = buildSlimPolicyText('standard')
+  assert.match(ptc, /run_code/)
+  assert.match(ptc, /PTC code/)
+  assert.doesNotMatch(std, /run_code/)
+  assert.doesNotMatch(std, /PTC code/)
+  assert.match(std, /call `read_tool_call/)
+  assert.match(std, /read_chat_turn\(\{mode:"search", keywords:\[\.\.\.\]\}\)/)
+})
+
+test('standard-mode parallel multi-tool calls, failed calls, and interrupted calls without results preserve accurate numbering, status, and compression material', () => {
+  const events = []
+  const surfaceNodes = []
+  const projectedBySeq = new Map()
+  let seq = 0
+  const add = (type, data) => {
+    const ev = { type, seq: seq++, data }
+    events.push(ev)
+    return ev
+  }
+  const addMsg = (type, data, msg) => {
+    const ev = add(type, data)
+    surfaceNodes.push(ev.seq)
+    projectedBySeq.set(ev.seq, msg)
+    return ev
+  }
+
+  add('turn/start', { turn: 1 })
+  const u1 = { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run parallel checks' }] }
+  addMsg('user/message', u1, u1)
+
+  // Step 1: parallel calls — c1 succeeds, c2 fails.
+  const a1 = {
+    id: 'a1', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [
+      { type: 'tool-call', id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) },
+      { type: 'tool-call', id: 'c2', name: 'bash', arguments: JSON.stringify({ command: 'exit 1' }) },
+    ],
+  }
+  addMsg('assistant/message', { turn: 1, step: 1, message: a1 }, a1)
+  add('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) })
+  add('tool/call', { turn: 1, step: 1, callId: 'c2', name: 'bash', arguments: JSON.stringify({ command: 'exit 1' }) })
+  const r1 = { id: 'tr1', role: 'tool', toolCallId: 'c1', source: { kind: 'tool', callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'FILE-A-OK' }] }
+  const r2 = { id: 'tr2', role: 'tool', toolCallId: 'c2', source: { kind: 'tool', callId: 'c2' }, isError: true, content: [{ type: 'text', text: 'CMD-FAILED-1' }] }
+  addMsg('tool/result', { turn: 1, step: 1, message: r1 }, r1)
+  addMsg('tool/result', { turn: 1, step: 1, message: r2 }, r2)
+
+  // Step 2: c3 starts but turn is aborted before tool/result arrives.
+  const a2 = {
+    id: 'a2', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+    content: [{ type: 'tool-call', id: 'c3', name: 'grep', arguments: JSON.stringify({ pattern: 'TODO' }) }],
+  }
+  addMsg('assistant/message', { turn: 1, step: 2, message: a2 }, a2)
+  add('tool/call', { turn: 1, step: 2, callId: 'c3', name: 'grep', arguments: JSON.stringify({ pattern: 'TODO' }) })
+  add('turn/end', { turn: 1, reason: 'aborted' })
+
+  const transcript = parseTranscript(events, { surfaceNodes, projectedBySeq })
+  assert.equal(transcript.closedRounds.length, 1)
+  const round = transcript.closedRounds[0]
+  assert.equal(round.endReason, 'aborted')
+  const ops = round.operations.records
+  assert.equal(ops.length, 3)
+  assert.deepEqual(ops.map(o => [o.displayId, o.name, o.status]), [
+    ['001', 'read', 'ok'],
+    ['002', 'bash', 'error'],
+    ['003', 'grep', 'incomplete'],
+  ])
+  const overview = formatTurnOverview(round)
+  assert.match(overview, /\[001\]/)
+  assert.match(overview, /\[002\].*失败/)
+  assert.match(overview, /\[003\].*结果未记录/)
+  const material = buildCompressionMaterial([round]).join('\n')
+  assert.match(material, /\[001\]/)
+  assert.match(material, /FILE-A-OK/)
+  assert.match(material, /\[002\]/)
+  assert.match(material, /CMD-FAILED-1/)
+  assert.match(material, /\[003\]/)
+  assert.match(material, /grep/)
 })

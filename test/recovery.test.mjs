@@ -84,17 +84,17 @@ test('compression failure preserves old memory and Q&A; the next normal round re
 
   await host.waitMemory('session-fail-1', memory => memory?.coversThroughTurn === 2)
   const retryInput = textOf(compressionCalls[1].messages[1])
-  assert.match(retryInput, /<previous-memory>\n（无；这是第一次形成压缩记忆。）/)
-  assert.match(retryInput, /## 第 1 轮/)
+  assert.match(retryInput, /<previous-memory>\n\(No previous memory.\)/)
+  assert.match(retryInput, /## Turn 1/)
   assert.match(retryInput, /第一轮回答保留。/)
-  assert.equal(retryInput.includes('## 第 2 轮'), false, 'the failed round is retried alone, never merged with the later round')
+  assert.equal(retryInput.includes('## Turn 2'), false, 'the failed round is retried alone, never merged with the later round')
   assert.equal(retryInput.includes('第二轮回答。'), false)
   assert.equal(compressionCalls.length, 3, 'round 2 is a separate task after the round-1 catch-up commits')
   const secondRoundInput = textOf(compressionCalls[2].messages[1])
   assert.match(secondRoundInput, /<previous-memory>\n## 记忆\nMEMORY-2/)
-  assert.match(secondRoundInput, /## 第 2 轮/)
+  assert.match(secondRoundInput, /## Turn 2/)
   assert.match(secondRoundInput, /第二轮回答。/)
-  assert.equal(secondRoundInput.includes('## 第 1 轮'), false)
+  assert.equal(secondRoundInput.includes('## Turn 1'), false)
 
   host.adapter.pending.push({ kind: 'text', text: '第三轮回答。' })
   host.followup(handle.agent, '第三轮问题。')
@@ -279,7 +279,13 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
     useEffect(fn) { effect = fn },
     useState() { return [visible, value => { visible = value }] },
     useRef(value) { return { current: value } },
-    createElement(tag, props, text) { return { tag, props, text } },
+    createElement(tag, props, ...children) { return { tag, props, children } },
+  }
+  const nodeText = node => {
+    if (!node || node.tag === 'style') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(nodeText).join('')
+    return node.children ? nodeText(node.children) : ''
   }
   runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
     window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
@@ -301,13 +307,19 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
     },
     slots: {
       inject(name, mount) {
-        assert.ok(name === 'conversation.composer.dock' || name === 'conversation.view')
+        assert.ok(
+          name === 'conversation.composer.dock'
+          || name === 'conversation.view'
+          || name === 'settings.section'
+          || name === 'settings.section.icon'
+          || name === 'conversation.input.overlay',
+        )
         mount()
       },
       register(options, component) {
         if (options.name === 'conversation.composer.dock' && options.id === 'slim-wait') view = component
         else if (options.name === 'conversation.composer.dock' && options.id === 'slim-failure-notice') failureNotice = component
-        else registeredView = { options, component }
+        else if (options.name === 'conversation.view') registeredView = { options, component }
       },
     },
     connection: { rpc: { async call(channel, method, payload, abort) {
@@ -331,13 +343,13 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   await ctx.plugin(client).await()
   assert.equal(typeof failureNotice, 'function')
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  for (const name of ['connection', 'locale', 'ui-conversation']) {
+  for (const name of ['connection', 'locale', 'ui-conversation', 'ui-settings']) {
     assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-' + name), name)
   }
   assert.equal(registeredView.options.id, 'compression')
   assert.equal(registeredView.options.locale, 'slim')
   assert.equal(typeof registeredView.options.label(), 'string')
-  const render = (sessionId, preset = 'slim', prompt = '') => view({
+  const render = (sessionId, preset = 'slim-standard', prompt = '') => view({
     sessionId, useSession: select => select({ running: true }),
     useProjection: key => key === 'agentPreset' ? preset : [{ turn: 2, prompt }],
   })
@@ -346,10 +358,12 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   await check()
   const notice = render('active')
   assert.equal(notice.props.role, 'status')
-  assert.equal(notice.text, '正在压缩上一轮记忆，完成后自动继续')
+  assert.equal(notice.props.className, 'slim-wait-bar')
+  assert.equal(nodeText(notice), '正在压缩上一轮记忆，完成后自动继续')
+  assert.equal(nodeText(render('active', 'slim')), '正在压缩上一轮记忆，完成后自动继续')
   assert.equal(render('other'), null)
-  assert.equal(render('active', 'ptc'), null)
-  assert.equal(render('active', 'slim', 'question'), null)
+  assert.equal(render('active', 'standard'), null)
+  assert.equal(render('active', 'slim-standard', 'question'), null)
   cleanup()
   assert.equal(signal.aborted, true)
   assert.equal(check, null)
@@ -394,12 +408,12 @@ test('a sent unanswered turn keeps its real question and error, compresses immed
   // The first update was already made at the end of the failed turn.
   // Turn two gets its own update with the previous validated memory.
   const catchup = textOf(compressionCalls[0].messages[1])
-  assert.match(catchup, /## 第 1 轮\n状态：模型或工具执行出错（NETWORK）/)
+  assert.match(catchup, /## Turn 1\nStatus: error \(NETWORK\)/)
   assert.match(catchup, /第一问：中断的问题。/)
-  assert.match(catchup, /本轮没有保存到最终助手回复，不能视为已经回答完成。/)
+  assert.match(catchup, /No final reply recorded. Do not assume completion./)
   const packed = textOf(compressionCalls[1].messages[1])
   assert.match(packed, /<previous-memory>\n## 记忆\nMEMORY-AFTER-RECOVERY/)
-  assert.match(packed, /## 第 2 轮\n状态：正常完成/)
+  assert.match(packed, /## Turn 2\nStatus: completed/)
   assert.match(packed, /恢复后的回答。/)
 })
 

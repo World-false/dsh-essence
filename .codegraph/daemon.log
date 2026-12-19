@@ -445,3 +445,36 @@
 [2026-12-17T20:51:55.418Z] [CodeGraph MCP] Auto-synced 1 file(s) in 12887ms
 [2026-12-17T20:52:28.617Z] [CodeGraph MCP] Auto-synced 2 file(s) in 13884ms
 [2026-12-17T20:53:46.797Z] [CodeGraph MCP] Auto-synced 11 file(s) in 34245ms
+[2026-12-17T21:45:48.305Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T21:45:49.485Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 30488, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T21:45:50.764Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T21:45:50.769Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-17T22:46:13.052Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-17T22:46:14.183Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 29568, v1.6.4). Idle timeout 300000ms.
+[2026-12-17T22:46:15.325Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-17T22:46:15.328Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-18T05:01:46.555Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-18T05:01:47.850Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 8692, v1.6.4). Idle timeout 300000ms.
+[2026-12-18T05:01:48.699Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-18T05:01:48.702Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-18T05:03:12.945Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-18T05:03:14.711Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 18352, v1.6.4). Idle timeout 300000ms.
+[2026-12-18T05:03:15.750Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-18T05:03:15.754Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-18T05:12:24.178Z] [CodeGraph MCP] Auto-synced 1 file(s) in 10509ms
+[2026-12-18T05:13:23.054Z] [CodeGraph MCP] Auto-synced 3 file(s) in 22291ms
+[2026-12-18T05:14:10.867Z] [CodeGraph MCP] Auto-synced 11 file(s) in 29962ms
+[2026-12-18T05:14:58.685Z] [CodeGraph MCP] Auto-synced 8 file(s) in 38318ms
+[2026-12-18T05:16:07.689Z] [CodeGraph MCP] Auto-synced 3 file(s) in 23150ms
+[2026-12-18T07:13:26.217Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-18T07:13:27.063Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 21548, v1.6.4). Idle timeout 300000ms.
+[2026-12-18T07:13:27.597Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-18T07:13:27.601Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-18T07:28:45.402Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-18T07:28:46.478Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 17364, v1.6.4). Idle timeout 300000ms.
+[2026-12-18T07:28:47.175Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-18T07:28:47.178Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.
+[2026-12-18T07:35:22.241Z] [CodeGraph] v1.6.7 is available (this server is running v1.6.4). Update with `codegraph upgrade`.
+[2026-12-18T07:35:23.230Z] [CodeGraph daemon] Listening on \\.\pipe\codegraph-b966676b9889b042 (pid 25624, v1.6.4). Idle timeout 300000ms.
+[2026-12-18T07:35:24.073Z] [CodeGraph MCP] File watcher active for G:\DSH 插件开发\dsh-slim — graph will auto-sync on changes
+[2026-12-18T07:35:24.077Z] [CodeGraph MCP] Query pool: up to 11 worker thread(s) for concurrent reads.

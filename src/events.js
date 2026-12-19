@@ -1,8 +1,8 @@
 const HIDDEN_BLOCKS = new Set(['reasoning', 'tool-call', 'tool-addition', 'tool-removal'])
 
-// This one explicit opt-out belongs to the Slim preset, not to a heuristic
-// for recognizing other extensions or strings that happen to look like dates.
-export function isDisabledClock(message) {
+// Native time-context snapshots are hidden from Slim requests in both modes
+// and are never treated as user dialogue or foreign dialogue replacements.
+export function isTimeContext(message) {
   return message?.role === 'user' && message.source?.kind === 'time-context'
 }
 
@@ -40,23 +40,32 @@ export function safeParseJson(text) {
   }
 }
 
-export function formatResultBlocks(content) {
+export function formatResultBlocks(content, { compression = false } = {}) {
   const parts = []
   for (const block of content ?? []) {
     if (block?.type === 'text') {
       parts.push(block.text)
     } else if (block?.type === 'image') {
       const a = block.attachment ?? {}
+      if (compression) {
+        const details = [a.width && a.height && `${a.width}×${a.height}`, a.name, a.attachmentId || 'no attachmentId', block.offloaded && 'excluded by host']
+        parts.push(`[Image reference: ${details.filter(Boolean).join(', ')}]`)
+        continue
+      }
       const dimensions = a.width && a.height ? `，${a.width}×${a.height}` : ''
       const name = a.name ? `，${a.name}` : ''
       parts.push(`[图片引用${dimensions}${name}：${a.attachmentId ?? '(无 attachmentId)'}${block.offloaded ? '；已被宿主标记为不随请求发送' : ''}]`)
     } else if (block?.type === 'file') {
       const a = block.attachment ?? {}
+      if (compression) {
+        parts.push(`[File reference: ${a.name ?? a.attachmentId ?? 'unknown'}${a.bytes !== undefined ? `, ${a.bytes} bytes` : ''}]`)
+        continue
+      }
       parts.push(`[文件引用：${a.name ?? a.attachmentId ?? '(未知)'}${a.bytes !== undefined ? `，${a.bytes} 字节` : ''}]`)
     } else if (block?.type === 'reasoning') {
       // Reasoning is intentionally never copied into history-query output.
     } else {
-      parts.push(`[${block?.type ?? '未知'} 内容块]`)
+      parts.push(compression ? `[${block?.type ?? 'unknown'} block]` : `[${block?.type ?? '未知'} 内容块]`)
     }
   }
   return parts.join('\n')
@@ -233,6 +242,16 @@ export function buildOperations(round, programToolName = 'run_code') {
   }
 }
 
+export function compressionEndReason(reason) {
+  if (reason?.kind === 'aborted') {
+    const cause = reason.reason?.kind
+    return ['user', 'parent', 'disposed', 'hook'].includes(cause) ? 'aborted by ' + cause : 'aborted'
+  }
+  const code = reason?.error?.code
+  if (reason?.kind === 'error' && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)) return 'error (' + code + ')'
+  return ['completed', 'error', 'max-tokens', 'blocked', 'interrupted', 'forked'].includes(reason?.kind) ? reason.kind : 'unknown'
+}
+
 export function describeEndReason(reason) {
   switch (reason?.kind) {
     case 'completed': return '正常完成'
@@ -351,8 +370,8 @@ export function statsForRound(round) {
 
 export function formatStats(stats, { omitZero = true } = {}) {
   const parts = []
-  if (!omitZero || stats.toolCalls > 0) parts.push(`${stats.toolCalls} 次工具调用`)
-  if (!omitZero || stats.interimReports > 0) parts.push(`${stats.interimReports} 次中途汇报`)
+  if (!omitZero || stats.toolCalls > 0) parts.push(`${stats.toolCalls} tool call(s)`)
+  if (!omitZero || stats.interimReports > 0) parts.push(`${stats.interimReports} progress report(s)`)
   if (parts.length === 0) return ''
-  return `（本轮共 ${parts.join('，')}）`
+  return ` (${parts.join(', ')})`
 }

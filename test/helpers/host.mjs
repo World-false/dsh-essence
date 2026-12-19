@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,12 +7,16 @@ const installDir = process.env.DSH_INSTALL_DIR
   || 'I:/DeepSeek Harness Desktop/resources/app.asar/dsh'
 // DSH_INSTALL_DIR is the @deepseek-ai/dsh package directory in a running
 // profile, but the raw dsh root in a manual test invocation. Resolve both.
-const PKGS = installDir.replaceAll('\\', '/').endsWith('/@deepseek-ai/dsh')
-  ? join(dirname(dirname(installDir)), '@deepseek-ai')
-  : join(installDir, 'node_modules', '@deepseek-ai')
+const PKG_DIRS = installDir.replaceAll('\\', '/').endsWith('/@deepseek-ai/dsh')
+  ? [join(installDir, 'node_modules', '@deepseek-ai'), join(dirname(dirname(installDir)), '@deepseek-ai')]
+  : [join(installDir, 'node_modules', '@deepseek-ai')]
 
 export async function loadPackage(name) {
-  return import(pathToFileURL(join(PKGS, name, 'lib', 'index.js')).href)
+  for (const dir of PKG_DIRS) {
+    const entry = join(dir, name, 'lib', 'index.js')
+    if (existsSync(entry)) return import(pathToFileURL(entry).href)
+  }
+  return import(pathToFileURL(join(PKG_DIRS[0], name, 'lib', 'index.js')).href)
 }
 
 const tempDirectories = []

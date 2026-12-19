@@ -1,6 +1,6 @@
 import { captureEffective } from './effective.js'
 import { collapseDuplicatedSummary, MAX_RECOVERY_LEVELS } from './compression.js'
-import { emptyState, effectiveDigests, historyChangedError, matchesDigest } from './store.js'
+import { computeRangeDigest, emptyState, effectiveDigests, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
 
 function isTurnEndFor(events, seq, turn) {
   if (!Number.isInteger(seq) || seq < 0 || seq >= events.length) return false
@@ -40,6 +40,204 @@ function normalizeSummaryRecord(raw, events, digests) {
   }
 }
 
+export function legacyCompactionFromSegments(compactions, closedRounds = null) {
+  if (!Array.isArray(compactions) || compactions.length !== 1) return null
+  const seg = compactions[0]
+  if (!seg || seg.mode !== 'full') return null
+  if (Array.isArray(closedRounds) && closedRounds.length > 0 && seg.roundEndSeqs?.[0] !== closedRounds[0].endSeq) {
+    return null
+  }
+  if (typeof seg.historyDigest !== 'string' || !seg.historyDigest.startsWith('effective-v1:')) return null
+  return {
+    coversThroughTurn: seg.endTurn,
+    coversThroughSeq: seg.endSeq,
+    summary: seg.summary,
+    historyDigest: seg.historyDigest,
+    updatedAt: seg.updatedAt,
+    generator: seg.generator,
+  }
+}
+
+export function segmentFromLegacyCompaction(legacy, transcript) {
+  if (!legacy) return null
+  const closed = transcript?.closedRounds ?? []
+  const covered = closed.filter(round => round.endSeq <= legacy.coversThroughSeq)
+  const roundEndSeqs = covered.length > 0 ? covered.map(round => round.endSeq) : [legacy.coversThroughSeq]
+  const turnNumbers = covered.length > 0 ? covered.map(round => round.turn) : [legacy.coversThroughTurn]
+  const rangeDigest = covered.length > 0 ? computeRangeDigest(transcript, roundEndSeqs) : null
+  return {
+    id: `legacy:${legacy.coversThroughSeq}`,
+    startTurn: turnNumbers[0],
+    endTurn: legacy.coversThroughTurn,
+    startSeq: roundEndSeqs[0],
+    endSeq: legacy.coversThroughSeq,
+    turnNumbers,
+    roundEndSeqs,
+    rangeDigest,
+    historyDigest: legacy.historyDigest,
+    coversThroughTurn: legacy.coversThroughTurn,
+    coversThroughSeq: legacy.coversThroughSeq,
+    summary: legacy.summary,
+    mode: 'full',
+    generation: 1,
+    updatedAt: legacy.updatedAt,
+    generator: legacy.generator,
+  }
+}
+
+export function getCompactionSegments(state, transcript = null) {
+  if (Array.isArray(state?.compactions) && state.compactions.length > 0) {
+    return state.compactions
+  }
+  if (state?.compaction?.summary?.trim()) {
+    return [segmentFromLegacyCompaction(state.compaction, transcript)]
+  }
+  return []
+}
+
+export function fullCompactionAnchor(state) {
+  let anchor = -1
+  if (Array.isArray(state?.compactions) && state.compactions.length > 0) {
+    for (const seg of state.compactions) {
+      if (seg?.mode === 'full' && Number.isInteger(seg.endSeq) && seg.endSeq > anchor) {
+        anchor = seg.endSeq
+      }
+    }
+    return anchor
+  }
+  return Number.isInteger(state?.compaction?.coversThroughSeq) ? state.compaction.coversThroughSeq : -1
+}
+
+export function isRoundCompacted(state, endSeq, transcript = null) {
+  if (!Number.isInteger(endSeq)) return false
+  if (Array.isArray(state?.compactions) && state.compactions.length > 0) {
+    for (const seg of state.compactions) {
+      if (Array.isArray(seg.roundEndSeqs) && seg.roundEndSeqs.includes(endSeq)) return true
+    }
+    return false
+  }
+  if (state?.compaction?.summary?.trim() && Number.isInteger(state.compaction.coversThroughSeq)) {
+    return endSeq <= state.compaction.coversThroughSeq
+  }
+  return false
+}
+
+export function compactedSeqSet(state, closedRounds = []) {
+  const set = new Set()
+  if (Array.isArray(state?.compactions) && state.compactions.length > 0) {
+    for (const seg of state.compactions) {
+      for (const seq of seg.roundEndSeqs ?? []) set.add(seq)
+    }
+    return set
+  }
+  if (state?.compaction?.summary?.trim() && Number.isInteger(state.compaction.coversThroughSeq)) {
+    for (const round of closedRounds) {
+      if (round.endSeq <= state.compaction.coversThroughSeq) set.add(round.endSeq)
+    }
+  }
+  return set
+}
+
+function isSegmentValid(seg, digests, view) {
+  if (!seg || typeof seg !== 'object' || typeof seg.summary !== 'string' || seg.summary.trim().length === 0) {
+    return false
+  }
+  if (!Array.isArray(seg.roundEndSeqs) || seg.roundEndSeqs.length === 0) return false
+  const transcript = view?.transcript ?? view
+  if (transcript && Array.isArray(transcript.closedRounds)) {
+    if (typeof seg.rangeDigest === 'string' && seg.rangeDigest.startsWith('range-v1:')) {
+      if (!matchesRangeDigest(transcript, seg.roundEndSeqs, seg.rangeDigest)) return false
+      if (seg.mode === 'full' && typeof seg.historyDigest === 'string' && seg.historyDigest.startsWith('effective-v1:')) {
+        if (!matchesDigest(digests, seg.endSeq, seg.historyDigest)) return false
+      }
+      return true
+    }
+    if (typeof seg.historyDigest === 'string' && seg.historyDigest.startsWith('effective-v1:')) {
+      return matchesDigest(digests, seg.endSeq, seg.historyDigest)
+    }
+    return false
+  }
+  if (typeof seg.historyDigest === 'string' && seg.historyDigest.startsWith('effective-v1:')) {
+    return matchesDigest(digests, seg.endSeq, seg.historyDigest)
+  }
+  return typeof seg.rangeDigest === 'string' && seg.rangeDigest.startsWith('range-v1:')
+    && seg.roundEndSeqs.every(seq => digests?.has(seq))
+}
+
+function normalizeSegmentRecord(raw, events, digests, transcript) {
+  if (!raw || typeof raw !== 'object' || typeof raw.summary !== 'string' || raw.summary.trim().length === 0) {
+    return null
+  }
+  const roundEndSeqs = Array.isArray(raw.roundEndSeqs)
+    ? raw.roundEndSeqs.filter(seq => Number.isInteger(seq) && seq >= 0)
+    : []
+  const turnNumbers = Array.isArray(raw.turnNumbers)
+    ? raw.turnNumbers.filter(turn => Number.isInteger(turn) && turn >= 1)
+    : []
+  if (roundEndSeqs.length === 0 || roundEndSeqs.length !== turnNumbers.length) return null
+  for (let i = 0; i < roundEndSeqs.length; i += 1) {
+    if (i > 0 && roundEndSeqs[i] <= roundEndSeqs[i - 1]) return null
+    if (!isTurnEndFor(events, roundEndSeqs[i], turnNumbers[i])) return null
+  }
+  const startTurn = turnNumbers[0]
+  const endTurn = turnNumbers.at(-1)
+  const startSeq = roundEndSeqs[0]
+  const endSeq = roundEndSeqs.at(-1)
+  const mode = raw.mode === 'full' ? 'full' : 'partial'
+  const rangeDigest = typeof raw.rangeDigest === 'string' && raw.rangeDigest.startsWith('range-v1:')
+    ? raw.rangeDigest
+    : null
+  const historyDigest = typeof raw.historyDigest === 'string' && raw.historyDigest.startsWith('effective-v1:')
+    ? raw.historyDigest
+    : null
+  const candidate = {
+    id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : `seg:${startSeq}-${endSeq}`,
+    startTurn,
+    endTurn,
+    startSeq,
+    endSeq,
+    turnNumbers,
+    roundEndSeqs,
+    rangeDigest,
+    historyDigest,
+    coversThroughTurn: endTurn,
+    coversThroughSeq: endSeq,
+    summary: collapseDuplicatedSummary(raw.summary),
+    mode,
+    generation: Number.isInteger(raw.generation) && raw.generation >= 1 ? raw.generation : 1,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+    generator: raw.generator && typeof raw.generator === 'object'
+      ? { provider: String(raw.generator.provider ?? ''), model: String(raw.generator.model ?? '') }
+      : { provider: '', model: '' },
+  }
+  if (!isSegmentValid(candidate, digests, transcript)) return null
+  return candidate
+}
+
+function normalizeCompactions(raw, events, digests, transcript) {
+  if (Array.isArray(raw.compactions) && raw.compactions.length > 0) {
+    const valid = []
+    for (const item of raw.compactions) {
+      const seg = normalizeSegmentRecord(item, events, digests, transcript)
+      if (seg) valid.push(seg)
+    }
+    valid.sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+    const nonOverlapping = []
+    let lastEnd = -1
+    for (const seg of valid) {
+      if (seg.startSeq <= lastEnd) continue
+      nonOverlapping.push(seg)
+      lastEnd = seg.endSeq
+    }
+    return nonOverlapping
+  }
+  const legacy = normalizeSummaryRecord(raw.compaction, events, digests)
+  if (legacy) {
+    return [segmentFromLegacyCompaction(legacy, transcript)]
+  }
+  return []
+}
+
 /**
  * Keep only bounded, content-free compression diagnostics. Coverage is
  * re-derived from the memory/compaction that survived validation above, never
@@ -49,13 +247,16 @@ function normalizeSummaryRecord(raw, events, digests) {
 function normalizeCompression(raw, events, state, digests) {
   const result = { last: null, retry: null }
   if (!raw || typeof raw !== 'object') return result
-  const coveredSeq = Math.max(state.compaction?.coversThroughSeq ?? -1, state.memory?.coversThroughSeq ?? -1)
-  const coveredTurn = state.memory?.coversThroughTurn ?? state.compaction?.coversThroughTurn ?? null
+  const fullThrough = fullCompactionAnchor(state)
+  const coveredSeq = Math.max(fullThrough, state.memory?.coversThroughSeq ?? -1)
+  const coveredTurn = state.memory?.coversThroughTurn
+    ?? (fullThrough >= 0 ? getCompactionSegments(state).find(s => s.mode === 'full' && s.endSeq === fullThrough)?.endTurn ?? state.compaction?.coversThroughTurn ?? null : null)
   const retry = raw.retry
   if (retry && typeof retry === 'object'
     && Number.isInteger(retry.targetSeq) && Number.isInteger(retry.targetTurn)
     && isTurnEndFor(events, retry.targetSeq, retry.targetTurn)
     && retry.targetSeq > coveredSeq
+    && !isRoundCompacted(state, retry.targetSeq)
     && matchesDigest(digests, retry.targetSeq, retry.historyDigest)
     && typeof retry.provider === 'string' && retry.provider.length > 0
     && typeof retry.model === 'string' && retry.model.length > 0
@@ -106,22 +307,23 @@ function normalizeCompression(raw, events, state, digests) {
  * Only a trusted effective input prefix may carry content across restore,
  * rewind or fork. A v1 raw-event digest cannot prove native visibility.
  */
-export function normalizeState(raw, sessionId, events, openRound = null, digests) {
+export function normalizeState(raw, sessionId, events, openRound = null, digests, transcript = null) {
   const state = emptyState(sessionId)
   if (!raw || typeof raw !== 'object' || raw.schema !== 1) return state
 
-  state.compaction = normalizeSummaryRecord(raw.compaction, events, digests)
-  const compactionThrough = state.compaction?.coversThroughSeq ?? -1
+  state.compactions = normalizeCompactions(raw, events, digests, transcript)
+  state.compaction = legacyCompactionFromSegments(state.compactions, transcript?.closedRounds ?? null)
+  const fullThrough = fullCompactionAnchor(state)
 
   const memory = normalizeSummaryRecord(raw.memory, events, digests)
-  if (memory && memory.coversThroughSeq > compactionThrough) {
+  if (memory && memory.coversThroughSeq > fullThrough) {
     state.memory = memory
   }
 
   const archive = raw.archive
   if (archive && typeof archive === 'object'
     && Number.isInteger(archive.throughSeq) && Number.isInteger(archive.throughTurn)
-    && archive.throughSeq > compactionThrough
+    && archive.throughSeq > fullThrough
     && typeof archive.historyDigest === 'string'
     && matchesDigest(digests, archive.throughSeq, archive.historyDigest)
     && isTurnEndFor(events, archive.throughSeq, archive.throughTurn)) {
@@ -146,21 +348,43 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
 
 // Preserve object identity when possible: a mutation can be fenced before
 // publishing the temporary file AND checked after the asynchronous rename.
-function validState(state, digests) {
+function validState(state, digests, view = null) {
   const valid = (item, seq) => !item || matchesDigest(digests, seq, item.historyDigest)
-  const compaction = valid(state.compaction, state.compaction?.coversThroughSeq) ? state.compaction : null
-  const compactionThrough = compaction?.coversThroughSeq ?? -1
+  const rawCompactions = Array.isArray(state.compactions) ? state.compactions : []
+  let compactionsChanged = false
+  const compactions = []
+  for (const seg of rawCompactions) {
+    if (isSegmentValid(seg, digests, view)) compactions.push(seg)
+    else compactionsChanged = true
+  }
+  const finalCompactions = compactionsChanged ? compactions : rawCompactions
+  const transcript = view?.transcript ?? view
+  const legacyCandidate = finalCompactions.length > 0
+    ? legacyCompactionFromSegments(finalCompactions, transcript?.closedRounds ?? null)
+    : (valid(state.compaction, state.compaction?.coversThroughSeq) ? state.compaction : null)
+  const compaction = legacyCandidate && state.compaction
+    && legacyCandidate.coversThroughSeq === state.compaction.coversThroughSeq
+    && legacyCandidate.historyDigest === state.compaction.historyDigest
+    && legacyCandidate.summary === state.compaction.summary
+    ? state.compaction
+    : legacyCandidate
+
+  const fullThrough = finalCompactions.length > 0
+    ? finalCompactions.reduce((max, s) => s.mode === 'full' ? Math.max(max, s.endSeq) : max, -1)
+    : (compaction?.coversThroughSeq ?? -1)
   const rawMemory = valid(state.memory, state.memory?.coversThroughSeq) ? state.memory : null
-  const memory = rawMemory && rawMemory.coversThroughSeq > compactionThrough ? rawMemory : null
+  const memory = rawMemory && rawMemory.coversThroughSeq > fullThrough ? rawMemory : null
   const rawArchive = valid(state.archive, state.archive?.throughSeq) ? state.archive : null
-  const archive = rawArchive && rawArchive.throughSeq > compactionThrough ? rawArchive : null
-  const coveredSeq = Math.max(compactionThrough, memory?.coversThroughSeq ?? -1)
+  const archive = rawArchive && rawArchive.throughSeq > fullThrough ? rawArchive : null
+  const coveredSeq = Math.max(fullThrough, memory?.coversThroughSeq ?? -1)
+  const compactedSeqs = new Set()
+  for (const seg of finalCompactions) for (const seq of seg.roundEndSeqs ?? []) compactedSeqs.add(seq)
   const last = valid(state.compression.last, state.compression.last?.targetSeq) ? state.compression.last : null
   const rawRetry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
-  const retry = rawRetry && rawRetry.targetSeq > coveredSeq ? rawRetry : null
-  if (compaction === state.compaction && memory === state.memory && archive === state.archive &&
+  const retry = rawRetry && rawRetry.targetSeq > coveredSeq && !compactedSeqs.has(rawRetry.targetSeq) ? rawRetry : null
+  if (!compactionsChanged && compaction === state.compaction && memory === state.memory && archive === state.archive &&
       last === state.compression.last && retry === state.compression.retry) return state
-  return { ...state, compaction, memory, archive, compression: { last, retry } }
+  return { ...state, compactions: finalCompactions, compaction, memory, archive, compression: { last, retry } }
 }
 
 export function makeController({ agent, session, store, config, logger, state, rejectedMemorySeq }) {
@@ -170,6 +394,8 @@ export function makeController({ agent, session, store, config, logger, state, r
     lock: Promise.resolve(),
     compacting: null,
     activeAbort: null,
+    pendingPreviews: new Map(),
+    activePreviewJobs: new Map(),
     worker: {
       running: null, queue: [], current: null, input: null, abort: null,
       lastError: null, lastFailureAt: 0,
@@ -177,13 +403,13 @@ export function makeController({ agent, session, store, config, logger, state, r
     view() { return captureEffective(session, config.programToolName) },
     digests(view = ctl.view()) { return effectiveDigests(view) },
 
-    rebase(candidate, digests, coldThrough) {
-      const checked = validState(candidate, digests)
+    rebase(candidate, digests, coldThrough, view = null) {
+      const checked = validState(candidate, digests, view)
       const through = candidate.memory?.coversThroughSeq ?? coldThrough
-      const compactionThrough = checked.compaction?.coversThroughSeq ?? -1
-      if (checked.memory || !Number.isSafeInteger(through) || through <= compactionThrough) return checked
+      const fullThrough = fullCompactionAnchor(checked)
+      if (checked.memory || !Number.isSafeInteger(through) || through <= fullThrough) return checked
       const checkpoint = ctl.history?.checkpoint(digests, through)
-      if (!checkpoint || checkpoint.coversThroughSeq <= compactionThrough) return checked
+      if (!checkpoint || checkpoint.coversThroughSeq <= fullThrough) return checked
       return { ...checked, memory: checkpoint }
     },
 
@@ -195,8 +421,8 @@ export function makeController({ agent, session, store, config, logger, state, r
       if (input && !matchesDigest(digests, input.targetSeq, input.historyDigest)) {
         ctl.worker.abort?.abort(historyChangedError())
       }
-      ctl.history?.reconcile(digests)
-      const next = ctl.rebase(ctl.state, digests, rejectedMemorySeq)
+      ctl.history?.reconcile(digests, view)
+      const next = ctl.rebase(ctl.state, digests, rejectedMemorySeq, view)
       if (ctl.history) rejectedMemorySeq = undefined
       if (next !== ctl.state) {
         ctl.state = next
@@ -209,26 +435,42 @@ export function makeController({ agent, session, store, config, logger, state, r
       return ctl.state
     },
 
-    async mutate(fn, signal) {
+    async mutate(fn, signal, options = {}) {
+      const atomicGuard = typeof options?.atomicGuard === 'function' ? options.atomicGuard : null
+      const staleError = () => {
+        if (typeof options?.staleError === 'function') return options.staleError()
+        return options?.staleError ?? historyChangedError()
+      }
       const run = ctl.lock.catch(() => {}).then(async () => {
         const skipped = () => ({ changed: false, state: ctl.state, skipped: 'disposed' })
         if (ctl.disposed) return skipped()
         const proposed = await fn(ctl.state)
         if (proposed === ctl.state) return { changed: false, state: ctl.state }
-        let current = ctl.rebase(proposed, ctl.digests())
+        const view0 = ctl.view()
+        if (atomicGuard && !atomicGuard(view0, proposed)) throw staleError()
+        let current = ctl.rebase(proposed, ctl.digests(view0), undefined, view0)
+        if (atomicGuard && current !== proposed) throw staleError()
         for (;;) {
           // save(false) means the atomic write was fenced immediately before
           // rename; an invalid input must never be made visible in memory.
-          const published = await store.save(session.id, current,
-            () => !ctl.disposed && !signal?.aborted && validState(current, ctl.digests()) === current)
+          const published = await store.save(session.id, current, () => {
+            if (ctl.disposed || signal?.aborted) return false
+            const liveView = ctl.view()
+            if (validState(current, ctl.digests(liveView), liveView) !== current) return false
+            if (atomicGuard && !atomicGuard(liveView, current)) return false
+            return true
+          })
           if (ctl.disposed) return skipped()
           if (published === false) signal?.throwIfAborted()
-          const checked = ctl.rebase(current, ctl.digests())
+          const liveView = ctl.view()
+          if (atomicGuard && !atomicGuard(liveView, current)) throw staleError()
+          const checked = ctl.rebase(current, ctl.digests(liveView), undefined, liveView)
           if (checked === current) {
-            if (published === false) throw historyChangedError()
+            if (published === false) throw atomicGuard ? staleError() : historyChangedError()
             ctl.state = checked
             return { changed: true, state: checked }
           }
+          if (atomicGuard) throw staleError()
           // Effective history changed across I/O. Remove invalid fields and
           // persist the clean value before releasing the writer lock. Each pass
           // only drops fields, so this cannot cycle.

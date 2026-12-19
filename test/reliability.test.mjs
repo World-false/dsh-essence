@@ -26,7 +26,7 @@ function promptText(options) {
   return textOf(options.messages[1])
 }
 function roundsIn(options) {
-  return [...promptText(options).matchAll(/^## 第 (\d+) 轮$/gm)].map(match => Number(match[1]))
+  return [...promptText(options).matchAll(/^## Turn (\d+)$/gm)].map(match => Number(match[1]))
 }
 function mainCalls(host) {
   return host.adapter.calls.filter(call => call.purpose !== 'compaction')
@@ -121,14 +121,14 @@ test('a failed later batch preserves prior coverage and restarts from the commit
   const original = structuredClone(ctl.state.memory)
   await maybeStartCatchup(ctl)
   assert.equal(calls.length, 3)
-  assert.match(promptText(calls[2]), /本批 第 2\//)
+  assert.match(promptText(calls[2]), /Batch 2\//)
   assert.deepEqual(ctl.state.memory, original)
   assert.equal(ctl.state.compression.last.coveredThroughTurn, 1)
   assert.equal(ctl.state.compression.last.targetTurn, 2)
   const resumed = restart(() => 'stop')
   await maybeStartCatchup(resumed)
   assert.equal(calls[3].maxTokens, 8192)
-  assert.match(promptText(calls[3]), /本批 第 1\//)
+  assert.match(promptText(calls[3]), /Batch 1\//)
   assert.match(promptText(calls[3]), /<previous-memory>\n## Memory\nsaved\n<\/previous-memory>/)
   assert.doesNotMatch(promptText(calls[3]), /PARTIAL-SECRET/)
   assert.equal(resumed.state.memory.coversThroughTurn, 2)
@@ -322,13 +322,13 @@ test('after a failed first compression and its retry, already queued later turns
   await host.waitMemory('session-queue-failure-1', memory => memory?.coversThroughTurn === 3)
 
   assert.deepEqual(compressions.map(call => call.rounds), [[1], [1], [1], [2], [3]])
-  assert.match(promptText(compressions[2].options), /<previous-memory>\n（无；这是第一次形成压缩记忆。）\n<\/previous-memory>/)
-  assert.equal(promptText(compressions[2].options).includes('## 第 2 轮'), false)
+  assert.match(promptText(compressions[2].options), /<previous-memory>\n\(No previous memory.\)\n<\/previous-memory>/)
+  assert.equal(promptText(compressions[2].options).includes('## Turn 2'), false)
   assert.match(promptText(compressions[3].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
-  assert.match(promptText(compressions[3].options), /## 第 2 轮/)
-  assert.equal(promptText(compressions[3].options).includes('## 第 1 轮'), false)
+  assert.match(promptText(compressions[3].options), /## Turn 2/)
+  assert.equal(promptText(compressions[3].options).includes('## Turn 1'), false)
   assert.match(promptText(compressions[4].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
-  assert.match(promptText(compressions[4].options), /## 第 3 轮/)
+  assert.match(promptText(compressions[4].options), /## Turn 3/)
 
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
   host.followup(handle.agent, 'QUESTION-4')
@@ -352,7 +352,7 @@ test('overflow from an irreducibly huge current user input does not archive old 
   t.after(async () => { await host.dispose() })
   host.adapter.compressionHandler = async (options) => {
     // Large inputs span batches. Only the first fragment has the body heading.
-    const turn = /\[新增记录 · 第 (\d+) 轮/.exec(promptText(options))[1]
+    const turn = /\[New records · Turn (\d+)/.exec(promptText(options))[1]
     return { kind: 'text', text: `## 记忆\nGUARD-${turn}` }
   }
   const handle = await host.ctx.agents.create({ sessionId: 'session-overflow-unfixable-1', agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -522,7 +522,7 @@ test('CONTEXT_WINDOW_EXCEEDED persists bounded retry plan, stops on exhaustion w
   host.adapter.compressionHandler = async options => {
     const prompt = textOf(options.messages[1])
     compCalls.push(prompt)
-    if (prompt.includes('## 第 1 轮') && !prompt.includes('OVERFLOW_TURN_2')) {
+    if (prompt.includes('## Turn 1') && !prompt.includes('OVERFLOW_TURN_2')) {
       return { kind: 'text', text: '## 记忆\nVALID-TURN-1-MEMORY' }
     }
     return { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'prompt exceeds compressor window' } }

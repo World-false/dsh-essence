@@ -1,11 +1,23 @@
-// Real isolated DSH integration smoke: sdk-preset profile + real Slim preset
-// declaration + recording fake model adapter. This does not touch the user's
-// profile or installation. Run with the DSH Electron executable as Node.
+// Real isolated DSH SDK dual-mode integration test:
+// Installs dsh-slim ONCE into an isolated sdk-preset profile (without altering
+// native presets or the default preset) and verifies in ONE running real DSH
+// SDK host:
+//   1. Preset registry lists native ptc & standard plus slim (slim-ptc) & slim-standard (slim-标准).
+//   2. slim (slim-ptc) vs native ptc: exact PTC toolset (['run_code']), PTC history
+//      lookup inside run_code, time-context hidden, 1 compression/turn.
+//   3. slim-standard (slim-标准) vs native standard: exact standard toolset + direct
+//      read_chat_turn/read_tool_call (no run_code), direct tool calls & history lookup,
+//      time-context hidden in both Slim modes, 10-layer order, /compact, 1 compression/turn.
+//   4. Coexistence in the SAME host: concurrent slim + slim-standard + ptc + standard
+//      sessions with zero duplicate labels/controllers/compressions, plus repeated
+//      blank-session switching across all four presets.
+//   5. Cold restart in a fresh SDK process resuming both legacy slim and slim-standard sessions.
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 
 const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -16,12 +28,13 @@ const FAKE_NAME = 'dsh-slim-test-fake'
 
 const fakeIndex = [
   "import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'",
+  "import { createServer } from 'node:http'",
   "import { dirname } from 'node:path'",
-  "import { LlmAdapter } from '@deepseek-ai/dsh-llm'",
+  "import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'",
   "import { defineTool } from '@deepseek-ai/dsh-tools'",
   '',
   "export const name = 'dsh-slim-test-fake'",
-  "export const inject = ['llm', 'tools']",
+  "export const inject = ['llm', 'tools', 'agents', 'agentPresets', 'commands']",
   '',
   'function chunksFor(text) {',
   '  return [',
@@ -32,12 +45,12 @@ const fakeIndex = [
   "    { type: 'finish', reason: { kind: 'stop' } },",
   '  ]',
   '}',
-  'function toolChunks(id, args) {',
+  'function toolChunks(id, name, args) {',
   '  const json = JSON.stringify(args)',
   '  return [',
   "    { type: 'block-start', index: 0, blockType: 'tool-call' },",
-  "    { type: 'tool-call-delta', index: 0, id, name: 'run_code', argumentsDelta: json },",
-  "    { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'run_code', arguments: json } },",
+  "    { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: json },",
+  "    { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: json } },",
   "    { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } },",
   "    { type: 'finish', reason: { kind: 'tool-calls' } },",
   '  ]',
@@ -46,8 +59,13 @@ const fakeIndex = [
   '  constructor(config) {',
   '    super()',
   '    this.config = config',
-  '    this.main = 0',
-  '    this.compression = 0',
+  '    this.queues = new Map()',
+  '    this.compressionBySession = new Map()',
+  '  }',
+  '  enqueue(sessionId, steps) {',
+  '    const list = this.queues.get(sessionId) ?? []',
+  '    list.push(...steps)',
+  '    this.queues.set(sessionId, list)',
   '  }',
   '  async *stream(options) {',
   '    appendFileSync(this.config.capture, JSON.stringify({',
@@ -55,59 +73,35 @@ const fakeIndex = [
   '      messages: options.messages, tools: options.tools ?? [], toolHistory: options.toolHistory ?? null, maxTokens: options.maxTokens ?? null,',
   '    }) + "\\n")',
   "    if (options.purpose === 'compaction') {",
-  '      this.compression += 1',
-  '      if (this.compression === 1) await new Promise(resolve => setTimeout(resolve, 800))',
-  "      yield* chunksFor('## 记忆\\nSDK-MEMORY-' + this.compression)",
+  "      const sid = options.sessionId || 'unknown'",
+  "      const isActive = options.messages?.[1]?.source?.kind === 'slim-active-compaction'",
+  '      const count = (this.compressionBySession.get(sid) ?? 0) + 1',
+  '      this.compressionBySession.set(sid, count)',
+  '      if (isActive) {',
+  "        yield* chunksFor('## Historical Summary\\nSDK-ACTIVE-' + sid + '-' + count)",
+  '        return',
+  '      }',
+  "      yield* chunksFor('## Memory\\nSDK-MEMORY-' + sid + '-' + count)",
   '      return',
   '    }',
   '    if (options.purpose !== undefined) {',
   "      yield* chunksFor('auxiliary')",
   '      return',
   '    }',
-  '    this.main += 1',
-  '    if (this.config.mode === "ptc") {',
-  '      if (this.main === 1) {',
-  "        yield* toolChunks('ptc-call-1', { code: \"const r = await tools.probe_echo({ text: 'hello-sdk-ptc' }); inspect(r);\", description: 'Call probe_echo in PTC' })",
-  '        return',
-  '      }',
-  "      yield* chunksFor('SDK-PTC-FINAL')",
+  '    const list = this.queues.get(options.sessionId) ?? []',
+  '    const step = list.shift() ?? { text: "DEFAULT-REPLY" }',
+  '    if (step.tool) {',
+  '      yield* toolChunks(step.tool.id, step.tool.name, step.tool.args)',
   '      return',
   '    }',
-  '    if (this.main === 1) {',
-  "      yield* toolChunks('slim-call-1', { code: \"const r = await tools.probe_echo({ text: 'hello-sdk-slim' }); inspect(r);\", description: 'Call probe_echo inside Slim PTC' })",
-  '      return',
-  '    }',
-  '    if (this.main === 2) {',
-  "      yield* chunksFor('SDK-SLIM-FIRST-FINAL')",
-  '      return',
-  '    }',
-  '    if (this.main === 3) {',
-  "      yield* toolChunks('slim-history-turn', { code: \"const r = await tools.read_chat_turn({ turn: 1 }); inspect(r);\", description: 'Inspect round one history' })",
-  '      return',
-  '    }',
-  '    if (this.main === 4) {',
-  "      yield* toolChunks('slim-history-tool', { code: \"const r = await tools.read_tool_call({ turn: 1, call: '001' }); inspect(r);\", description: 'Inspect call 001 details' })",
-  '      return',
-  '    }',
-  '    if (this.main === 5) {',
-  "      yield* toolChunks('slim-history-catalog', { code: \"const r = await tools.read_chat_turn({ turn: 1, mode: 'tools' }); inspect(r);\", description: 'Find a prior operation in the tool catalog' })",
-  '      return',
-  '    }',
-  '    if (this.main === 6) {',
-  "      yield* toolChunks('slim-history-result', { code: \"const r = await tools.read_tool_call({ turn: 1, call: 'P1', mode: 'result' }); inspect(r);\", description: 'Read only the prior program output' })",
-  '      return',
-  '    }',
-  '    if (this.main === 7) {',
-  "      yield* toolChunks('slim-history-list', { code: \"const r = await tools.read_chat_turn({ mode: 'list' }); inspect(r.text);\", description: 'List session turns without a turn number' })",
-  '      return',
-  '    }',
-  "    yield* chunksFor('SDK-SLIM-SECOND-FINAL: history checked.')",
+  '    yield* chunksFor(step.text)',
   '  }',
   '}',
   'export function apply(ctx, config) {',
   '  mkdirSync(dirname(config.capture), { recursive: true })',
-  '  writeFileSync(config.capture, "")',
-  "  ctx.llm.registerAdapter([config.provider], new ScriptedAdapter(config))",
+  '  if (!config.appendCapture) writeFileSync(config.capture, "")',
+  '  const adapter = new ScriptedAdapter(config)',
+  '  ctx.llm.registerAdapter([config.provider], adapter)',
   '  ctx.tools.register(defineTool({',
   "    name: 'probe_echo',",
   "    description: 'Echo supplied text.',",
@@ -115,6 +109,92 @@ const fakeIndex = [
   "    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },",
   '    async execute(args) { return `echo:${args.text}` },',
   '  }))',
+  '  const handles = new Map()',
+  '  const readBody = req => new Promise((res, rej) => {',
+  "    let s = ''; req.on('data', c => { s += c }); req.on('end', () => { try { res(s ? JSON.parse(s) : {}) } catch (e) { rej(e) } }); req.on('error', rej)",
+  '  })',
+  '  const server = createServer(async (req, res) => {',
+  '    try {',
+  '      const body = await readBody(req)',
+  "      let out = { ok: true }",
+  "      if (req.url === '/presets') {",
+  '        const list = await ctx.agentPresets.list()',
+  '        out = { ok: true, presets: list.map(p => ({ id: p.id, name: p.name, order: p.order })) }',
+  "      } else if (req.url === '/create') {",
+  '        const { sessionId, preset } = body',
+  '        const handle = await ctx.agents.create({',
+  '          sessionId,',
+  "          agentOptions: { provider: config.provider, model: 'probe-model' },",
+  '          setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, preset) },',
+  '        })',
+  '        handles.set(sessionId, handle)',
+  '        out = {',
+  '          ok: true,',
+  '          composed: ctx.agentPresets.composedPreset(handle.agent.ctx),',
+  '          tools: ctx.tools.getAll(handle.agent).map(t => t.name).sort(),',
+  "          ownDerive: Object.hasOwn(handle.agent.session, 'deriveMessages'),",
+  '        }',
+  "      } else if (req.url === '/select') {",
+  '        const { sessionId, preset } = body',
+  '        const handle = handles.get(sessionId)',
+  '        const selected = await ctx.agentPresets.select(handle.agent, preset)',
+  '        out = {',
+  '          ok: true,',
+  '          selected,',
+  '          composed: ctx.agentPresets.composedPreset(handle.agent.ctx),',
+  '          tools: ctx.tools.getAll(handle.agent).map(t => t.name).sort(),',
+  "          ownDerive: Object.hasOwn(handle.agent.session, 'deriveMessages'),",
+  '        }',
+  "      } else if (req.url === '/turn') {",
+  '        const { sessionId, prompt, steps } = body',
+  '        const handle = handles.get(sessionId)',
+  '        adapter.enqueue(sessionId, steps)',
+  "        handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))",
+  '        await handle.agent.whenIdle()',
+  '        out = { ok: true }',
+  "      } else if (req.url === '/compact') {",
+  '        const { sessionId } = body',
+  '        const handle = handles.get(sessionId)',
+  "        const result = await ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)",
+  '        out = { ok: true, result }',
+  "      } else if (req.url === '/resume') {",
+  '        const { sessionId } = body',
+  '        const handle = await ctx.agents.resume({',
+  '          resumeSessionId: sessionId,',
+  "          agentOptions: { provider: config.provider, model: 'probe-model' },",
+  '          setup: async (agentCtx, agent) => {',
+  '            await ctx.agentPresets.mount(agentCtx, ctx.agentPresets.presetForSession(agent.session) ?? undefined)',
+  '          },',
+  '        })',
+  '        handles.set(sessionId, handle)',
+  '        out = {',
+  '          ok: true,',
+  '          recorded: ctx.agentPresets.presetForSession(handle.agent.session),',
+  '          composed: ctx.agentPresets.composedPreset(handle.agent.ctx),',
+  '          tools: ctx.tools.getAll(handle.agent).map(t => t.name).sort(),',
+  "          ownDerive: Object.hasOwn(handle.agent.session, 'deriveMessages'),",
+  '        }',
+  "      } else if (req.url === '/dispose-all') {",
+  '        for (const h of handles.values()) await h.dispose().catch(() => {})',
+  '        handles.clear()',
+  '        out = { ok: true }',
+  '      }',
+  "      res.writeHead(200, { 'content-type': 'application/json' })",
+  '      res.end(JSON.stringify(out))',
+  '    } catch (error) {',
+  "      res.writeHead(500, { 'content-type': 'application/json' })",
+  '      res.end(JSON.stringify({ ok: false, error: String(error?.stack || error) }))',
+  '    }',
+  '  })',
+  "  server.listen(0, '127.0.0.1', () => {",
+  '    const { port } = server.address()',
+  '    writeFileSync(config.portFile, String(port))',
+  '  })',
+  '  ctx.on("dispose", async () => {',
+  '    for (const h of handles.values()) await h.dispose().catch(() => {})',
+  '    handles.clear()',
+  '    server.close()',
+  '  })',
   '}',
 ].join('\n')
 
@@ -133,14 +213,15 @@ function cleanEnv(root) {
   return env
 }
 
-function setupProfile(root, mode) {
+function setupDualProfile(root) {
   const env = cleanEnv(root)
   const work = join(root, 'work')
   mkdirSync(work, { recursive: true })
+  writeFileSync(join(work, 'AGENTS.md'), '# Project Rules\nFollow strict Slim 10-layer ordering.\n')
   mkdirSync(join(root, 'user'), { recursive: true })
   const init = spawnSync(ELECTRON, [DSH_BIN, '--profile', 'sdk-preset', '--help'], { cwd: work, env, encoding: 'utf8', timeout: 60000 })
   if (init.status !== 0) throw new Error(`isolated sdk-preset profile init failed (${init.status}): ${init.stderr}\n${init.stdout}`)
-  const profile = `slim-it-${mode}`
+  const profile = 'slim-it-dual'
   const source = join(env.DSH_HOME, 'profiles', 'sdk-preset')
   const destination = join(env.DSH_HOME, 'profiles', profile)
   cpSync(source, destination, { recursive: true })
@@ -153,6 +234,7 @@ function setupProfile(root, mode) {
   const fake = join(root, 'fake-bundle')
   mkdirSync(fake, { recursive: true })
   const capture = join(root, 'captured.jsonl')
+  const portFile = join(root, 'control.port')
   writeFileSync(join(fake, 'package.json'), JSON.stringify({
     name: FAKE_NAME,
     version: '0.0.0',
@@ -163,21 +245,26 @@ function setupProfile(root, mode) {
     dsh: { bundle: { patch: './cordis.patch.yml' } },
     peerDependencies: { '@deepseek-ai/dsh-llm': '*', '@deepseek-ai/dsh-tools': '*' },
   }, null, 2))
+  // Notice: we do NOT touch agent-preset-registry default! Both slim and slim-standard
+  // are contributed purely by dsh-slim/cordis.patch.yml alongside native ptc & standard.
   writeFileSync(join(fake, 'cordis.patch.yml'), [
     '- insert:',
     '    - id: slim-test-fake',
     `      name: ${FAKE_NAME}`,
     '      config:',
     `        capture: ${JSON.stringify(capture.replaceAll('\\', '/'))}`,
+    `        portFile: ${JSON.stringify(portFile.replaceAll('\\', '/'))}`,
     '        provider: probe-fake',
-    `        mode: ${mode}`,
+    '        appendCapture: true',
     '- id: agent-default-model',
     '  config:',
     '    provider: probe-fake',
     '    model: probe-model',
     '',
   ].join('\n'))
-  writeFileSync(join(fake, 'index.js'), fakeIndex)
+  const sdkResolve = createRequire(join(INSTALL_PACKAGE, 'package.json'))
+  writeFileSync(join(fake, 'index.js'), fakeIndex.replace(/from '(@deepseek-ai\/dsh-[\w-]+)'/g,
+    (_, name) => 'from ' + JSON.stringify(pathToFileURL(sdkResolve.resolve(name)).href)))
   cpSync(fake, join(modules, FAKE_NAME), { recursive: true })
   const pkgPath = join(destination, 'package.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
@@ -188,24 +275,13 @@ function setupProfile(root, mode) {
   pkg.dependencies['dsh-slim'] = `link:${PROJECT}`
   pkg.dependencies[FAKE_NAME] = `link:${fake}`
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2))
-  const patchPath = join(destination, 'cordis.patch.yml')
-  const patch = [
-    '- id: agent-preset-registry',
-    '  config:',
-    `    default: ${mode === 'slim' ? 'slim' : 'ptc'}`,
-    '',
-  ].join('\n')
-  writeFileSync(patchPath, patch)
-  if (!existsSync(patchPath)) throw new Error(`profile patch was not written: ${patchPath}`)
-  if (!existsSync(join(destination, 'cordis.yml'))) {
-    // The --help bootstrap may create only package.json/pnpm-workspace.yaml;
-    // DSH accepts a profile without a local cordis.yml (it composes bundles +
-    // cordis.patch.yml). A missing cordis.yml is therefore fine.
-  }
-  return { env, work, profile, capture }
+  return { env, work, profile, capture, portFile }
 }
 
-function runSdk(profileInfo) {
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+async function startSdkHost(profileInfo) {
+  if (existsSync(profileInfo.portFile)) rmSync(profileInfo.portFile, { force: true })
   const child = spawn(ELECTRON, [DSH_BIN, '--profile', profileInfo.profile], {
     cwd: profileInfo.work,
     env: profileInfo.env,
@@ -218,268 +294,348 @@ function runSdk(profileInfo) {
   let buffer = ''
   let nextId = 1
   const pending = new Map()
-  const statusListeners = []
-  const notifications = []
-  const rawLines = []
   child.stdout.on('data', (chunk) => {
     buffer += chunk
     for (;;) {
-      const newline = buffer.indexOf('\n')
-      if (newline < 0) break
-      const line = buffer.slice(0, newline).trim()
-      buffer = buffer.slice(newline + 1)
+      const nl = buffer.indexOf('\n')
+      if (nl < 0) break
+      const line = buffer.slice(0, nl).trim()
+      buffer = buffer.slice(nl + 1)
       if (!line) continue
-      let message
-      try { message = JSON.parse(line) } catch { rawLines.push(line); continue }
-      if (message.id !== undefined && message.method === undefined) {
-        const slot = pending.get(message.id)
+      let msg
+      try { msg = JSON.parse(line) } catch { continue }
+      if (msg.id !== undefined && msg.method === undefined) {
+        const slot = pending.get(msg.id)
         if (!slot) continue
-        pending.delete(message.id)
-        if (message.error) slot.reject(new Error(`${message.error.code}: ${message.error.message}`))
-        else slot.resolve(message.result)
-      } else if (message.method === 'session.status') {
-        for (const listener of statusListeners) listener(message.params)
-      } else if (message.method !== undefined) {
-        notifications.push(message)
+        pending.delete(msg.id)
+        if (msg.error) slot.reject(new Error(`${msg.error.code}: ${msg.error.message}`))
+        else slot.resolve(msg.result)
       }
     }
   })
-  child.on('exit', (code, signal) => {
-    for (const slot of pending.values()) slot.reject(new Error(`dsh exited before response: code=${code} signal=${signal}`))
-    pending.clear()
-  })
-  const request = (method, params) => {
+  const rpc = (method, params) => new Promise((res, rej) => {
     const id = nextId++
-    return new Promise((resolveRequest, rejectRequest) => {
-      pending.set(id, { resolve: resolveRequest, reject: rejectRequest })
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
-    })
+    pending.set(id, { resolve: res, reject: rej })
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+  })
+  await rpc('initialize', { cwd: profileInfo.work, provider: 'probe-fake', model: 'probe-model' })
+  const started = Date.now()
+  while (!existsSync(profileInfo.portFile)) {
+    if (Date.now() - started > 15000) throw new Error(`control port file never appeared; stderr:\n${stderr}`)
+    await sleep(30)
   }
-  const sleep = ms => new Promise(resolveSleep => setTimeout(resolveSleep, ms))
-  const timeout = (ms, label) => new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), ms))
-  const waitIdle = async (sessionId, afterPrompt) => {
-    let running = false
-    let done
-    const idle = new Promise(resolveIdle => { done = resolveIdle })
-    const listener = (payload) => {
-      if (payload.sessionId !== sessionId) return
-      if (payload.status === 'running') running = true
-      else if (payload.status === 'idle' && running) done()
-    }
-    statusListeners.push(listener)
-    await afterPrompt()
-    await Promise.race([idle, timeout(30000, 'session idle')])
-    statusListeners.splice(statusListeners.indexOf(listener), 1)
+  const port = Number(readFileSync(profileInfo.portFile, 'utf8').trim())
+  const api = async (path, body) => {
+    const resp = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const data = await resp.json()
+    if (!resp.ok || !data.ok) throw new Error(`${path} failed: ${data.error || resp.status}`)
+    return data
   }
   const readCapture = () => {
-    try {
-      return readFileSync(profileInfo.capture, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
-    } catch {
-      return []
-    }
+    try { return readFileSync(profileInfo.capture, 'utf8').split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l)) }
+    catch { return [] }
   }
-  const waitForCapture = async (purpose, count) => {
-    const started = Date.now()
-    while (Date.now() - started < 10000) {
-      const records = readCapture()
-      if (records.filter(record => record.purpose === purpose).length >= count) return
+  const waitCapture = async (pred, label) => {
+    const t0 = Date.now()
+    while (Date.now() - t0 < 15000) {
+      if (pred(readCapture())) return
       await sleep(30)
     }
-    throw new Error(`capture did not reach ${count} ${purpose} calls`)
+    throw new Error(`timed out waiting for capture: ${label}`)
   }
-  const sessionId = `sdk-slim-it-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  return { child, request, sleep, timeout, waitIdle, readCapture, waitForCapture, sessionId, getStderr: () => stderr, notifications, rawLines }
-}
-
-async function runMode(root, mode) {
-  const profileInfo = setupProfile(root, mode)
-  const sdk = runSdk(profileInfo)
-  let failure
-  try {
-    await Promise.race([
-      sdk.request('initialize', { cwd: profileInfo.work, provider: 'probe-fake', model: 'probe-model' }),
-      sdk.timeout(30000, 'initialize'),
-    ])
-    await sdk.waitIdle(sdk.sessionId, async () => {
-      await sdk.request('session/prompt', {
-        sessionId: sdk.sessionId,
-        contentBlocks: [{ type: 'text', text: '请完成第一轮：先调用工具，然后给出最终答复。' }],
-      })
-    })
-    if (mode === 'slim') {
-      await sdk.waitForCapture('compaction', 1)
-      // Submit immediately, while the first compression is still in flight.
-      await sdk.waitIdle(sdk.sessionId, async () => {
-        await sdk.request('session/prompt', {
-          sessionId: sdk.sessionId,
-          contentBlocks: [{ type: 'text', text: '请找回第一轮内部调用的准确记录。' }],
-        })
-      })
-      await sdk.waitForCapture('compaction', 2)
-      await sdk.sleep(150)
-    }
-    await sdk.request('shutdown', undefined).catch(() => {})
-    await sdk.sleep(300)
-    return { records: sdk.readCapture(), stderr: sdk.getStderr() }
-  } catch (error) {
-    failure = error
-    return { error, records: sdk.readCapture(), stderr: sdk.getStderr() }
-  } finally {
-    if (failure) console.error(`[integration ${mode} failure]`, failure, '\nrecent stderr:\n', sdk.getStderr(), '\nraw stdout lines:\n', sdk.rawLines.slice(-30).join('\n'), '\nnotifications:\n', JSON.stringify(sdk.notifications.slice(-14), null, 2))
-    if (sdk.child.exitCode === null) {
-      const exited = new Promise(resolveExit => sdk.child.once('exit', resolveExit))
-      if (!sdk.child.killed) sdk.child.kill()
-      await Promise.race([exited, sdk.sleep(2000)])
+  const stop = async () => {
+    await api('/dispose-all', {}).catch(() => {})
+    await rpc('shutdown', undefined).catch(() => {})
+    await sleep(200)
+    if (child.exitCode === null) {
+      const exited = new Promise(r => child.once('exit', r))
+      if (!child.killed) child.kill()
+      await Promise.race([exited, sleep(2000)])
     }
   }
-}
-
-const keep = process.argv.includes('--keep')
-// Windows tmpdir() may spell the temp directory with an 8.3 short name. DSH's
-// linked-plugin resolution compares real paths, so canonicalize before linking.
-const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-slim-sdk-')))
-try {
-  const slim = await runMode(root, 'slim')
-  if (slim.error) throw slim.error
-  const ptc = await runMode(root, 'ptc')
-  if (ptc.error) throw ptc.error
-  assertSlimCapture(slim.records)
-  assertPtcCapture(ptc.records)
-  console.log(JSON.stringify({
-    ok: true,
-    root: keep ? root : undefined,
-    slim: {
-      mainCalls: slim.records.filter(record => record.purpose === null).length,
-      compressionCalls: slim.records.filter(record => record.purpose === 'compaction').length,
-      preset: 'slim',
-      realPtcToolNames: [...new Set(slim.records.filter(record => record.purpose === null).flatMap(record => record.tools.map(tool => tool.name)))],
-    },
-    ptc: {
-      mainCalls: ptc.records.filter(record => record.purpose === null).length,
-      compressionCalls: ptc.records.filter(record => record.purpose === 'compaction').length,
-      preset: 'ptc',
-    },
-  }, null, 2))
-} finally {
-  if (!keep) {
-    await new Promise(resolveWait => setTimeout(resolveWait, 300))
-    let cleanupError
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      try {
-        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-        cleanupError = undefined
-        break
-      } catch (error) {
-        cleanupError = error
-        await new Promise(resolveWait => setTimeout(resolveWait, 300))
-      }
-    }
-    if (cleanupError) {
-      if (existsSync(root)) console.error('temporary SDK test directory could not be removed:', root, String(cleanupError))
-    }
-  }
+  return { api, readCapture, waitCapture, stop, getStderr: () => stderr }
 }
 
 function messageText(message) {
-  return (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
+  return (message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('')
 }
 
-function assertSlimCapture(records) {
-  const main = records.filter(record => record.purpose === null)
-  const compressions = records.filter(record => record.purpose === 'compaction')
-  assert.equal(main.length, 8, 'two Slim turns with PTC echo + five history reads produce eight main model requests')
-  assert.equal(compressions.length, 2, 'each normal Slim turn triggers exactly one compression update')
-  for (const call of main) {
-    assert.deepEqual(call.tools.map(tool => tool.name), ['run_code'], 'real Slim preset keeps the PTC root tool')
-    assert.ok(call.messages.every(message => !['time-context', 'dynamic-time'].includes(message.source?.kind)
-      && message.source?.slot !== 'dynamic-time'), 'no automatic time snapshot reaches the Slim adapter')
+const keep = process.argv.includes('--keep')
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-slim-sdk-dual-')))
+
+try {
+  const profileInfo = setupDualProfile(root)
+  const host1 = await startSdkHost(profileInfo)
+  try {
+    // 1. Verify all 4 presets are registered cleanly in the real SDK host.
+    const { presets } = await host1.api('/presets')
+    const byId = new Map(presets.map(p => [p.id, p]))
+    assert.ok(byId.has('ptc'), 'native ptc preset must remain available')
+    assert.ok(byId.has('standard'), 'native standard preset must remain available')
+    assert.equal(byId.get('slim')?.name, 'slim-ptc', 'legacy slim preset must display as slim-ptc')
+    assert.equal(byId.get('slim-standard')?.name, 'slim-标准', 'standard slim preset must display as slim-标准')
+
+    // 2. Blank-session repeated switching across all 4 presets in ONE real host.
+    const swId = 'dual-switch-session'
+    const swInit = await host1.api('/create', { sessionId: swId, preset: 'standard' })
+    assert.equal(swInit.composed, 'standard')
+    assert.equal(swInit.ownDerive, false)
+    for (const target of ['slim-standard', 'slim', 'slim-standard', 'ptc', 'slim', 'standard', 'slim-standard', 'standard']) {
+      const res = await host1.api('/select', { sessionId: swId, preset: target })
+      assert.equal(res.selected, target)
+      assert.equal(res.composed, target)
+      assert.equal(res.ownDerive, target === 'slim' || target === 'slim-standard')
+    }
+
+    // 3. Create all 4 sessions CONCURRENTLY in the SAME real SDK host.
+    const ptcId = 'dual-native-ptc'
+    const stdId = 'dual-native-std'
+    const slimPtcId = 'dual-slim-ptc'
+    const slimStdId = 'dual-slim-std'
+    await host1.api('/create', { sessionId: ptcId, preset: 'ptc' })
+    await host1.api('/create', { sessionId: stdId, preset: 'standard' })
+    await host1.api('/create', { sessionId: slimPtcId, preset: 'slim' })
+    await host1.api('/create', { sessionId: slimStdId, preset: 'slim-standard' })
+
+    // Run native ptc & native standard turns.
+    await host1.api('/turn', {
+      sessionId: ptcId,
+      prompt: 'native ptc turn 1',
+      steps: [
+        { tool: { id: 'nptc-1', name: 'run_code', args: { code: "inspect(await tools.probe_echo({ text: 'native-ptc' }))", description: 'echo' } } },
+        { text: 'NATIVE-PTC-FINAL' },
+      ],
+    })
+    await host1.api('/turn', {
+      sessionId: stdId,
+      prompt: 'native std turn 1',
+      steps: [
+        { tool: { id: 'nstd-1', name: 'probe_echo', args: { text: 'native-std' } } },
+        { text: 'NATIVE-STD-FINAL' },
+      ],
+    })
+
+    // Run slim (slim-ptc) turns 1 & 2 (with PTC history lookup).
+    await host1.api('/turn', {
+      sessionId: slimPtcId,
+      prompt: 'slim ptc turn 1',
+      steps: [
+        { tool: { id: 'sptc-1', name: 'run_code', args: { code: "inspect(await tools.probe_echo({ text: 'hello-slim-ptc' }))", description: 'echo in ptc' } } },
+        { text: 'SLIM-PTC-FINAL-1' },
+      ],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimPtcId).length === 1, 'slim-ptc turn 1 compaction')
+
+    // Run slim-standard (slim-标准) turns 1 & 2 (direct tool + direct history lookup) while slim-ptc is also live!
+    await host1.api('/turn', {
+      sessionId: slimStdId,
+      prompt: 'slim std turn 1',
+      steps: [
+        { tool: { id: 'sstd-1', name: 'probe_echo', args: { text: 'hello-slim-std' } } },
+        { text: 'SLIM-STD-FINAL-1' },
+      ],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimStdId).length === 1, 'slim-std turn 1 compaction')
+
+    await host1.api('/turn', {
+      sessionId: slimPtcId,
+      prompt: 'slim ptc turn 2 lookup',
+      steps: [
+        { tool: { id: 'sptc-2', name: 'run_code', args: { code: "inspect(await tools.read_tool_call({ turn: 1, call: '001', mode: 'result' }))", description: 'lookup ptc result' } } },
+        { text: 'SLIM-PTC-FINAL-2' },
+      ],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimPtcId).length === 2, 'slim-ptc turn 2 compaction')
+
+    await host1.api('/turn', {
+      sessionId: slimStdId,
+      prompt: 'slim std turn 2 lookup',
+      steps: [
+        { tool: { id: 'sstd-2', name: 'read_chat_turn', args: { turn: 1 } } },
+        { tool: { id: 'sstd-3', name: 'read_tool_call', args: { turn: 1, call: '001', mode: 'result' } } },
+        { text: 'SLIM-STD-FINAL-2' },
+      ],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimStdId).length === 2, 'slim-std turn 2 compaction')
+
+    // Run active /compact on BOTH slim-ptc and slim-standard and verify turn 3 works cleanly.
+    await host1.api('/compact', { sessionId: slimPtcId })
+    await host1.api('/turn', {
+      sessionId: slimPtcId,
+      prompt: 'slim ptc turn 3 after compact',
+      steps: [{ text: 'SLIM-PTC-FINAL-3' }],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimPtcId).length === 4, 'slim-ptc compact + turn 3 compaction')
+
+    await host1.api('/compact', { sessionId: slimStdId })
+    await host1.api('/turn', {
+      sessionId: slimStdId,
+      prompt: 'slim std turn 3 after compact',
+      steps: [{ text: 'SLIM-STD-FINAL-3' }],
+    })
+    await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimStdId).length === 4, 'slim-std compact + turn 3 compaction')
+    await sleep(150)
+  } finally {
+    await host1.stop()
   }
-  const first = main[0].messages
-  assert.match(messageText(first[0]), /Slim context policy/)
-  assert.match(messageText(first[0]), /run_code/)
-  const input = first.findLastIndex(message => message.source?.kind === 'user')
-  const runtime = first.findIndex(message => message.source?.kind === 'runtime-context')
-  assert.ok(input > 0 && runtime > input, 'the first native runtime snapshot is appended after the prompt')
-  assert.deepEqual(main[1].messages.slice(0, first.length), first)
 
-  // The live process remains native inside turn one, including the real PTC tool result.
-  assert.ok(main[1].messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && block.name === 'run_code')))
-  assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-slim')))
+  // 4. Cold restart in a SECOND real SDK process: resume BOTH legacy slim and slim-standard sessions!
+  const host2 = await startSdkHost(profileInfo)
+  try {
+    const resPtc = await host2.api('/resume', { sessionId: 'dual-slim-ptc' })
+    const resStd = await host2.api('/resume', { sessionId: 'dual-slim-std' })
+    assert.equal(resPtc.recorded, 'slim')
+    assert.equal(resPtc.composed, 'slim')
+    assert.equal(resStd.recorded, 'slim-standard')
+    assert.equal(resStd.composed, 'slim-standard')
 
-  // The next Slim turn has verbatim Q&A, the latest memory, retained runtime
-  // context, and the current prompt, but no completed turn's tool process.
-  const second = main[2]
-  const secondText = second.messages.map(messageText).join('\n')
-  assert.match(secondText, /\[第 1 轮 · 工具调用 1 次\]\n请完成第一轮：先调用工具，然后给出最终答复。/)
-  assert.equal(messageText(second.messages.find(m => m.role === 'assistant')), 'SDK-SLIM-FIRST-FINAL')
-  assert.match(secondText, /\[Slim 补充记忆 · 更新至第 1 轮\]/)
-  assert.match(secondText, /SDK-MEMORY-1/)
-  assert.ok(second.messages.some(message => message.source?.kind === 'slim-memory'))
-  const currentUser = second.messages.findLast(message => message.source?.kind === 'user')
-  assert.equal(messageText(currentUser), '请找回第一轮内部调用的准确记录。')
-  assert.ok(second.messages.some(message => message.id === first[runtime].id))
-  assert.equal(second.messages.some(message => message.role === 'tool'), false, 'completed-turn PTC tool process is absent from the ordinary second-turn request')
-  assert.equal(secondText.includes('echo:hello-sdk-slim'), false, 'completed-turn tool result body is absent from verbatim history')
+    await host2.api('/turn', { sessionId: 'dual-slim-ptc', prompt: 'slim ptc resumed turn 4', steps: [{ text: 'SLIM-PTC-RESUMED-4' }] })
+    await host2.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === 'dual-slim-ptc').length === 5, 'slim-ptc resumed turn 4 compaction')
 
-  // The two ordinary history tools worked through the real PTC program runtime.
-  const overview = messageText(main[3].messages.at(-1))
-  assert.match(overview, /^第 1 轮\n程序入口 1 个 · 工具调用 1 次\n状态：正常完成/m)
-  assert.match(overview, /\[P1\] 运行程序：Call probe_echo inside Slim PTC/)
-  assert.match(overview, /\[001\] 调用 probe_echo：\{"text":"hello-sdk-slim"\}/)
-  assert.match(overview, /助手最终回复：\nSDK-SLIM-FIRST-FINAL/)
-  const detail = messageText(main[4].messages.at(-1))
-  assert.match(detail, /第 1 轮 · 调用 \[001\]\n工具：probe_echo\n状态：成功/)
-  assert.match(detail, /"text": "hello-sdk-slim"/)
-  assert.match(detail, /echo:hello-sdk-slim/)
-  assert.match(detail, /原始调用标识：slim-call-1:ptc:1/)
-
-  const catalog = messageText(main[5].messages.at(-1))
-  assert.match(catalog, /工具调用目录/)
-  assert.match(catalog, /\[001\] 调用 probe_echo.*成功.*父调用 \[P1\]/)
-  assert.doesNotMatch(catalog, /请完成第一轮|SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
-  const savedResult = messageText(main[6].messages.at(-1))
-  assert.match(savedResult, /第 1 轮 · 程序入口 \[P1\]\n工具：run_code\n状态：成功/)
-  assert.match(savedResult, /echo:hello-sdk-slim/)
-  assert.doesNotMatch(savedResult, /调用参数|const r = await tools\.probe_echo|原始调用标识/)
-  const list = messageText(main[7].messages.at(-1))
-  assert.match(list, /当前会话共 2 轮/)
-  assert.match(list, /第 1 轮｜请完成第一轮：先调用工具，然后给出最终答复。｜程序入口 1 个 · 工具调用 1 次｜正常完成/)
-  assert.match(list, /第 2 轮｜请找回第一轮内部调用的准确记录。｜程序入口 \d+ 个 · 工具调用 \d+ 次｜进行中/)
-  assert.doesNotMatch(list, /SDK-SLIM-FIRST-FINAL|echo:hello-sdk-slim/)
-
-  // Both real compression requests know that the final reply is already sent and see the previous memory.
-  for (const call of compressions) {
-    assert.equal(call.messages[0].role, 'system')
-    assert.equal(call.maxTokens, null, 'respect adapter defaults instead of imposing a 4096 token ceiling')
-    assert.match(messageText(call.messages[0]), /已发送的回复无需再次作答/)
-    assert.match(messageText(call.messages[0]), /助手的建议不代表用户已决定/)
+    await host2.api('/turn', { sessionId: 'dual-slim-std', prompt: 'slim std resumed turn 4', steps: [{ text: 'SLIM-STD-RESUMED-4' }] })
+    await host2.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === 'dual-slim-std').length === 5, 'slim-std resumed turn 4 compaction')
+    await sleep(150)
+  } finally {
+    await host2.stop()
   }
-  const firstInput = messageText(compressions[0].messages[1])
-  assert.match(firstInput, /\[P1\] · run_code/)
-  assert.match(firstInput, /\[001\] · probe_echo/)
-  assert.match(firstInput, /### 助手最终回复（已经发送给用户；不要再次发送或重新作答）\nSDK-SLIM-FIRST-FINAL/)
-  assert.match(firstInput, /SDK-SLIM-FIRST-FINAL/)
-  assert.match(firstInput, /echo:hello-sdk-slim/)
-  const secondInput = messageText(compressions[1].messages[1])
-  const reference = secondInput.split('<conversation-history>')[1].split('</conversation-history>')[0]
-  assert.match(reference, /\[第 1 轮 · 用户\]\n请完成第一轮[\s\S]*\[第 1 轮 · 助手最终回复（本轮共 1 次工具调用）\]\nSDK-SLIM-FIRST-FINAL/)
-  assert.doesNotMatch(reference, /请找回第一轮|echo:hello-sdk-slim|Slim context policy|SDK-MEMORY/)
-  assert.match(secondInput, /<previous-memory>\n## 记忆\nSDK-MEMORY-1\n<\/previous-memory>/)
-  assert.match(secondInput, /## 第 2 轮/)
-  assert.match(secondInput, /read_tool_call|read_chat_turn/)
-  assert.match(secondInput, /hello-sdk-slim/)
-}
 
-function assertPtcCapture(records) {
-  const main = records.filter(record => record.purpose === null)
-  assert.equal(main.length, 2)
-  assert.equal(records.filter(record => record.purpose === 'compaction').length, 0)
-  assert.deepEqual(main[0].tools.map(tool => tool.name), ['run_code'])
-  assert.equal(messageText(main[0].messages[0]).includes('Slim context policy'), false)
-  assert.ok(main[0].messages.some(message => message.source?.kind === 'time-context'), 'ordinary PTC still gets native time')
-  const all = main.map(call => call.messages.map(messageText).join('\n')).join('\n')
-  assert.equal(all.includes('[Slim 补充记忆'), false)
-  assert.equal(all.includes('[第 1 轮 · '), false)
-  assert.ok(main[1].messages.some(message => message.role === 'tool' && messageText(message).includes('echo:hello-sdk-ptc')))
-  assert.match(messageText(main[1].messages[0]), /run_code/)
+  // 5. Assertions on the captured real model requests from the single dual-mode host + cold restart.
+  const all = readFileSync(profileInfo.capture, 'utf8').split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l))
+  const bySession = sid => ({
+    main: all.filter(r => r.purpose === null && r.sessionId === sid),
+    comp: all.filter(r => r.purpose === 'compaction' && r.sessionId === sid),
+  })
+
+  const nPtc = bySession('dual-native-ptc')
+  const nStd = bySession('dual-native-std')
+  const sPtc = bySession('dual-slim-ptc')
+  const sStd = bySession('dual-slim-std')
+
+  // Native presets untouched (0 Slim compressions, no Slim policy, no Slim labels).
+  assert.equal(nPtc.comp.length, 0)
+  assert.equal(nStd.comp.length, 0)
+  assert.deepEqual(nPtc.main[0].tools.map(t => t.name), ['run_code'])
+  assert.equal(messageText(nPtc.main[0].messages[0]).includes('Slim context policy'), false)
+  assert.equal(messageText(nStd.main[0].messages[0]).includes('Slim context policy'), false)
+  assert.ok(nStd.main[0].messages.some(m => m.source?.kind === 'time-context'), 'native standard retains time-context')
+
+  const describeMessages = (messages) => messages.map((m, idx) => {
+    const kind = m.source?.kind ?? (m.role === 'system' ? 'system' : m.role)
+    const firstLine = messageText(m).split(/\r?\n/).find(l => l.trim())?.slice(0, 60) ?? ''
+    return { idx, role: m.role, kind, firstLine }
+  })
+  const assertTenLayerOrder = (messages, label, { expectHistory = false, expectCompaction = false, expectMemory = false } = {}) => {
+    assert.equal(messages[0].role, 'system', `${label}: layer 1 must be system`)
+    assert.equal(messages.some(m => m.source?.kind === 'time-context'), false, `${label}: must not contain time-context`)
+    const idxOf = pred => messages.findIndex(pred)
+    const rules = idxOf(m => m.source?.kind === 'agent-instructions')
+    const catalog = idxOf(m => m.source?.kind === 'skill-catalog')
+    const compact = idxOf(m => m.source?.kind === 'slim-compaction')
+    const histUser = idxOf(m => m.source?.kind === 'user' && /^\[第 \d+ 轮/.test(messageText(m)))
+    const histAsst = idxOf(m => m.role === 'assistant')
+    const mem = idxOf(m => m.source?.kind === 'slim-memory')
+    const rt = idxOf(m => m.source?.kind === 'runtime-context')
+    const curUser = messages.findLastIndex(m => m.source?.kind === 'user')
+    assert.ok(rules > 0, `${label}: agent-instructions missing`)
+    assert.ok(catalog > rules, `${label}: skill-catalog must follow agent-instructions`)
+    assert.ok(rt > 0 && rt < curUser, `${label}: runtime-context must precede current user prompt`)
+    assert.equal(messages.filter(m => m.source?.kind === 'runtime-context').length, 1, `${label}: exactly 1 runtime-context on turn start`)
+    const seq = [0, rules, catalog]
+    if (expectCompaction) { assert.ok(compact > catalog, `${label}: compaction missing`); seq.push(compact) }
+    if (expectHistory) {
+      assert.ok(histUser > 0 && histAsst > histUser, `${label}: historical Q&A missing`)
+      seq.push(histUser, histAsst)
+    }
+    if (expectMemory) { assert.ok(mem > 0, `${label}: working memory missing`); seq.push(mem) }
+    seq.push(rt, curUser)
+    assert.deepEqual(seq, seq.toSorted((a, b) => a - b), `${label}: layer order violated: ${JSON.stringify(describeMessages(messages))}`)
+  }
+
+  // slim (slim-ptc) vs native ptc: exact ['run_code'], hides time-context, 10-layer order, PTC policy, 1 compression/turn, /compact, zero duplicate labels.
+  assert.equal(sPtc.comp.length, 5, 'slim-ptc: 4 normal turns + 1 /compact => exactly 5 compaction calls')
+  for (const call of sPtc.main) {
+    assert.deepEqual(call.tools.map(t => t.name), ['run_code'], 'slim-ptc exposes only run_code like native ptc')
+    assert.equal(call.messages.some(m => m.source?.kind === 'time-context'), false, 'slim-ptc intentionally hides time-context')
+  }
+  assert.match(messageText(sPtc.main[0].messages[0]), /Slim context policy/)
+  assert.match(messageText(sPtc.main[0].messages[0]), /run_code/)
+  assertTenLayerOrder(sPtc.main[0].messages, 'slim-ptc turn 1')
+  assertTenLayerOrder(sPtc.main[2].messages, 'slim-ptc turn 2 (history + memory)', { expectHistory: true, expectMemory: true })
+  const sPtcTurn2Text = sPtc.main[2].messages.map(messageText).join('\n')
+  assert.equal((sPtcTurn2Text.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-ptc must wrap turn 1 once, never twice')
+  assert.match(sPtcTurn2Text, /SDK-MEMORY-dual-slim-ptc-1/)
+  // PTC inner history lookup returned the exact saved result.
+  assert.match(messageText(sPtc.main[3].messages.at(-1)), /hello-slim-ptc/)
+  // Turn 3 after /compact, and resumed Turn 4 (compaction summary + Turn 3 Q&A + new memory + runtime + Turn 4 user).
+  assertTenLayerOrder(sPtc.main[4].messages, 'slim-ptc turn 3 (after /compact)', { expectCompaction: true })
+  assertTenLayerOrder(sPtc.main.at(-1).messages, 'slim-ptc turn 4 (resumed after /compact + history + memory)', { expectCompaction: true, expectHistory: true, expectMemory: true })
+  const sPtcResumedText = sPtc.main.at(-1).messages.map(messageText).join('\n')
+  assert.match(sPtcResumedText, /SDK-ACTIVE-dual-slim-ptc-3/)
+  assert.equal((sPtcResumedText.match(/\[第 3 轮/g) ?? []).length, 1)
+  assert.match(sPtcResumedText, /SDK-MEMORY-dual-slim-ptc-4/)
+
+  // slim-standard (slim-标准) vs native standard: exact standard tools + history tools, no run_code, hides time-context, 10-layer order, 1 compression/turn, /compact.
+  const nativeStdTools = nStd.main[0].tools.map(t => t.name).sort()
+  const expectedSlimStdTools = [...new Set([...nativeStdTools, 'read_chat_turn', 'read_tool_call'])].sort()
+  assert.equal(sStd.comp.length, 5, 'slim-standard: 4 normal turns + 1 /compact => exactly 5 compaction calls')
+  for (const call of sStd.main) {
+    assert.deepEqual(call.tools.map(t => t.name).sort(), expectedSlimStdTools, 'slim-standard matches native standard tools + history tools')
+    assert.ok(!call.tools.some(t => t.name === 'run_code'))
+    assert.equal(call.messages.some(m => m.source?.kind === 'time-context'), false, 'slim-standard intentionally hides time-context')
+  }
+  assert.match(messageText(sStd.main[0].messages[0]), /Slim context policy/)
+  assert.doesNotMatch(messageText(sStd.main[0].messages[0]), /run_code/)
+  assertTenLayerOrder(sStd.main[0].messages, 'slim-standard turn 1')
+  assertTenLayerOrder(sStd.main[2].messages, 'slim-standard turn 2 (history + memory)', { expectHistory: true, expectMemory: true })
+  const sStdTurn2Text = sStd.main[2].messages.map(messageText).join('\n')
+  assert.equal((sStdTurn2Text.match(/\[第 1 轮/g) ?? []).length, 1, 'slim-standard must wrap turn 1 once, never twice')
+  assert.match(sStdTurn2Text, /SDK-MEMORY-dual-slim-std-1/)
+  assert.match(messageText(sStd.main[3].messages.at(-1)), /\[001\] 调用 probe_echo/)
+  assert.match(messageText(sStd.main[4].messages.at(-1)), /hello-slim-std/)
+  // Turn 3 after /compact, and resumed Turn 4 (compaction summary + Turn 3 Q&A + new memory + runtime + Turn 4 user).
+  assertTenLayerOrder(sStd.main[5].messages, 'slim-standard turn 3 (after /compact)', { expectCompaction: true })
+  assertTenLayerOrder(sStd.main.at(-1).messages, 'slim-standard turn 4 (resumed after /compact + history + memory)', { expectCompaction: true, expectHistory: true, expectMemory: true })
+  const sStdTurn3Text = sStd.main[5].messages.map(messageText).join('\n')
+  assert.match(sStdTurn3Text, /SDK-ACTIVE-dual-slim-std-3/)
+  // Compression requests never receive time-context.
+  for (const call of [...sPtc.comp, ...sStd.comp]) {
+    assert.ok(call.messages.every(m => m.source?.kind !== 'time-context'))
+  }
+
+  console.log(JSON.stringify({
+    ok: true,
+    presets: ['ptc', 'standard', 'slim (slim-ptc)', 'slim-standard (slim-标准)'],
+    slimPtc: {
+      mainCalls: sPtc.main.length,
+      compressions: sPtc.comp.length,
+      toolCount: sPtc.main[0].tools.length,
+      turn1Order: describeMessages(sPtc.main[0].messages),
+      turn2Order: describeMessages(sPtc.main[2].messages),
+      turn3AfterCompactOrder: describeMessages(sPtc.main[4].messages),
+      turn4ResumedOrder: describeMessages(sPtc.main.at(-1).messages),
+    },
+    slimStandard: {
+      mainCalls: sStd.main.length,
+      compressions: sStd.comp.length,
+      toolCount: sStd.main[0].tools.length,
+      turn1Order: describeMessages(sStd.main[0].messages),
+      turn2Order: describeMessages(sStd.main[2].messages),
+      turn3AfterCompactOrder: describeMessages(sStd.main[5].messages),
+      turn4ResumedOrder: describeMessages(sStd.main.at(-1).messages),
+    },
+    nativePtc: { mainCalls: nPtc.main.length, compressions: nPtc.comp.length, toolCount: nPtc.main[0].tools.length },
+    nativeStandard: { mainCalls: nStd.main.length, compressions: nStd.comp.length, toolCount: nStd.main[0].tools.length },
+    coldRestartVerified: true,
+  }, null, 2))
+} finally {
+  if (!keep) {
+    await sleep(300)
+    for (let i = 0; i < 10; i += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break } catch { await sleep(200) }
+    }
+  }
 }

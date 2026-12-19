@@ -589,3 +589,112 @@ test('history tools reject missing or invalid parameters with clear guidance and
   await assert.rejects(() => callTool.execute({ turn: 1 }, exec), /缺少必填参数 call.*mode: "tools"/)
   await assert.rejects(() => callTool.execute({ turn: 1, call: '   ' }, exec), /参数 call 无效/)
 })
+
+
+test('search mode finds mixed EN/ZH keywords across Q&A, tool args, PTC code/children and results, skips history-lookup loops, and obeys effective history', async () => {
+  const first = fabricatePtcRound()
+  const events = [{ type: 'turn/start', seq: 0, data: { turn: first.turn } }, ...first.events]
+  const add = (type, data, extra = {}) => {
+    const ev = { type, seq: events.length, data, ...extra }
+    events.push(ev)
+    return ev
+  }
+  // Put searchable terms into turn 8: user text, PTC code, nested tool result, and hidden reasoning
+  events.find(e => e.type === 'user/message').data.content = [{ type: 'text', text: '请检查车把 handlebar 几何和依赖。' }]
+  events.find(e => e.type === 'tool/call').data.arguments = JSON.stringify({ code: 'const HANDLEBAR_WIDTH = 420; console.log(HANDLEBAR_WIDTH)', description: '检查把手尺寸' })
+  events.find(e => e.type === 'assistant/message').data.message.content.find(b => b.type === 'tool-call').arguments = events.find(e => e.type === 'tool/call').data.arguments
+  events.find(e => e.type === 'tool/ptc-dispatch' && e.data.subCallId === 'run-call-1:ptc:1').data.content = [{ type: 'text', text: 'AGENTS.md mentions Handlebar spec 420mm' }]
+  add('turn/end', { turn: 8, reason: first.endReason })
+
+  // Turn 9: contains a previous read_chat_turn(mode:"search") call AND a withdrawn message
+  add('turn/start', { turn: 9 })
+  const withdrawnUser = add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'WITHDRAWN_HANDLEBAR_SECRET' }] }, { surfaceOp: 'append' })
+  add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }, { surfaceOp: 'append' })
+  const searchArgs = JSON.stringify({ mode: 'search', keywords: ['handlebar', '车把'] })
+  add('assistant/message', { turn: 9, step: 1, message: { id: 'a9-1', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'tool-call', id: 'prev-search', name: 'read_chat_turn', arguments: searchArgs }] } }, { surfaceOp: 'append' })
+  const sBeg = add('tool/call', { turn: 9, step: 1, callId: 'prev-search', name: 'read_chat_turn', arguments: searchArgs })
+  add('tool/result', { turn: 9, step: 1, message: { id: 'r9-1', role: 'tool', toolCallId: 'prev-search', source: { kind: 'tool', callId: 'prev-search' }, isError: false, content: [{ type: 'text', text: 'META_SEARCH_ECHO handlebar 车把' }] } }, { surfaceOp: 'append', sourceEventSeqs: [sBeg.seq] })
+  add('assistant/message', { turn: 9, step: 2, message: { id: 'a9-2', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'text', text: '把手宽度已确认为 420mm。' }] } }, { surfaceOp: 'append' })
+  add('turn/end', { turn: 9, reason: { kind: 'completed' } })
+
+  // Retract withdrawnUser in turn 9
+  add('user/message', { role: 'user', source: { kind: 'test-retraction' }, content: [] }, {
+    surfaceOp: { op: 'replace', startSeq: withdrawnUser.seq, endSeq: withdrawnUser.seq },
+    sourceEventSeqs: [withdrawnUser.seq],
+  })
+
+  const { chat, call, chatTool } = sessionHistoryTools(events, { archive: { throughTurn: 8, throughSeq: first.endSeq } })
+
+  const res = await chat({ mode: 'search', keywords: ['handlebar', '车把', '把手'] })
+  assert.ok(res.matchCount >= 4)
+  assert.equal(res.totalChars, res.text.length)
+  // Hits user message in turn 8 (no fabricated call ID), P1 PTC code, 001 nested result, and turn 9 final reply
+  assert.match(res.text, /第 8 轮 · 用户消息｜命中：/)
+  assert.match(res.text, /第 8 轮 · 程序入口 \[P1\] run_code · 程序代码、调用参数/)
+  assert.match(res.text, /第 8 轮 · 工具调用 \[001\] read（父调用 \[P1\]） · 返回结果/)
+  assert.match(res.text, /第 9 轮 · 助手最终回复｜命中：把手/)
+  // Must NOT include withdrawn text, hidden reasoning, or self-referential search echo
+  assert.doesNotMatch(res.text, /WITHDRAWN_HANDLEBAR_SECRET/)
+  assert.doesNotMatch(res.text, /HIDDEN_REASONING_MUST_NOT_LEAK/)
+  assert.doesNotMatch(res.text, /META_SEARCH_ECHO/)
+  // Returned call IDs work directly with read_tool_call
+  const detail001 = await call({ turn: 8, call: '001', mode: 'result' })
+  assert.match(detail001.text, /Handlebar spec 420mm/)
+  const detailP1 = await call({ turn: 8, call: 'P1' })
+  assert.match(detailP1.text, /HANDLEBAR_WIDTH = 420/)
+
+  // Single-turn filter
+  const onlyTurn9 = await chat({ mode: 'search', turn: 9, keywords: ['把手'] })
+  assert.equal(onlyTurn9.turn, 9)
+  assert.equal(onlyTurn9.matchCount, 1)
+  assert.doesNotMatch(onlyTurn9.text, /第 8 轮/)
+
+  // No match returns clear message
+  const empty = await chat({ mode: 'search', keywords: ['NONEXISTENT_XYZ_999'] })
+  assert.equal(empty.matchCount, 0)
+  assert.match(empty.text, /未找到匹配记录/)
+
+  // Invalid search params & presentCall never emit undefined
+  for (const args of [{ mode: 'search' }, { mode: 'search', keywords: [] }, { mode: 'search', keywords: ['  '] }, { mode: 'search', keywords: 'bad' }, { mode: 'search', keywords: ['ok'], turn: 0 }]) {
+    const card = chatTool.presentCall(args)
+    assert.equal(card.title.includes('undefined'), false)
+    assert.equal(card.rawInput.includes('undefined'), false)
+  }
+  await assert.rejects(() => chat({ mode: 'search' }), /缺少必填参数 keywords/)
+  await assert.rejects(() => chat({ mode: 'search', keywords: ['   '] }), /keywords 不能为空/)
+  await assert.rejects(() => chat({ mode: 'search', keywords: [123] }), /非空字符串/)
+  await assert.rejects(() => chat({ mode: 'search', keywords: ['ok'], turn: 0 }), /参数 turn 无效/)
+})
+
+test('search mode handles large tool-heavy sessions quickly with bounded output and remaining distribution', async () => {
+  const events = []
+  const add = (type, data, extra = {}) => {
+    const ev = { type, seq: events.length, data, ...extra }
+    events.push(ev)
+    return ev
+  }
+  const bigChunk = ('padding text without keyword '.repeat(300) + 'TARGET_TOKEN_ALPHA ').repeat(40) // ~360KB per tool result
+  for (let turn = 1; turn <= 25; turn++) {
+    add('turn/start', { turn })
+    add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }, { surfaceOp: 'append' })
+    for (let step = 1; step <= 4; step++) {
+      const id = `c-${turn}-${step}`
+      const args = JSON.stringify({ file_path: `file_${turn}_${step}.txt` })
+      add('assistant/message', { turn, step, message: { id: `a-${turn}-${step}`, role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'tool-call', id, name: 'read', arguments: args }] } }, { surfaceOp: 'append' })
+      const beg = add('tool/call', { turn, step, callId: id, name: 'read', arguments: args })
+      const body = step === 1 && turn <= 6 ? bigChunk : `small result ${turn}-${step} with TARGET_TOKEN_ALPHA`
+      add('tool/result', { turn, step, message: { id: `r-${turn}-${step}`, role: 'tool', toolCallId: id, source: { kind: 'tool', callId: id }, isError: false, content: [{ type: 'text', text: body }] } }, { surfaceOp: 'append', sourceEventSeqs: [beg.seq] })
+    }
+    add('assistant/message', { turn, step: 5, message: { id: `af-${turn}`, role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'text', text: `第 ${turn} 轮完成。` }] } }, { surfaceOp: 'append' })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const { chat } = sessionHistoryTools(events)
+  const started = Date.now()
+  const res = await chat({ mode: 'search', keywords: ['target_token_alpha'] })
+  const elapsedMs = Date.now() - started
+  assert.equal(res.matchCount, 100)
+  assert.ok(elapsedMs < 1500, `search over >2MB took too long: ${elapsedMs}ms`)
+  assert.ok(res.totalChars < 9500, `search output should stay bounded, got ${res.totalChars} chars`)
+  assert.match(res.text, /仅展示 \d+\/100 条命中/)
+  assert.match(res.text, /其余命中分布/)
+})
