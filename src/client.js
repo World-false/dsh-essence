@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
       '.slim-cv-load-more { display: flex; justify-content: center; margin-top: 12px; }',
       '.slim-cv-notice { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '@media (max-width: 720px) { .slim-compression-page { padding: 16px 12px calc(var(--dsh-composer-height, 152px) + 28px); } .slim-cv-current-card { padding: 12px; } .slim-cv-memory-box { padding: 12px; } .slim-cv-record-head { padding: 10px 12px; } .slim-cv-record-body { padding: 12px; } }',
-      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot, .slim-cv-status::after, .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cv-chevron, .slim-cv-button, .slim-cv-copy-icon { transition: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot, .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after, .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after { opacity: 0; } .slim-cv-chevron, .slim-cv-button, .slim-cv-copy-icon { transition: none; } }',
     ].join('\n')
 
     const WAIT_STYLES = [
@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
       '.slim-wait-text { position: relative; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }',
       '@keyframes slim-wait-spin { to { transform: rotate(360deg); } }',
       '@keyframes slim-wait-shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }',
-      '@media (prefers-reduced-motion: reduce) { .slim-wait-bar::after, .slim-wait-spinner { animation: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-wait-bar::after, .slim-wait-spinner { animation: none; } .slim-wait-bar::after { opacity: 0; } }',
     ].join('\n')
 
     const SETTINGS_STYLES = [
@@ -110,12 +110,12 @@ window.__ModuleLoader__.load({
       '.slim-settings-row-desc { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
       '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
-      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent)); cursor: pointer; transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 180ms ease; }',
+      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 180ms ease; }',
       '.slim-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, transparent); }',
       '.slim-switch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 2px; }',
       '.slim-switch:disabled { opacity: 0.55; cursor: not-allowed; }',
-      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1), width 140ms ease, left 140ms ease; }',
-      '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); }',
+      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--dsw-alias-switch-thumb, #ffffff); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1), background-color 200ms ease, width 140ms ease, left 140ms ease; }',
+      '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); background: var(--dsw-alias-label-primary-foreground, #ffffff); }',
       '.slim-switch:not(:disabled):active .slim-switch-thumb { width: 19px; }',
       '.slim-switch[aria-checked="true"]:not(:disabled):active .slim-switch-thumb { transform: translateX(15px); }',
       '@media (prefers-reduced-motion: reduce) { .slim-switch, .slim-switch-thumb { transition: none; } }',
@@ -214,7 +214,7 @@ window.__ModuleLoader__.load({
       'settings.presetPtcDesc': '在新建会话的预设列表中显示 slim-ptc（代码工具编排模式）。',
       'settings.presetStandardLabel': 'slim-标准',
       'settings.presetStandardDesc': '在新建会话的预设列表中显示 slim-标准（直接工具调用模式）。',
-      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
+      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Slim 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
       'settings.delayLabel': '延迟一轮再压缩',
       'settings.delayDesc': '开启后，始终多保留最近 1 个已结束有效轮次的完整工具过程，直到下一有效轮次结束后再后台压缩它。手动执行 /compact 不受影响。',
@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
       'settings.presetPtcDesc': 'Show slim-ptc (code-orchestrated tool mode) in the new-session preset list.',
       'settings.presetStandardLabel': 'slim-标准',
       'settings.presetStandardDesc': 'Show slim-标准 (direct tool-calling mode) in the new-session preset list.',
-      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). Open a new session or restart if an already-open blank session picker has not refreshed.',
+      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Slim preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
       'settings.delayLabel': 'Delay compression by one turn',
       'settings.delayDesc': 'Keep the most recent completed effective turn intact in full until the next effective turn finishes, then compress it in the background. Manual /compact is unaffected.',

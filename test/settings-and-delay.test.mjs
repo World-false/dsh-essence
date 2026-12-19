@@ -7,6 +7,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createHost, loadPackage, tempDir, textChunks, toolCallChunks } from './helpers/host.mjs'
 import { DEFAULT_SLIM_SETTINGS, SlimSettingsStore } from '../src/settings.js'
+import { SlimHistoryService } from '../src/compression-history.js'
 import * as statusPlugin from '../src/status.js'
 import { buildSlimMessages } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
@@ -595,6 +596,7 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   assert.equal(switches()[1].props['aria-checked'], 'true')
   assert.equal(switches()[2].props['aria-checked'], 'false')
   assert.match(textContent(tree), /旧会话不受影响/)
+  assert.match(textContent(tree), /另选默认预设/)
   assert.match(textContent(tree), /新建会话或重启软件/)
 
   // Toggle delayCompressionByOneTurn ON
@@ -610,12 +612,13 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   assert.equal(switches()[0].props['aria-checked'], 'true', 'failed save must revert toggle')
   assert.match(textContent(tree), /磁盘写入失败/)
 
-  // Verify reduced-motion and micro-interaction CSS rules are present in client.js
+  // Verify reduced-motion specificity, dark-theme switch contrast tokens, and micro-interaction CSS rules
   assert.match(source, /slim-switch-thumb/)
+  assert.match(source, /\.slim-switch\[aria-checked="true"\] \.slim-switch-thumb[^}]*--dsw-alias-label-primary-foreground/)
   assert.match(source, /slim-wait-bar/)
   assert.match(source, /slim-wait-shimmer/)
   assert.match(source, /slim-cv-copy-btn\[data-copy-state="copied"\]/)
-  assert.match(source, /prefers-reduced-motion: reduce/)
+  assert.match(source, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.slim-cv-status\[data-status="compressing"\]::after,\s*\.slim-cv-status\[data-status="waiting"\]::after,\s*\.slim-cv-status\[data-status="retrying"\]::after[^}]*animation: none;/)
 })
 
 test('delayCompressionByOneTurn preserves deferred round across cold restart and recalculates on retraction without blocking wait', async (t) => {
@@ -673,6 +676,257 @@ test('delayCompressionByOneTurn preserves deferred round across cold restart and
     assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 1,
       'retracting deferred Turn 2 must not re-compress already covered Turn 1')
     await h2.dispose()
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('toggling delay OFF while Turn 1 is compressing waits for Turn 2 and includes Turn 2 memory in Turn 3 first main request (both standard and ptc)', async (t) => {
+  for (const mode of ['standard', 'ptc']) {
+    const dir = tempDir(t, `dsh-slim-toggle-off-live-${mode}-`)
+    const storageDir = join(dir, 'sessions')
+    const settingsStore = new SlimSettingsStore(join(dir, 'settings.json'))
+    settingsStore.update({ delayCompressionByOneTurn: true })
+
+    let markComp1Started
+    const comp1Started = new Promise(resolve => { markComp1Started = resolve })
+    let gateComp1
+    const comp1Gate = new Promise(resolve => { gateComp1 = resolve })
+    let compCount = 0
+
+    const host = await createHost({
+      slim: false,
+      extraTools: [{
+        name: 'lookup_fact',
+        description: 'Lookup a fact',
+        parameters: { key: { type: 'string' } },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute(args) { return `LIVE-FACT:${args.key}` },
+      }],
+    })
+    host.adapter.compressionHandler = () => {
+      compCount += 1
+      if (compCount === 1) {
+        markComp1Started()
+        return { kind: 'text', text: '## Memory\nMEM-COVERING-T1', wait: comp1Gate }
+      }
+      return { kind: 'text', text: '## Memory\nMEM-COVERING-T1-AND-T2' }
+    }
+    try {
+      host.ctx.provide('slimSettings', settingsStore)
+      const slimModule = await import(new URL('../src/index.js', import.meta.url).href)
+      await host.ctx.plugin(slimModule, { mode, storageDir, compressionWaitMs: 5000 })
+
+      const handle = await host.ctx.agents.create({ sessionId: `toggle-off-send-${mode}`, agentOptions: { provider: 'fake', model: 'm1' } })
+      const agent = handle.agent
+
+      // Turn 1 with tool call (deferred)
+      host.adapter.pending.push(
+        { kind: 'tool-call', calls: [{ id: 't1', name: 'lookup_fact', args: { key: 'alpha' } }] },
+        { kind: 'text', text: 'Answer 1' },
+      )
+      await runTurn(host, agent, 'Ask 1')
+
+      // Turn 2 with tool call -> starts background compression for Turn 1 (held by comp1Gate)
+      host.adapter.pending.push(
+        { kind: 'tool-call', calls: [{ id: 't2', name: 'lookup_fact', args: { key: 'beta' } }] },
+        { kind: 'text', text: 'Answer 2' },
+      )
+      await runTurn(host, agent, 'Ask 2')
+      await comp1Started
+
+      // Toggle delay OFF while Turn 1 is STILL compressing, then immediately send Turn 3
+      settingsStore.update({ delayCompressionByOneTurn: false })
+      host.adapter.pending.push({ kind: 'text', text: 'Answer 3' })
+      host.followup(agent, 'Ask 3')
+      await sleep(30)
+
+      // Release Turn 1 compression -> Turn 2 must compress next BEFORE Turn 3's first main request fires
+      gateComp1()
+      await agent.whenIdle()
+
+      const compCalls = host.adapter.calls.filter(c => c.purpose === 'compaction')
+      assert.equal(compCalls.length, 2, `${mode}: Turn 2 must be compressed immediately after Turn 1`)
+      assert.match(contentsOf(compCalls[1]), /LIVE-FACT:beta/, `${mode}: second compression must cover Turn 2 tool result`)
+
+      const mainCalls = host.adapter.calls.filter(c => c.purpose === undefined)
+      const turn3FirstMain = mainCalls.at(-1)
+      assert.match(contentsOf(turn3FirstMain), /MEM-COVERING-T1-AND-T2/, `${mode}: Turn 3 first main request must include Turn 2 memory`)
+      assert.match(contentsOf(turn3FirstMain), /\[Slim 补充记忆 · 更新至第 2 轮\]/, `${mode}: Turn 3 memory label must cover through Turn 2`)
+      assert.doesNotMatch(contentsOf(turn3FirstMain), /尚未纳入这份记忆/, `${mode}: Turn 3 must not miss Turn 2`)
+
+      await handle.dispose()
+    } finally {
+      await host.dispose()
+    }
+  }
+})
+
+test('toggling delay OFF while Turn 1 is compressing automatically compresses Turn 2 after Turn 1 finishes even when idle', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-toggle-off-idle-')
+  const storageDir = join(dir, 'sessions')
+  const settingsStore = new SlimSettingsStore(join(dir, 'settings.json'))
+  settingsStore.update({ delayCompressionByOneTurn: true })
+
+  let markComp1Started
+  const comp1Started = new Promise(resolve => { markComp1Started = resolve })
+  let gateComp1
+  const comp1Gate = new Promise(resolve => { gateComp1 = resolve })
+  let compCount = 0
+
+  const host = await createHost({ slim: false })
+  host.adapter.compressionHandler = () => {
+    compCount += 1
+    if (compCount === 1) {
+      markComp1Started()
+      return { kind: 'text', text: '## Memory\nIDLE-MEM-T1', wait: comp1Gate }
+    }
+    return { kind: 'text', text: '## Memory\nIDLE-MEM-T2' }
+  }
+  try {
+    host.ctx.provide('slimSettings', settingsStore)
+    host.ctx.provide('slimHistory', new SlimHistoryService(storageDir))
+    const slimModule = await import(new URL('../src/index.js', import.meta.url).href)
+    await host.ctx.plugin(slimModule, { mode: 'standard', storageDir })
+
+    const handle = await host.ctx.agents.create({ sessionId: 'toggle-off-idle', agentOptions: { provider: 'fake', model: 'm1' } })
+    const agent = handle.agent
+
+    host.adapter.pending.push({ kind: 'text', text: 'Ans 1' })
+    await runTurn(host, agent, 'Q1')
+    host.adapter.pending.push({ kind: 'text', text: 'Ans 2' })
+    await runTurn(host, agent, 'Q2')
+    await comp1Started
+
+    // Toggle OFF without sending Turn 3
+    settingsStore.update({ delayCompressionByOneTurn: false })
+    gateComp1()
+
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 2)
+    await waitFor(() => {
+      const historyService = host.ctx.get('slimHistory')
+      return historyService.current('toggle-off-idle').memory?.coversThroughTurn === 2
+        && !historyService.overview('toggle-off-idle').active
+    })
+    await handle.dispose()
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('delay ON queues Turn 2 when Turn 3 finishes while Turn 1 is still compressing, keeping Turn 3 deferred', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-delay-overlap-')
+  const storageDir = join(dir, 'sessions')
+  let markComp1Started
+  const comp1Started = new Promise(resolve => { markComp1Started = resolve })
+  let gateComp1
+  const comp1Gate = new Promise(resolve => { gateComp1 = resolve })
+  let compCount = 0
+
+  const host = await createHost({
+    slimConfig: { mode: 'standard', storageDir, delayCompressionByOneTurn: true, compressionWaitMs: 0 },
+  })
+  host.adapter.compressionHandler = () => {
+    compCount += 1
+    if (compCount === 1) {
+      markComp1Started()
+      return { kind: 'text', text: '## Memory\nOVERLAP-T1', wait: comp1Gate }
+    }
+    return { kind: 'text', text: '## Memory\nOVERLAP-T2' }
+  }
+  try {
+    const handle = await host.ctx.agents.create({ sessionId: 'delay-overlap', agentOptions: { provider: 'fake', model: 'm1' } })
+    const agent = handle.agent
+
+    host.adapter.pending.push({ kind: 'text', text: 'A1' })
+    await runTurn(host, agent, 'Q1')
+    host.adapter.pending.push({ kind: 'text', text: 'A2' })
+    await runTurn(host, agent, 'Q2')
+    await comp1Started
+
+    // Turn 3 finishes while Turn 1 is still running (compressionWaitMs=0 so Turn 3 doesn't block)
+    host.adapter.pending.push({ kind: 'text', text: 'A3' })
+    await runTurn(host, agent, 'Q3')
+
+    // Now release Turn 1 -> Turn 2 must automatically compress next, while Turn 3 stays deferred
+    gateComp1()
+    await waitFor(() => host.adapter.calls.filter(c => c.purpose === 'compaction').length === 2)
+    await sleep(60)
+    assert.equal(host.adapter.calls.filter(c => c.purpose === 'compaction').length, 2, 'Turn 3 must remain deferred')
+    await handle.dispose()
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('toggling delay ON while Turn 1 is compressing cleanly exits compressing state in Compression tab without failure', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-toggle-on-live-')
+  const storageDir = join(dir, 'sessions')
+  const settingsStore = new SlimSettingsStore(join(dir, 'settings.json'))
+  settingsStore.update({ delayCompressionByOneTurn: false })
+
+  let markComp1Started
+  const comp1Started = new Promise(resolve => { markComp1Started = resolve })
+  let abortedObserved = false
+
+  const host = await createHost({
+    slim: false,
+    extraTools: [{
+      name: 'lookup_fact',
+      description: 'Lookup a fact',
+      parameters: { key: { type: 'string' } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute(args) { return `REV-FACT:${args.key}` },
+    }],
+  })
+  host.adapter.compressionHandler = (options) => {
+    markComp1Started()
+    options.signal?.addEventListener('abort', () => { abortedObserved = true }, { once: true })
+    return { kind: 'text', text: '## Memory\nSHOULD-NOT-COMMIT', hang: true }
+  }
+  try {
+    host.ctx.provide('slimSettings', settingsStore)
+    host.ctx.provide('slimHistory', new SlimHistoryService(storageDir))
+    const slimModule = await import(new URL('../src/index.js', import.meta.url).href)
+    await host.ctx.plugin(slimModule, { mode: 'standard', storageDir })
+
+    const handle = await host.ctx.agents.create({ sessionId: 'toggle-on-live', agentOptions: { provider: 'fake', model: 'm1' } })
+    const agent = handle.agent
+
+    // Turn 1 finishes with delay OFF -> starts compressing Turn 1
+    host.adapter.pending.push(
+      { kind: 'tool-call', calls: [{ id: 'r1', name: 'lookup_fact', args: { key: 'gamma' } }] },
+      { kind: 'text', text: 'Rev Answer 1' },
+    )
+    await runTurn(host, agent, 'Rev Ask 1')
+    await comp1Started
+
+    const historyService = host.ctx.get('slimHistory')
+    assert.equal(historyService.overview('toggle-on-live').active, true, 'should be active while compressing')
+
+    // Toggle delay ON while Turn 1 is still compressing
+    settingsStore.update({ delayCompressionByOneTurn: true })
+
+    await waitFor(() => {
+      const overview = historyService.overview('toggle-on-live')
+      const records = historyService.records('toggle-on-live').records
+      return overview.active === false && records[0]?.status === 'cancelled'
+    })
+    assert.equal(abortedObserved, true, 'in-flight deferred round should be aborted cleanly')
+    const records = historyService.records('toggle-on-live').records
+    assert.equal(records[0].status, 'cancelled')
+    assert.match(records[0].errorMessage ?? '', /延迟一轮/)
+    assert.equal(historyService.current('toggle-on-live').memory, null, 'deferred round must not commit memory')
+    assert.equal(historyService.failureNotice('toggle-on-live'), null, 'deferred round must not raise a failure notice')
+
+    // Turn 2 starts: Turn 1's full tool result is still present verbatim
+    host.adapter.pending.push({ kind: 'text', text: 'Rev Answer 2' })
+    await runTurn(host, agent, 'Rev Ask 2')
+    const turn2Main = host.adapter.calls.filter(c => c.purpose === undefined).at(-1)
+    assert.ok(turn2Main.messages.some(m => m.role === 'tool' && textOf(m).includes('REV-FACT:gamma')),
+      'Turn 2 must still see Turn 1 full tool result verbatim after deferring')
+
+    await handle.dispose()
   } finally {
     await host.dispose()
   }

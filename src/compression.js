@@ -41,6 +41,12 @@ export function resolveCompressionRoute(session, config, view, upToSeq = Infinit
   return routeFrom(header?.config)
 }
 
+const DEFERRED_BY_SETTING_MESSAGE = '已开启延迟一轮再压缩，本轮暂缓压缩'
+
+function deferredBySettingError() {
+  return Object.assign(new Error(DEFERRED_BY_SETTING_MESSAGE), { code: 'DEFERRED_BY_SETTING' })
+}
+
 function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason
   const error = new Error('compression aborted')
@@ -361,14 +367,16 @@ async function compressOnce(ctl, task, signal) {
   const route = resolveCompressionRoute(session, config, view, targetSeq)
   if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
   const historyDigest = ctl.digests(view).get(targetSeq)
-  ctl.worker.input = { targetSeq, historyDigest }
+  ctl.worker.input = { targetTurn, targetSeq, historyDigest }
   const assertCurrent = () => {
     if (signal.aborted) throw abortError(signal)
     const live = ctl.view()
-    if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)
-      || !autoEligibleClosedRounds(live.transcript.closedRounds, isDelayCompressionEnabled(ctl)).some(round => round.endSeq === targetSeq)) {
+    if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
       ctl.refresh(live)
       throw historyChangedError()
+    }
+    if (!autoEligibleClosedRounds(live.transcript.closedRounds, isDelayCompressionEnabled(ctl)).some(round => round.endSeq === targetSeq)) {
+      throw deferredBySettingError()
     }
   }
   const saved = ctl.state.compression?.retry
@@ -497,7 +505,7 @@ async function compressOnce(ctl, task, signal) {
           },
         }
       }, signal)
-      assertCurrent()
+      if (!result.changed) assertCurrent()
       if (!matchesDigest(ctl.digests(), targetSeq, result.state.memory?.historyDigest ?? result.state.compaction?.historyDigest)) {
         if (coverageAnchor(result.state) < targetSeq) throw historyChangedError()
       }
@@ -509,7 +517,9 @@ async function compressOnce(ctl, task, signal) {
       }
       return { calls, chunks: chunkCount, targetTurn, targetSeq, changed: result.changed }
     } catch (error) {
-      if (signal.aborted || ctl.disposed || error?.code === 'HISTORY_CHANGED') throw signal.aborted ? abortError(signal) : error
+      if (signal.aborted || ctl.disposed || error?.code === 'HISTORY_CHANGED' || error?.code === 'DEFERRED_BY_SETTING') {
+        throw signal.aborted ? abortError(signal) : error
+      }
       assertCurrent()
       lastError = error
       const observedChunks = [...sentChunks, ...packCompressionFragments(remainingQueue, lastBatchLimit)]
@@ -817,11 +827,24 @@ function memoryCovers(ctl, targetSeq) {
   return coverageAnchor(ctl.state) >= targetSeq
 }
 
+function extendTaskThroughSeq(existing, throughSeq) {
+  if (!existing || !Number.isInteger(throughSeq)) return
+  existing.throughSeq = Math.max(existing.throughSeq ?? existing.targetSeq, throughSeq)
+}
+
 function enqueueTask(ctl, task) {
   if (ctl.disposed || !Number.isInteger(task.targetSeq) || !Number.isInteger(task.targetTurn)) return false
   if (memoryCovers(ctl, task.targetSeq)) return false
-  if (ctl.worker.current?.targetSeq === task.targetSeq) return false
-  if (ctl.worker.queue.some(item => item.targetSeq === task.targetSeq)) return false
+  const requestedThrough = task.throughSeq ?? task.targetSeq
+  if (ctl.worker.current?.targetSeq === task.targetSeq) {
+    extendTaskThroughSeq(ctl.worker.current, requestedThrough)
+    return false
+  }
+  const queued = ctl.worker.queue.find(item => item.targetSeq === task.targetSeq)
+  if (queued) {
+    extendTaskThroughSeq(queued, requestedThrough)
+    return false
+  }
   ctl.worker.queue.push(task)
   ctl.worker.queue.sort((left, right) => left.targetSeq - right.targetSeq)
   noteWaiting(ctl, task.reason)
@@ -846,13 +869,15 @@ function noteWaiting(ctl, reason) {
   }
 }
 
-function noteWorkerFailure(ctl, error, cancelled) {
+function noteWorkerFailure(ctl, error, cancelled, target = null, cancelMessage = null) {
   if (!ctl.history) return
   try {
-    const round = oldestUncoveredRound(ctl)
+    const round = target && Number.isInteger(target.targetSeq) && Number.isInteger(target.targetTurn)
+      ? { turn: target.targetTurn, endSeq: target.targetSeq }
+      : oldestUncoveredRound(ctl)
     if (!round) return
     if (cancelled) ctl.history.cancel(round.turn, round.endSeq,
-      error?.code === 'ACTIVE_COMPACTION' ? '已由主动压缩接管' : '压缩已取消')
+      cancelMessage ?? (error?.code === 'ACTIVE_COMPACTION' ? '已由主动压缩接管' : '压缩已取消'))
     else ctl.history.failTask(round.turn, round.endSeq, error)
   } catch (recordError) {
     ctl.logger?.warn?.(`dsh-slim: could not record failed compression: ${String(recordError)}`)
@@ -927,12 +952,20 @@ function startWorker(ctl) {
         }
       } catch (error) {
         if (ctl.disposed) break
+        const activeTarget = ctl.worker.input
+          ? { targetTurn: ctl.worker.input.targetTurn, targetSeq: ctl.worker.input.targetSeq }
+          : { targetTurn: task.targetTurn, targetSeq: task.targetSeq }
         invalidated = controller.signal.reason?.code === 'HISTORY_CHANGED' || error?.code === 'HISTORY_CHANGED'
+        const deferredBySetting = controller.signal.reason?.code === 'DEFERRED_BY_SETTING' || error?.code === 'DEFERRED_BY_SETTING'
         const supersededByActive = controller.signal.reason?.code === 'ACTIVE_COMPACTION'
         if (supersededByActive) {
           // Close the interrupted auto record without raising a failure notice.
-          noteWorkerFailure(ctl, error, true)
+          noteWorkerFailure(ctl, error, true, activeTarget)
           break
+        } else if (deferredBySetting) {
+          // Delay-by-one-turn was enabled while this round was compressing:
+          // close the transient record cleanly without marking it failed.
+          noteWorkerFailure(ctl, error, true, activeTarget, DEFERRED_BY_SETTING_MESSAGE)
         } else if (invalidated) {
           // Benign native edit, not a failed compression. Drop old progress
           // and retry from the oldest still-visible turn using fresh inputs.
@@ -941,12 +974,12 @@ function startWorker(ctl) {
           ctl.worker.lastFailureAt = 0
         } else if (controller.signal.aborted) {
           ctl.logger.info?.(`dsh-slim: compression task for turn ${task.targetTurn} cancelled; queued turns remain pending`)
-          noteWorkerFailure(ctl, error, true)
+          noteWorkerFailure(ctl, error, true, activeTarget)
         } else {
           ctl.worker.lastError = error
           ctl.worker.lastFailureAt = Date.now()
           ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
-          noteWorkerFailure(ctl, error, false)
+          noteWorkerFailure(ctl, error, false, activeTarget)
         }
         // A failed round stays oldest. If a later task is already queued, it
         // will retry only that failed round rather than merge or skip it.
@@ -1017,13 +1050,75 @@ export function memoryIsCurrent(ctl) {
   return coverageAnchor(ctl.state) >= latest.endSeq
 }
 
+function extendRunningBacklog(ctl) {
+  const view = ctl.view()
+  const anchor = coverageAnchor(ctl.refresh(view))
+  const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
+  const latestEligible = eligible.at(-1)
+  if (!latestEligible || latestEligible.endSeq <= anchor) return
+  const oldest = eligible.find(round => round.endSeq > anchor)
+  if (!oldest) return
+  const retry = ctl.state.compression?.retry
+  if (retry?.exhausted && matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view, oldest.endSeq))) {
+    return
+  }
+  if (ctl.worker.current) {
+    extendTaskThroughSeq(ctl.worker.current, latestEligible.endSeq)
+    const tail = ctl.worker.queue.at(-1)
+    if (tail) extendTaskThroughSeq(tail, latestEligible.endSeq)
+  } else {
+    enqueueUncoveredRounds(ctl, 'catch-up', latestEligible.endSeq)
+  }
+}
+
+/** Reconcile in-flight and queued auto-compression when the delay setting flips. */
+export function reconcileCompressionForSettings(ctl) {
+  if (ctl.disposed || ctl.compacting) return null
+  if (!isDelayCompressionEnabled(ctl)) {
+    return maybeStartCatchup(ctl)
+  }
+  const view = ctl.view()
+  ctl.refresh(view)
+  const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, true)
+  const eligibleSeqs = new Set(eligible.map(round => round.endSeq))
+  const maxEligibleSeq = eligible.at(-1)?.endSeq ?? -1
+
+  if (ctl.worker.queue.length > 0) {
+    const kept = []
+    for (const item of ctl.worker.queue) {
+      if (!eligibleSeqs.has(item.targetSeq)) {
+        ctl.history?.cancel(item.targetTurn, item.targetSeq, DEFERRED_BY_SETTING_MESSAGE)
+      } else {
+        item.throughSeq = Math.min(item.throughSeq ?? item.targetSeq, maxEligibleSeq)
+        kept.push(item)
+      }
+    }
+    ctl.worker.queue.length = 0
+    ctl.worker.queue.push(...kept)
+  }
+
+  if (ctl.worker.current) {
+    const activeSeq = ctl.worker.input?.targetSeq ?? ctl.worker.current.targetSeq
+    if (!eligibleSeqs.has(activeSeq)) {
+      ctl.worker.abort?.abort(deferredBySettingError())
+    } else if (maxEligibleSeq >= activeSeq) {
+      ctl.worker.current.throughSeq = Math.min(ctl.worker.current.throughSeq ?? activeSeq, maxEligibleSeq)
+    }
+  }
+  return ctl.worker.running
+}
+
 /** Called on pre-step/attach: queue uncovered rounds only when useful and not throttled. */
 export function maybeStartCatchup(ctl, { ignoreThrottle = false } = {}) {
   if (ctl.disposed || ctl.compacting) return null
-  if (ctl.worker.running) return ctl.worker.running
-  if (ctl.worker.queue.length > 0) return startWorker(ctl)
   const now = Date.now()
-  if (!ignoreThrottle && now - ctl.worker.lastFailureAt < ctl.config.catchupBackoffMs) return null
+  const throttled = !ignoreThrottle && now - ctl.worker.lastFailureAt < ctl.config.catchupBackoffMs
+  if (ctl.worker.running) {
+    if (!throttled) extendRunningBacklog(ctl)
+    return ctl.worker.running
+  }
+  if (ctl.worker.queue.length > 0) return startWorker(ctl)
+  if (throttled) return null
   const added = enqueueUncoveredRounds(ctl, 'catch-up')
   if (added === 0) return null
   return startWorker(ctl)

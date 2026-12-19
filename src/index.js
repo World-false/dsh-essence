@@ -4,6 +4,7 @@ import {
   enqueueTurnCompression,
   maybeStartCatchup,
   memoryIsCurrent,
+  reconcileCompressionForSettings,
   runActiveCompaction,
 } from './compression.js'
 import { makeController, normalizeState } from './controller.js'
@@ -117,12 +118,28 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
   if (ctl.state.compression?.retry?.exhausted === true) return
   const untilDetached = AbortSignal.any([signal, ctl.detached.signal])
   const clearNotice = ctl.ctx.get?.('slimWaitStatus')?.begin(ctl.session.id, turn)
+  const deadline = Date.now() + timeout
+  let current = pending
   try {
-    const settled = await waitWithAbort(pending, untilDetached, timeout)
-    if (!settled) {
-      // A stalled adapter must not impose the same delay on every subsequent turn.
-      ctl.waitedWorker = pending
-      ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
+    while (current && !ctl.disposed && !memoryIsCurrent(ctl)) {
+      if (ctl.waitedWorker === current || ctl.state.compression?.retry?.exhausted === true) break
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        ctl.waitedWorker = current
+        ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
+        break
+      }
+      const settled = await waitWithAbort(current, untilDetached, remaining)
+      if (!settled) {
+        // A stalled adapter must not impose the same delay on every subsequent turn.
+        ctl.waitedWorker = current
+        ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
+        break
+      }
+      if (ctl.disposed || memoryIsCurrent(ctl)) break
+      const nextPending = ctl.worker.running
+      if (!nextPending || nextPending === current) break
+      current = nextPending
     }
   } finally {
     clearNotice?.()
@@ -486,11 +503,9 @@ export function apply(ctx, inputConfig = {}) {
   })
 
   ctx.inject(['slimSettings'], settingsCtx => {
-    const unsubscribe = settingsCtx.slimSettings.subscribe(next => {
-      if (next?.delayCompressionByOneTurn === false) {
-        for (const ctl of controllers.values()) {
-          if (!ctl.disposed) void maybeStartCatchup(ctl, { ignoreThrottle: true })
-        }
+    const unsubscribe = settingsCtx.slimSettings.subscribe(() => {
+      for (const ctl of controllers.values()) {
+        if (!ctl.disposed) void reconcileCompressionForSettings(ctl)
       }
     })
     settingsCtx.effect(() => unsubscribe, 'dsh-slim.settings-watch')
