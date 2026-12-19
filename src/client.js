@@ -727,6 +727,7 @@ window.__ModuleLoader__.load({
           checkedIds: new Set(),
           userToggledIds: new Set(),
           expandedIds: new Set(),
+          refreshingPreview: false,
           error: null,
           commitError: null,
         }
@@ -780,11 +781,31 @@ window.__ModuleLoader__.load({
         return next
       }
 
+      function pruneExpandedFromPreview(prevExpanded, previewSnapshot) {
+        if (!prevExpanded || prevExpanded.size === 0) return prevExpanded
+        const staleIds = new Set()
+        for (const g of previewSnapshot?.groups ?? []) {
+          if (g.stale) staleIds.add(g.id)
+        }
+        if (staleIds.size === 0) return prevExpanded
+        const next = new Set()
+        for (const id of prevExpanded) {
+          if (!staleIds.has(id)) next.add(id)
+        }
+        return next
+      }
+
       function openCompactDialog(sessionId) {
         if (!sessionId) return
         setCompactState(sessionId, prev => {
           if (prev.minimized && (prev.phase === 'generating' || prev.phase === 'preview') && prev.previewId) {
-            return { ...prev, open: true, minimized: false, commitError: null }
+            return {
+              ...prev,
+              open: true,
+              minimized: false,
+              refreshingPreview: prev.phase === 'preview',
+              commitError: null,
+            }
           }
           return {
             ...createEmptyCompactState(),
@@ -843,7 +864,7 @@ window.__ModuleLoader__.load({
       function CompactDialogModal({ sessionId, compactState }) {
         const {
           open, phase, tasks, previewId, preview,
-          checkedIds, userToggledIds, expandedIds, error, commitError,
+          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, commitError,
         } = compactState
         const [loading, setLoading] = React.useState(false)
         const [ruler, setRuler] = React.useState(null)
@@ -922,11 +943,14 @@ window.__ModuleLoader__.load({
                 return {
                   ...prev,
                   preview: snapshot,
+                  refreshingPreview: false,
                   checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                  expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
                 }
               })
             } catch {
-              // Ignore transient polling errors while preview is open
+              // Ignore transient polling errors while preview is open; keep refreshingPreview gate
+              // until a live snapshot confirms validity so stale cached content is never flashed.
             } finally {
               if (!stopped) timer = setTimeout(refreshLive, 2500)
             }
@@ -1359,7 +1383,7 @@ window.__ModuleLoader__.load({
                             : g.status === 'cancelled' ? '已取消' : '等待中'
                     const badgeStatus = g.stale ? 'failed' : g.status === 'running' ? 'compressing' : g.status === 'pending' ? 'waiting' : g.status
                     return h('div', { key: g.id, className: 'slim-cm-progress-row' },
-                      h('span', null, h('strong', null, g.label), ' · 压缩前约 ', formatNumber(g.beforeTokens), ' tokens'),
+                      h('span', null, h('strong', null, g.label), g.stale || g.beforeTokens == null ? ' · 已失效' : ' · 压缩前约 ' + formatNumber(g.beforeTokens) + ' tokens'),
                       h(StatusPill, { status: badgeStatus, t: k => k.startsWith('status.') ? statusText : k }),
                     )
                   }),
@@ -1367,7 +1391,11 @@ window.__ModuleLoader__.load({
               )
             : null,
 
-          phase === 'preview' && preview
+          phase === 'preview' && refreshingPreview
+            ? h(LoadingLine, { label: '正在校验预览与当前历史的一致性…' })
+            : null,
+
+          phase === 'preview' && !refreshingPreview && preview
             ? h(React.Fragment, null,
               commitError ? h('div', { className: 'slim-cv-error', role: 'alert' }, commitError) : null,
               h('div', { className: 'slim-cm-preview-table' },
@@ -1447,51 +1475,64 @@ window.__ModuleLoader__.load({
                             ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
                             : null,
                     ),
-                    h('span', { className: 'slim-cm-num' }, '~' + formatNumber(g.beforeTokens)),
+                    h('span', { className: 'slim-cm-num' }, g.stale || g.beforeTokens == null ? '—' : '~' + formatNumber(g.beforeTokens)),
                     h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
                     h('span', { className: 'slim-cm-delta', 'data-tone': deltaTone }, deltaText),
                     h('span', { style: { display: 'inline-flex', justifyContent: 'center', transform: isExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 120ms ease' } }, h(Chevron))),
                     isExpanded
-                      ? h('div', { className: 'slim-cm-diff' },
-                          h('div', { className: 'slim-cm-diff-grid' },
+                      ? g.stale
+                        ? h('div', { className: 'slim-cm-diff' },
                             h('div', { className: 'slim-cm-diff-pane' },
                               h('div', { className: 'slim-cm-diff-pane-head' },
-                                h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
-                                h('span', null,
-                                  '主请求约 ' + formatNumber(g.beforeTokens) + ' tokens'
-                                  + (g.inputChars > 0 ? ' · 压缩输入 ' + formatNumber(g.inputChars) + ' 字符' : ''),
-                                ),
+                                h('span', null, '第 ' + g.label + ' 轮 · 候选已失效'),
+                                h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已清除失效内容'),
                               ),
                               h('div', { className: 'slim-cm-diff-content' },
-                                h('div', null, g.beforeContent || '（无内容）'),
-                                beforeDetails.length > 0
-                                  ? h('details', { className: 'slim-cm-details' },
-                                      h('summary', null, '展开查看实际送入压缩模型的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
-                                      h('div', { className: 'slim-cm-details-list' },
-                                        beforeDetails.map((detail, di) =>
-                                          h('div', { key: di },
-                                            h('div', { className: 'slim-cm-details-label' }, detail.label),
-                                            h('pre', { className: 'slim-cm-details-pre' }, detail.content),
+                                (g.staleReason || '原始历史已撤回或修改，原候选摘要及工作记录已清除。')
+                                + ' 请放弃本条或重新运行 /compact 选择当前有效轮次。',
+                              ),
+                            ),
+                          )
+                        : h('div', { className: 'slim-cm-diff' },
+                            h('div', { className: 'slim-cm-diff-grid' },
+                              h('div', { className: 'slim-cm-diff-pane' },
+                                h('div', { className: 'slim-cm-diff-pane-head' },
+                                  h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
+                                  h('span', null,
+                                    '主请求约 ' + formatNumber(g.beforeTokens) + ' tokens'
+                                    + (g.inputChars > 0 ? ' · 压缩输入 ' + formatNumber(g.inputChars) + ' 字符' : ''),
+                                  ),
+                                ),
+                                h('div', { className: 'slim-cm-diff-content' },
+                                  h('div', null, g.beforeContent || '（无内容）'),
+                                  beforeDetails.length > 0
+                                    ? h('details', { className: 'slim-cm-details' },
+                                        h('summary', null, '展开查看实际送入压缩模型的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
+                                        h('div', { className: 'slim-cm-details-list' },
+                                          beforeDetails.map((detail, di) =>
+                                            h('div', { key: di },
+                                              h('div', { className: 'slim-cm-details-label' }, detail.label),
+                                              h('pre', { className: 'slim-cm-details-pre' }, detail.content),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    )
-                                  : null,
-                              ),
-                            ),
-                            h('div', { className: 'slim-cm-diff-pane' },
-                              h('div', { className: 'slim-cm-diff-pane-head' },
-                                h('span', null, '新生成摘要'),
-                                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
-                                  isSuccess ? '约 ' + formatNumber(g.afterTokens) + ' tokens' : '未生成',
-                                  isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
+                                      )
+                                    : null,
                                 ),
                               ),
-                              h('div', { className: 'slim-cm-diff-content' },
-                                isSuccess ? g.afterContent : (g.staleReason || g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                              h('div', { className: 'slim-cm-diff-pane' },
+                                h('div', { className: 'slim-cm-diff-pane-head' },
+                                  h('span', null, '新生成摘要'),
+                                  h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+                                    isSuccess ? '约 ' + formatNumber(g.afterTokens) + ' tokens' : '未生成',
+                                    isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
+                                  ),
+                                ),
+                                h('div', { className: 'slim-cm-diff-content' },
+                                  isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                              ),
                             ),
-                          ),
-                        )
+                          )
                       : null,
                   )
                 }),
@@ -1527,12 +1568,14 @@ window.__ModuleLoader__.load({
                 )
               : h(React.Fragment, null,
                   h('div', { className: 'slim-cm-footer-info' },
-                    checkedGroups.length > 0
-                      ? '已勾选 ' + checkedGroups.length + ' / ' + succeededGroups.length + ' 项 · '
-                        + (totalSavedSelected >= 0
-                          ? '预计释放约 ' + formatNumber(totalSavedSelected) + ' tokens'
-                          : '预计增加约 ' + formatNumber(Math.abs(totalSavedSelected)) + ' tokens')
-                      : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
+                    refreshingPreview
+                      ? '正在校验当前历史，请稍候…'
+                      : checkedGroups.length > 0
+                        ? '已勾选 ' + checkedGroups.length + ' / ' + succeededGroups.length + ' 项 · '
+                          + (totalSavedSelected >= 0
+                            ? '预计释放约 ' + formatNumber(totalSavedSelected) + ' tokens'
+                            : '预计增加约 ' + formatNumber(Math.abs(totalSavedSelected)) + ' tokens')
+                        : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
                   ),
                   h('div', { className: 'slim-cm-footer-actions' },
                     h('button', {
@@ -1550,7 +1593,7 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn slim-cm-btn-primary',
-                      disabled: checkedGroups.length === 0 || committing,
+                      disabled: refreshingPreview || checkedGroups.length === 0 || committing,
                       onClick: () => void confirmCommit(),
                     }, committing ? '正在替换…' : '替换已勾选内容'),
                   ),
@@ -1606,7 +1649,9 @@ window.__ModuleLoader__.load({
                         ...prev,
                         phase: 'preview',
                         preview: snapshot,
+                        refreshingPreview: false,
                         checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                        expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
                       }
                     : prev)
                 }

@@ -602,10 +602,24 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
   ctl.refresh(view)
   const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
   const validSeqs = new Set(eligible.map(round => round.endSeq))
-  ctl.worker.queue = ctl.worker.queue.filter(item =>
-    validSeqs.has(item.targetSeq) && !memoryCovers(ctl, item.targetSeq))
+  let maxCoveredThroughSeq = -1
+  const keptQueue = []
+  for (const item of ctl.worker.queue) {
+    if (validSeqs.has(item.targetSeq) && !memoryCovers(ctl, item.targetSeq)) {
+      keptQueue.push(item)
+    } else if (memoryCovers(ctl, item.targetSeq)) {
+      maxCoveredThroughSeq = Math.max(maxCoveredThroughSeq, item.throughSeq ?? item.targetSeq)
+    }
+  }
+  ctl.worker.queue = keptQueue
   if (supersededTask && canRecoverSupersededTask(ctl, view, supersededTask)) {
     enqueueTask(ctl, supersededTask)
+  } else if (supersededTask && Number.isInteger(supersededTask.targetSeq) && memoryCovers(ctl, supersededTask.targetSeq)) {
+    maxCoveredThroughSeq = Math.max(maxCoveredThroughSeq, supersededTask.throughSeq ?? supersededTask.targetSeq)
+  }
+  if (ctl.worker.queue.length === 0 && maxCoveredThroughSeq >= 0
+    && Date.now() - ctl.worker.lastFailureAt >= ctl.config.catchupBackoffMs) {
+    enqueueUncoveredRounds(ctl, 'catch-up', maxCoveredThroughSeq)
   }
   if (ctl.worker.queue.length > 0) {
     startWorker(ctl)
@@ -855,6 +869,7 @@ function buildGroupMaterialAndDisplay(ctl, view, state, selectedItems, isFull) {
 }
 
 function serializePreviewGroup(group) {
+  const isStale = Boolean(group.stale) || group.errorCode === 'PREVIEW_STALE'
   return {
     id: group.id,
     label: group.label,
@@ -868,21 +883,43 @@ function serializePreviewGroup(group) {
     sourceGeneration: group.maxSourceGeneration,
     nextGeneration: group.nextGeneration,
     status: group.status,
-    beforeTokens: group.beforeTokens,
-    afterTokens: group.afterTokens,
-    savedTokens: group.savedTokens,
-    savedPercent: group.savedPercent,
-    defaultChecked: group.defaultChecked,
-    uncheckedReason: group.uncheckedReason,
-    beforeContent: group.beforeContent,
-    beforeDetails: Array.isArray(group.beforeDetails) ? group.beforeDetails : [],
-    afterContent: group.afterContent,
-    inputChars: group.inputChars ?? 0,
-    stale: Boolean(group.stale),
-    staleReason: group.staleReason ?? null,
-    memoryPreserved: Boolean(group.memoryPreserved),
+    beforeTokens: isStale ? null : group.beforeTokens,
+    afterTokens: isStale ? null : group.afterTokens,
+    savedTokens: isStale ? null : group.savedTokens,
+    savedPercent: isStale ? null : group.savedPercent,
+    defaultChecked: isStale ? false : group.defaultChecked,
+    uncheckedReason: isStale ? (group.staleReason ?? group.errorMessage ?? null) : group.uncheckedReason,
+    beforeContent: isStale ? null : group.beforeContent,
+    beforeDetails: isStale ? [] : (Array.isArray(group.beforeDetails) ? group.beforeDetails : []),
+    afterContent: isStale ? null : group.afterContent,
+    inputChars: isStale ? 0 : (group.inputChars ?? 0),
+    stale: isStale,
+    staleReason: isStale ? (group.staleReason ?? group.errorMessage ?? null) : null,
+    memoryPreserved: isStale ? false : Boolean(group.memoryPreserved),
     errorCode: group.errorCode,
     errorMessage: group.errorMessage,
+  }
+}
+
+function markPreviewGroupStale(group, reason, { markFailed = false } = {}) {
+  const message = reason || `${group.label} 的原始历史在预览期间发生了变化，已阻止替换，请重新选择压缩`
+  group.stale = true
+  group.staleReason = message
+  group.errorCode = 'PREVIEW_STALE'
+  group.errorMessage = message
+  group.defaultChecked = false
+  group.uncheckedReason = message
+  group.beforeContent = null
+  group.beforeDetails = []
+  group.afterContent = null
+  group.afterTokens = null
+  group.savedTokens = null
+  group.savedPercent = null
+  group.promptItems = []
+  group.validMemory = null
+  group.memoryPreserved = false
+  if (markFailed) {
+    group.status = 'failed'
   }
 }
 
@@ -1097,13 +1134,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           try {
             validatePreviewGroupsAgainstLive([group], liveView, liveState)
           } catch (staleErr) {
-            group.status = 'failed'
-            group.stale = true
-            group.staleReason = staleErr.message
-            group.errorCode = 'PREVIEW_STALE'
-            group.errorMessage = staleErr.message
-            group.defaultChecked = false
-            group.uncheckedReason = staleErr.message
+            markPreviewGroupStale(group, staleErr.message, { markFailed: true })
             continue
           }
           const route = resolveCompressionRoute(session, config, liveView, group.endSeq)
@@ -1115,6 +1146,18 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
             info = await ctx.llm.resolveModelInfo(route.provider, route.model, combinedSignal)
           } catch {
             if (combinedSignal.aborted) throw activeCancelledError(combinedSignal)
+          }
+          if (combinedSignal.aborted || ctl.disposed) throw activeCancelledError(combinedSignal)
+
+          // Re-validate immediately before preparing/sending the LLM request in case
+          // effective history changed while awaiting resolveModelInfo.
+          const preSendView = ctl.view()
+          const preSendState = ctl.refresh(preSendView)
+          try {
+            validatePreviewGroupsAgainstLive([group], preSendView, preSendState)
+          } catch (staleErr) {
+            markPreviewGroupStale(group, staleErr.message, { markFailed: true })
+            continue
           }
 
           const systemPrompt = buildActiveCompactionSystemPrompt(group.scopeKind)
@@ -1164,14 +1207,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           try {
             validatePreviewGroupsAgainstLive([group], postView, postState)
           } catch (staleErr) {
-            group.status = 'failed'
-            group.stale = true
-            group.staleReason = staleErr.message
-            group.errorCode = 'PREVIEW_STALE'
-            group.errorMessage = staleErr.message
-            group.afterContent = null
-            group.defaultChecked = false
-            group.uncheckedReason = staleErr.message
+            markPreviewGroupStale(group, staleErr.message, { markFailed: true })
             continue
           }
 
@@ -1277,6 +1313,10 @@ function refreshPreviewJobAgainstLive(ctl, job) {
 
   for (const group of job.groups) {
     if (group.status === 'cancelled') continue
+    if (group.stale) {
+      markPreviewGroupStale(group, group.staleReason || group.errorMessage)
+      continue
+    }
     let staleErr = null
     try {
       validatePreviewGroupsAgainstLive([group], liveView, liveState)
@@ -1284,14 +1324,7 @@ function refreshPreviewJobAgainstLive(ctl, job) {
       staleErr = err
     }
     if (staleErr) {
-      group.stale = true
-      group.staleReason = staleErr.message
-      group.defaultChecked = false
-      group.uncheckedReason = staleErr.message
-      if (group.status === 'success') {
-        group.errorCode = 'PREVIEW_STALE'
-        group.errorMessage = staleErr.message
-      }
+      markPreviewGroupStale(group, staleErr.message)
       continue
     }
     group.stale = false
@@ -1426,9 +1459,11 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
 
   await ctl.mutate((current) => {
     const liveView = ctl.view()
-    validatePreviewGroupsAgainstLive(selectedGroups, liveView, current)
+    const liveDigests = ctl.digests(liveView)
+    const base = ctl.rebase(current, liveDigests, undefined, liveView)
+    validatePreviewGroupsAgainstLive(selectedGroups, liveView, base)
     const liveTranscript = liveView.transcript
-    const existingSegments = getCompactionSegments(current, liveTranscript)
+    const existingSegments = getCompactionSegments(base, liveTranscript)
     const keptSegments = existingSegments.filter(seg =>
       !seg.roundEndSeqs.some(seq => allCommittedSeqs.has(seq)),
     )
@@ -1441,7 +1476,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
       turnNumbers: [...group.turnNumbers],
       roundEndSeqs: [...group.roundEndSeqs],
       rangeDigest: group.rangeDigest,
-      historyDigest: group.historyDigest,
+      historyDigest: liveDigests.get(group.endSeq) ?? group.historyDigest,
       coversThroughTurn: group.endTurn,
       coversThroughSeq: group.endSeq,
       summary: group.afterContent,
@@ -1457,29 +1492,30 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
     const legacyCompaction = legacyCompactionFromSegments(nextCompactions, liveTranscript.closedRounds)
 
     const fullGroup = selectedGroups.find(g => g.mode === 'full')
-    let nextMemory = current.memory
+    let nextMemory = base.memory
     if (fullGroup) {
-      if (current.memory && current.memory.coversThroughSeq > fullGroup.endSeq) {
-        nextMemory = current.memory
+      if (base.memory && base.memory.coversThroughSeq > fullGroup.endSeq) {
+        nextMemory = base.memory
       } else {
         nextMemory = null
       }
     }
 
-    let nextArchive = current.archive
+    let nextArchive = base.archive
     if (fullGroup && nextArchive && nextArchive.throughSeq <= fullGroup.endSeq) {
       nextArchive = null
     }
 
     const latestGroup = selectedGroups.at(-1)
-    const nextRetry = current.compression?.retry
-      && !allCommittedSeqs.has(current.compression.retry.targetSeq)
-      && (!fullGroup || current.compression.retry.targetSeq > fullGroup.endSeq)
-      ? current.compression.retry
+    const latestHistoryDigest = liveDigests.get(latestGroup.endSeq) ?? latestGroup.historyDigest
+    const nextRetry = base.compression?.retry
+      && !allCommittedSeqs.has(base.compression.retry.targetSeq)
+      && (!fullGroup || base.compression.retry.targetSeq > fullGroup.endSeq)
+      ? base.compression.retry
       : null
 
     return {
-      ...current,
+      ...base,
       compaction: legacyCompaction,
       compactions: nextCompactions,
       memory: nextMemory,
@@ -1488,7 +1524,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
         last: {
           targetTurn: latestGroup.endTurn,
           targetSeq: latestGroup.endSeq,
-          historyDigest: latestGroup.historyDigest,
+          historyDigest: latestHistoryDigest,
           reason: 'active',
           status: 'committed',
           errorCode: null,
@@ -1523,11 +1559,13 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
   const isSeqCoveredByCommit = (seq) => allCommittedSeqs.has(seq) || (fullCommittedGroup && seq <= fullCommittedGroup.endSeq)
 
   // Clean up any queued auto-compression tasks for rounds that were just compacted.
+  let maxDroppedThroughSeq = -1
   if (ctl.worker.queue.length > 0) {
     const kept = []
     for (const item of ctl.worker.queue) {
       if (isSeqCoveredByCommit(item.targetSeq)) {
         ctl.history?.cancel(item.targetTurn, item.targetSeq, '已由主动压缩接管')
+        maxDroppedThroughSeq = Math.max(maxDroppedThroughSeq, item.throughSeq ?? item.targetSeq)
       } else {
         kept.push(item)
       }
@@ -1544,6 +1582,11 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
       const supersede = Object.assign(new Error('active compaction committed'), { code: 'ACTIVE_COMPACTION' })
       ctl.worker.abort?.abort(supersede)
       ctl.history?.cancel(activeTurn, activeSeq, '已由主动压缩接管')
+    }
+  } else if (!ctl.worker.running && !ctl.worker.queue.length && maxDroppedThroughSeq >= 0
+    && Date.now() - ctl.worker.lastFailureAt >= ctl.config.catchupBackoffMs) {
+    if (enqueueUncoveredRounds(ctl, 'catch-up', maxDroppedThroughSeq) > 0) {
+      startWorker(ctl)
     }
   }
 
@@ -1659,6 +1702,7 @@ export async function runActiveCompaction(ctl, signal) {
         } catch {
           if (combinedSignal.aborted) throw abortError(combinedSignal)
         }
+        assertCurrent()
 
         const existingSegments = getCompactionSegments(state, transcript)
         const maxSourceGeneration = existingSegments.reduce((max, seg) => Math.max(max, seg.generation ?? 1), 0)
@@ -1971,6 +2015,10 @@ function startWorker(ctl) {
       if (!task) break
       if (memoryCovers(ctl, task.targetSeq)) {
         ctl.history?.cancel(task.targetTurn, task.targetSeq, '已由主动压缩接管')
+        const throughSeq = task.throughSeq ?? task.targetSeq
+        if (!ctl.worker.queue.length) {
+          enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
+        }
         continue
       }
       ctl.worker.current = task
@@ -2019,7 +2067,7 @@ function startWorker(ctl) {
         ctl.worker.current = null
       }
       const throughSeq = task.throughSeq ?? task.targetSeq
-      if ((succeeded || invalidated || supersededByCommit) && !ctl.worker.queue.length && !memoryCovers(ctl, throughSeq)) {
+      if ((succeeded || invalidated || supersededByCommit) && !ctl.worker.queue.length) {
         enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
       }
     }
