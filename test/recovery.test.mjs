@@ -32,7 +32,7 @@ async function enableWaitStatus(host) {
     assert.equal(channel, '/dsh-slim')
     query = handler
   } } })
-  await host.ctx.plugin(await import('dsh-slim'))
+  await host.ctx.plugin(await import('dsh-essence'))
   await waitFor(() => !!query)
   return async (sessionId, turn, kind = 'owner') => {
     const result = await query('waiting', { sessionId, turn }, null, { principal: { kind } })

@@ -266,7 +266,7 @@ async function enableHistoryRpc(host) {
       },
     },
   })
-  await host.ctx.plugin(await import('dsh-slim'))
+  await host.ctx.plugin(await import('dsh-essence'))
   await waitFor(() => Boolean(query))
   return (method, payload, kind = 'owner') => query(method, payload, null, { principal: { kind } })
 }

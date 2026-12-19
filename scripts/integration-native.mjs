@@ -46,12 +46,12 @@ function setup() {
   const profile = join(home,'profiles','compat')
   cpSync(join(home,'profiles','sdk-preset'),profile,{recursive:true})
   mkdirSync(join(profile,'node_modules'),{recursive:true})
-  const bundle = join(profile,'node_modules','dsh-slim')
+  const bundle = join(profile,'node_modules','dsh-essence')
   for (const entry of ['package.json', ...pkg(join(repo,'package.json')).files]) {
     cpSync(join(repo,entry),join(bundle,entry),{recursive:true})
   }
   const pkgPath = join(profile,'package.json'), config = pkg(pkgPath)
-  config.dsh.profile.bundles.push('dsh-slim')
+  config.dsh.profile.bundles.push('dsh-essence')
   writeFileSync(pkgPath,JSON.stringify(config))
   // Give the companion the *same* released package instances as the CLI, also
   // when dependencies are hoisted under pnpm or bundled into a desktop install.

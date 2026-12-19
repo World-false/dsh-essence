@@ -1,4 +1,4 @@
-# dsh-slim
+# dsh-essence
 
 > Per-turn conversation compression memory, on-demand verbatim history lookup, and interactive `/compact` for DeepSeek Harness (DSH).
 
@@ -15,7 +15,7 @@
 
 ## 核心功能
 
-- **每轮后台自动压缩**：每个有效轮次结束后在后台生成并更新工作记忆；发给模型的上下文只保留精简后的有效问答与最新记忆，自动省去旧轮次冗长的工具调用过程。
+- **每轮后台自动压缩**：每个有效轮次结束后在后台生成并更新工作记忆；发给模型的上下文只保留精简后的有效问答与最新记忆，自动省去旧轮次冗长的工具调用过程。（注：后台自动压缩会额外产生模型调用与 Token 消耗，可在进阶配置中指定更轻量的摘要模型。）
 - **主动交互式压缩（`/compact`）**：在桌面端输入 `/compact` 可弹出横向轮次刻度尺，支持点选或拖选任意区间做分段压缩或全量压缩，生成后支持预览节省量、暂时收起继续对话、稍后恢复并确认替换。
 - **历史原文按需回查**：需要核对早期细节时，模型可通过 `read_chat_turn`（关键词检索、轮次目录）和 `read_tool_call`（查看工具调用与返回值）随时调取未撤回的历史记录。
 - **独立「压缩」页与 Slim 设置**：
@@ -25,10 +25,10 @@
 
 ## 安装
 
-- **方式一（推荐）**：在 DSH 桌面端插件市场搜索 `dsh-slim` 安装，或直接通过仓库地址安装。
+- **方式一（推荐）**：在 DSH 桌面端插件市场搜索 `dsh-essence` 安装，或直接通过仓库地址安装。
 - **方式二（本地安装）**：下载仓库后，在目录外执行：
   ```sh
-  dsh plugin --profile <你的 profile> add ./dsh-slim
+  dsh plugin --profile <你的 profile> add ./dsh-essence
   ```
 
 安装完成后重载插件或重启 DSH，新建空白会话即可在预设列表中选择 **slim-ptc** 或 **slim-标准**。
