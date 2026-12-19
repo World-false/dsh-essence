@@ -3,3 +3,4 @@ _research/
 test/*.tmp.mjs
 test/*.log
 .native-sdk-*/
+/.codegraph/
