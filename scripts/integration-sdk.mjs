@@ -229,7 +229,7 @@ function setupDualProfile(root) {
   mkdirSync(modules, { recursive: true })
   const files = JSON.parse(readFileSync(join(PROJECT, 'package.json'), 'utf8')).files
   for (const entry of ['package.json', ...files]) {
-    cpSync(join(PROJECT, entry), join(modules, 'dsh-slim', entry), { recursive: true })
+    cpSync(join(PROJECT, entry), join(modules, 'dsh-essence', entry), { recursive: true })
   }
   const fake = join(root, 'fake-bundle')
   mkdirSync(fake, { recursive: true })
@@ -270,9 +270,9 @@ function setupDualProfile(root) {
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
   pkg.dsh = pkg.dsh || {}
   pkg.dsh.profile = pkg.dsh.profile || {}
-  pkg.dsh.profile.bundles = [...(pkg.dsh.profile.bundles || []), 'dsh-slim', FAKE_NAME]
+  pkg.dsh.profile.bundles = [...(pkg.dsh.profile.bundles || []), 'dsh-essence', FAKE_NAME]
   pkg.dependencies = pkg.dependencies || {}
-  pkg.dependencies['dsh-slim'] = `link:${PROJECT}`
+  pkg.dependencies['dsh-essence'] = `link:${PROJECT}`
   pkg.dependencies[FAKE_NAME] = `link:${fake}`
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2))
   return { env, work, profile, capture, portFile }
