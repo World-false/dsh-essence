@@ -5,19 +5,19 @@ import { resolveStorageDir } from './storage-dir.js'
 export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   enableSlimPtc: true,
   enableSlimStandard: true,
-  delayCompressionByOneTurn: false,
+  compressionDelayTurns: 0,
 })
 
-const SETTING_KEYS = ['enableSlimPtc', 'enableSlimStandard', 'delayCompressionByOneTurn']
+const SETTING_KEYS = ['enableSlimPtc', 'enableSlimStandard', 'compressionDelayTurns']
 
 export function normalizeSlimSettings(input = {}) {
   const raw = input && typeof input === 'object' ? input : {}
   return {
     enableSlimPtc: typeof raw.enableSlimPtc === 'boolean' ? raw.enableSlimPtc : DEFAULT_SLIM_SETTINGS.enableSlimPtc,
     enableSlimStandard: typeof raw.enableSlimStandard === 'boolean' ? raw.enableSlimStandard : DEFAULT_SLIM_SETTINGS.enableSlimStandard,
-    delayCompressionByOneTurn: typeof raw.delayCompressionByOneTurn === 'boolean'
-      ? raw.delayCompressionByOneTurn
-      : DEFAULT_SLIM_SETTINGS.delayCompressionByOneTurn,
+    compressionDelayTurns: isValidDelay(raw.compressionDelayTurns)
+      ? raw.compressionDelayTurns
+      : DEFAULT_SLIM_SETTINGS.compressionDelayTurns,
   }
 }
 
@@ -25,20 +25,24 @@ export function resolveSettingsPath(ctx, config = {}) {
   return join(dirname(resolveStorageDir(ctx, config)), 'settings.json')
 }
 
-export function isDelayCompressionEnabled(ctl) {
-  const shared = ctl?.ctx?.get?.('slimSettings')?.get?.()
-  if (typeof shared?.delayCompressionByOneTurn === 'boolean') {
-    return shared.delayCompressionByOneTurn
-  }
-  return ctl?.config?.delayCompressionByOneTurn === true
+export function isValidDelay(value) {
+  return Number.isSafeInteger(value) && value >= 0
 }
 
 export class SlimSettingsStore {
   constructor(filePath, logger) {
     this.filePath = filePath
     this.logger = logger
-    this.listeners = new Set()
+    this.sessionDefaults = new WeakMap()
     this.current = this.#readFromDisk()
+  }
+
+  // A blank session may switch to Slim long after creation.
+  captureSession(session) {
+    if (!this.sessionDefaults.has(session)) {
+      this.sessionDefaults.set(session, this.current.compressionDelayTurns)
+    }
+    return this.sessionDefaults.get(session)
   }
 
   #readFromDisk() {
@@ -76,7 +80,8 @@ export class SlimSettingsStore {
     const next = { ...this.current }
     let changed = false
     for (const key of SETTING_KEYS) {
-      if (typeof patch[key] === 'boolean' && patch[key] !== next[key]) {
+      const valid = key === 'compressionDelayTurns' ? isValidDelay(patch[key]) : typeof patch[key] === 'boolean'
+      if (valid && patch[key] !== next[key]) {
         next[key] = patch[key]
         changed = true
       }
@@ -84,19 +89,6 @@ export class SlimSettingsStore {
     if (!changed) return { changed: false, settings: this.get() }
     this.#writeToDisk(next)
     this.current = next
-    const snapshot = this.get()
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(snapshot)
-      } catch (error) {
-        this.logger?.warn?.(`dsh-slim: settings listener failed: ${String(error)}`)
-      }
-    }
-    return { changed: true, settings: snapshot }
-  }
-
-  subscribe(listener) {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+    return { changed: true, settings: this.get() }
   }
 }

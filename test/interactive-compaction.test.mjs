@@ -42,8 +42,8 @@ async function createInteractiveHost(opts = {}) {
   if (opts.slimConfig?.storageDir) {
     host.ctx.get('slimHistory')?.setDirectory?.(opts.slimConfig.storageDir)
   }
-  if (opts.slimConfig?.delayCompressionByOneTurn) {
-    host.ctx.get('slimSettings')?.update({ delayCompressionByOneTurn: true })
+  if (opts.slimConfig?.compressionDelayTurns) {
+    host.ctx.get('slimSettings')?.update({ compressionDelayTurns: opts.slimConfig.compressionDelayTurns })
   }
   const callRpc = (method, payload, peer = { principal: { kind: 'owner' } }) => {
     if (!rpcHandler) throw new Error('RPC handler not registered')
@@ -279,7 +279,7 @@ test('interactive compaction: material selection (covered Q&A vs uncovered full 
       compressionRetries: 0,
       compressionRetryDelayMs: 0,
       catchupBackoffMs: 60000,
-      delayCompressionByOneTurn: true,
+      compressionDelayTurns: 1,
     },
     extraTools: echoTools(),
   })
@@ -300,7 +300,7 @@ test('interactive compaction: material selection (covered Q&A vs uncovered full 
   t.after(async () => { await handle.dispose() })
   const b = host.bridge(sessionId)
 
-  // With delayCompressionByOneTurn=true, after 2 turns:
+  // With compressionDelayTurns=1, after 2 turns:
   // Turn 1 is covered by auto-memory (tool output should NOT be sent in active compaction)
   // Turn 2 is deferred/uncovered (full tool call + output MUST be sent, reasoning MUST be excluded)
   await runTurns(host, handle, sessionId, 2, { withToolOn: new Set([1, 2]), waitAuto: true, delay: true })
@@ -537,7 +537,7 @@ test('interactive compaction: auto-compression skips compacted rounds without sk
       compressionRetries: 0,
       compressionRetryDelayMs: 0,
       catchupBackoffMs: 60000,
-      delayCompressionByOneTurn: true,
+      compressionDelayTurns: 1,
     },
     extraTools: echoTools(),
   })
@@ -1212,7 +1212,7 @@ test('interactive compaction regression (Issue 6.1): deferred round with tool ca
       compressionRetries: 0,
       compressionRetryDelayMs: 0,
       catchupBackoffMs: 60000,
-      delayCompressionByOneTurn: true,
+      compressionDelayTurns: 1,
     },
     extraTools: echoTools(),
   })
@@ -1257,7 +1257,7 @@ test('interactive compaction regression (Round 2 Issue 1A): retracted preview gr
       compressionRetries: 0,
       compressionRetryDelayMs: 0,
       catchupBackoffMs: 60000,
-      delayCompressionByOneTurn: true,
+      compressionDelayTurns: 1,
     },
     extraTools: echoTools(),
   })
@@ -1370,7 +1370,7 @@ test('interactive compaction regression (Round 2 Issue 2): discontinuous active 
       compressionRetries: 0,
       compressionRetryDelayMs: 0,
       catchupBackoffMs: 60000,
-      delayCompressionByOneTurn: true,
+      compressionDelayTurns: 1,
       compressionWaitMs: 30,
     },
   })
@@ -1407,7 +1407,7 @@ test('interactive compaction regression (Round 2 Issue 2): discontinuous active 
   t.after(async () => { await handle.dispose() })
   const b = host.bridge(sessionId)
 
-  // Complete 4 turns with delayCompressionByOneTurn=true (Turns 1-3 eligible, Turn 4 deferred)
+  // Complete 4 turns with compressionDelayTurns=1 (Turns 1-3 eligible, Turn 4 deferred)
   // Turn 1 auto-compression starts on Turn 2 and stays blocked while Turns 3 & 4 finish.
   await runTurns(host, handle, sessionId, 4, { waitAuto: false, delay: true })
   await turn1StartedPromise

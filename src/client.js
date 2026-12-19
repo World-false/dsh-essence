@@ -130,11 +130,14 @@ window.__ModuleLoader__.load({
       '.slim-settings-row-text { flex: 1; min-width: 0; }',
       '.slim-settings-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.slim-settings-row-label { font: var(--dsw-font-s-14); font-weight: 500; color: var(--dsw-alias-label-primary); }',
-      '.slim-settings-mode-tag { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); font-size: 11px; line-height: 1.4; transition: background-color 180ms var(--slim-ease-out), border-color 180ms var(--slim-ease-out), color 180ms var(--slim-ease-out); }',
-      '.slim-settings-mode-tag[data-active="true"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }',
+      '.slim-delay-input { display: flex; flex: none; align-items: center; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); }',
+      '.slim-delay-input:focus-within { border-color: var(--dsw-alias-brand-primary); }',
+      '.slim-delay-input input, .slim-delay-input button { box-sizing: border-box; border: 0; background: transparent; color: inherit; height: 30px; padding: 0; text-align: center; }',
+      '.slim-delay-input input { width: 5ch; font: var(--dsw-font-s-14); font-variant-numeric: tabular-nums; }',
+      '.slim-delay-input button { width: 30px; font-size: 16px; cursor: pointer; border-radius: var(--dsw-radius-sm); }',
+      '.slim-delay-input button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }',
+      '.slim-delay-input button:disabled { opacity: .4; cursor: default; }',
       '.slim-settings-row-desc { margin-top: 4px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
-      '.slim-settings-rule-live { display: block; animation: slim-rule-swap 180ms var(--slim-ease-out); }',
-      '@keyframes slim-rule-swap { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }',
       '.slim-settings-row-note { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.5; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
       '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
@@ -146,7 +149,7 @@ window.__ModuleLoader__.load({
       '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); background: var(--dsw-alias-label-primary-foreground, #ffffff); }',
       '.slim-switch:not(:disabled):active .slim-switch-thumb { width: 19px; }',
       '.slim-switch[aria-checked="true"]:not(:disabled):active .slim-switch-thumb { transform: translateX(15px); }',
-      '@media (prefers-reduced-motion: reduce) { .slim-settings-row, .slim-settings-mode-tag, .slim-switch, .slim-switch-thumb { transition: none; } .slim-settings-rule-live { animation: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-settings-row, .slim-switch, .slim-switch-thumb { transition: none; } }',
     ].join('\n')
 
     const COMPACT_MODAL_STYLES = [
@@ -462,12 +465,12 @@ window.__ModuleLoader__.load({
       'settings.presetStandardDesc': '在新建会话的预设列表中显示 slim-标准（直接工具调用模式）。',
       'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Slim 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
-      'settings.delayLabel': '延迟一轮再压缩',
-      'settings.delayTagOn': '延迟一轮',
-      'settings.delayTagOff': '即时压缩',
-      'settings.delayDescOn': '保留最近一轮的完整工具过程，等下一轮结束后再进行后台压缩。',
-      'settings.delayDescOff': '每轮对话结束后，立即在后台更新补充记忆。',
-      'settings.delayNote': '手动 /compact 主动压缩不受此设置影响。',
+      'settings.delayLabel': '自动压缩延迟轮数',
+      'settings.delayDesc': '保留最近指定轮数的完整工具记录。填 0 表示每轮结束后立即压缩。',
+      'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。',
+      'settings.delayError': '请输入有效的非负整数。',
+      'settings.delayMinus': '减少一轮',
+      'settings.delayPlus': '增加一轮',
       'settings.loading': '正在读取 Slim 设置…',
       'settings.loadError': '读取 Slim 设置失败，当前显示默认值。',
       'settings.saveError': '保存 Slim 设置失败，请稍后重试。',
@@ -574,12 +577,12 @@ window.__ModuleLoader__.load({
       'settings.presetStandardDesc': 'Show slim-标准 (direct tool-calling mode) in the new-session preset list.',
       'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Slim preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
-      'settings.delayLabel': 'Delay compression by one turn',
-      'settings.delayTagOn': '1-turn delay',
-      'settings.delayTagOff': 'Immediate',
-      'settings.delayDescOn': 'Keep the most recent completed turn’s full tool trace intact, then compress it in the background after the next turn finishes.',
-      'settings.delayDescOff': 'Update automatic working memory in the background immediately after each completed turn.',
-      'settings.delayNote': 'Manual /compact active compaction is unaffected by this setting.',
+      'settings.delayLabel': 'Automatic compression delay (turns)',
+      'settings.delayDesc': 'Keep full tool traces for this many recent turns. Use 0 to compress after every turn.',
+      'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected.',
+      'settings.delayError': 'Enter a valid non-negative integer.',
+      'settings.delayMinus': 'Decrease by one turn',
+      'settings.delayPlus': 'Increase by one turn',
       'settings.loading': 'Loading Slim settings…',
       'settings.loadError': 'Could not load Slim settings; showing defaults.',
       'settings.saveError': 'Could not save Slim settings. Please try again.',
@@ -1684,7 +1687,7 @@ window.__ModuleLoader__.load({
                               ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
                                   hoveredItem.generation > 1 ? '已有摘要 · 第 ' + hoveredItem.generation + ' 代' : '已有摘要')
                               : hoveredItem.deferred
-                                ? h('span', { className: 'slim-cv-kind' }, '延迟一轮 · 含工具记录')
+                                ? h('span', { className: 'slim-cv-kind' }, '延迟压缩 · 含工具记录')
                                 : !hoveredItem.coveredByMemory
                                   ? h('span', { className: 'slim-cv-kind' }, '未自动压缩 · 含工具记录')
                                   : h('span', { className: 'slim-cv-kind' }, '已自动压缩'),
@@ -2870,7 +2873,7 @@ window.__ModuleLoader__.load({
         const [settings, setSettings] = React.useState({
           enableSlimPtc: true,
           enableSlimStandard: true,
-          delayCompressionByOneTurn: false,
+          compressionDelayTurns: 0,
         })
         const [loading, setLoading] = React.useState(true)
         const [savingKey, setSavingKey] = React.useState(null)
@@ -2887,7 +2890,7 @@ window.__ModuleLoader__.load({
                 setSettings({
                   enableSlimPtc: result.value.enableSlimPtc !== false,
                   enableSlimStandard: result.value.enableSlimStandard !== false,
-                  delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+                  compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
                 })
                 setError(null)
               } else {
@@ -2906,10 +2909,23 @@ window.__ModuleLoader__.load({
           }
         }, [])
 
-        async function toggleSetting(key) {
+        const [delayDraft, setDelayDraft] = React.useState(null)
+        function commitDelay(step = 0) {
+          const raw = (delayDraft ?? String(settings.compressionDelayTurns)).trim()
+          const value = Number(raw)
+          setDelayDraft(null)
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || !Number.isSafeInteger(value + step)) {
+            setError(t('settings.delayError'))
+            return
+          }
+          setError(null)
+          const next = Math.max(0, value + step)
+          if (next !== settings.compressionDelayTurns) return saveSetting('compressionDelayTurns', next)
+        }
+
+        async function saveSetting(key, nextValue = !settings[key]) {
           if (loading || savingKey) return
           const previous = settings
-          const nextValue = !previous[key]
           setSettings({ ...previous, [key]: nextValue })
           setSavingKey(key)
           setError(null)
@@ -2919,7 +2935,7 @@ window.__ModuleLoader__.load({
               setSettings({
                 enableSlimPtc: result.value.enableSlimPtc !== false,
                 enableSlimStandard: result.value.enableSlimStandard !== false,
-                delayCompressionByOneTurn: result.value.delayCompressionByOneTurn === true,
+                compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
               })
             } else {
               setSettings(previous)
@@ -2953,7 +2969,7 @@ window.__ModuleLoader__.load({
                   checked: settings.enableSlimPtc,
                   disabled: busy,
                   label: t('settings.presetPtcLabel'),
-                  onToggle: () => toggleSetting('enableSlimPtc'),
+                  onToggle: () => saveSetting('enableSlimPtc'),
                 }),
               ),
               h('div', { className: 'slim-settings-row' },
@@ -2965,7 +2981,7 @@ window.__ModuleLoader__.load({
                   checked: settings.enableSlimStandard,
                   disabled: busy,
                   label: t('settings.presetStandardLabel'),
-                  onToggle: () => toggleSetting('enableSlimStandard'),
+                  onToggle: () => saveSetting('enableSlimStandard'),
                 }),
               ),
             ),
@@ -2978,25 +2994,29 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'slim-settings-row-text' },
                   h('div', { className: 'slim-settings-row-head' },
                     h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
-                    h('span', {
-                      className: 'slim-settings-mode-tag',
-                      'data-active': settings.delayCompressionByOneTurn ? 'true' : 'false',
-                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayTagOn' : 'settings.delayTagOff')),
                   ),
-                  h('div', { className: 'slim-settings-row-desc' },
-                    h('span', {
-                      key: settings.delayCompressionByOneTurn ? 'delay-on' : 'delay-off',
-                      className: 'slim-settings-rule-live',
-                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayDescOn' : 'settings.delayDescOff')),
-                  ),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.delayDesc')),
                   h('div', { className: 'slim-settings-row-note' }, t('settings.delayNote')),
                 ),
-                h(ToggleSwitch, {
-                  checked: settings.delayCompressionByOneTurn,
-                  disabled: busy,
-                  label: t('settings.delayLabel'),
-                  onToggle: () => toggleSetting('delayCompressionByOneTurn'),
-                }),
+                h('div', { className: 'slim-delay-input' },
+                  h('button', {
+                    type: 'button', disabled: busy || (delayDraft === null && !settings.compressionDelayTurns),
+                    'aria-label': t('settings.delayMinus'),
+                    onMouseDown: e => e.preventDefault(), onClick: () => commitDelay(-1),
+                  }, '−'),
+                  h('input', {
+                    type: 'text', inputMode: 'numeric', disabled: busy,
+                    'aria-label': t('settings.delayLabel'),
+                    value: delayDraft ?? String(settings.compressionDelayTurns),
+                    onChange: e => setDelayDraft(e.target.value),
+                    onBlur: () => commitDelay(),
+                    onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() } },
+                  }),
+                  h('button', {
+                    type: 'button', disabled: busy, 'aria-label': t('settings.delayPlus'),
+                    onMouseDown: e => e.preventDefault(), onClick: () => commitDelay(1),
+                  }, '+'),
+                ),
               ),
             ),
           ),

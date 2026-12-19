@@ -5,7 +5,7 @@
 - [补充记忆成功却混入错字和杂语](.agents/memory/summary-corruption.md) — 遇到摘要乱码、数字或链接损坏、模型误引旧记录时，先看实测证据与未决问题。
 - [原生历史、撤回与中断](.agents/memory/native-effective-history.md) — 排查撤回内容重现、插话、空轮、分叉或其他插件兼容性时读。
 - [角色、记忆标题与前缀缓存](.agents/memory/context-labels-and-cache.md) — 核对双模式上下文顺序、自动时间注入、标准模式的 PTC 提醒、环境位置、轮次标签或缓存回退时读。
-- [逐轮更新、延迟一轮与失败退避](.agents/memory/automatic-compression.md) — 排查切换延迟、首次请求等待、分段后漏压、超窗或反复重试时读。
+- [逐轮更新、会话延迟轮数与失败退避](.agents/memory/automatic-compression.md) — 排查新会话默认值、多轮延迟、首次请求等待、分段后漏压、超窗或反复重试时读。
 - [主动压缩的输入、替换与接管](.agents/memory/active-compaction.md) — 调整 /compact 的参考范围、分段或全量替换、递归摘要、预览提交及自动任务接管时读。
 - [主动压缩尺子与预览确认](.agents/memory/compaction-ruler-and-preview.md) — 调整刻度、重叠选区、收起恢复、默认勾选或排查小窗口误提交时读。
 - [两套记忆提示词的取舍](.agents/memory/compression-prompts.md) — 调整分段参考与全量整合、比较输入成本、研究记忆长度、语言、重复信息、错误引用或模型路由时读。

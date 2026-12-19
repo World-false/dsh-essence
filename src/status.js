@@ -33,6 +33,7 @@ export function apply(ctx) {
 
   const settings = new SlimSettingsStore(resolveSettingsPath(ctx, {}), ctx.logger)
   ctx.provide('slimSettings', settings)
+  ctx.on('session/created', session => { settings.captureSession(session) }, { global: true })
 
   // Filter disabled Slim presets from the new-session preset picker without
   // unregistering them from agentPresets.definitions, so existing sessions

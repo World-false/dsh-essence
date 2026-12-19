@@ -4,7 +4,6 @@
 // the upstream projection. No write to the append-only log or surface.
 import { buildSlimMessages } from './context.js'
 import { captureEffective, registerNativeSource } from './effective.js'
-import { isDelayCompressionEnabled } from './settings.js'
 
 export function installRequestView(ctl) {
   const session = ctl.session
@@ -22,7 +21,6 @@ export function installRequestView(ctl) {
       state: ctl.refresh(view),
       sessionId: session.id,
       mode: ctl.config.mode,
-      delayCompressionByOneTurn: isDelayCompressionEnabled(ctl),
     })
   }
   try {

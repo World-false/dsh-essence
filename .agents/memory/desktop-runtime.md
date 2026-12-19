@@ -25,7 +25,7 @@ metadata:
 
 - 「设置 → Slim」的两个预设默认都显示。关闭只过滤宿主导出的预设列表，旧会话仍要能续聊、回查和查看压缩页。已打开的空白页可能留着旧列表，先新建空白会话查看。
 - DSH 0.3.0-rc.4 隔离验证过，若被隐藏的 Slim 恰好是宿主默认预设，未指定预设的新会话仍可能用它。提示用户在软件预设设置中另选默认项，不代改默认值或卸载运行时。
-- 第三个开关控制 [[automatic-compression]] 的延迟策略，保存后通知活跃会话。设置由所有者接口读写，默认路径为 `$DSH_HOME/storages/dsh-slim/settings.json`，自定义存储位置时看 `src/settings.js`。
+- 数字输入框控制 [[automatic-compression]] 的新会话默认延迟轮数，保存后已有会话不变。设置由所有者接口读写，默认路径为 `$DSH_HOME/storages/dsh-slim/settings.json`，自定义存储位置时看 `src/settings.js`。
 
 ## 两次容易误诊的故障
 

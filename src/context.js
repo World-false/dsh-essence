@@ -258,10 +258,8 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity, e
  * round when it is NOT compacted (used for accurate before-compaction token
  * estimation in the preview UI).
  */
-export function mainMessagesForRound({ view, state, round, mode = 'ptc', delayCompressionByOneTurn = false }) {
-  const { entries, transcript: { closedRounds: closed } } = view
-  const deferred = deferredClosedRound(closed, state, delayCompressionByOneTurn)
-  const isDeferred = Boolean(deferred && deferred.endSeq === round.endSeq)
+export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDeferred = false }) {
+  const { entries } = view
   const roundInfo = historyInfo(round)
   const archiveThrough = state?.archive?.throughSeq ?? -1
   if (round.endSeq <= archiveThrough && !isRoundCompacted(state, round.endSeq)) {
@@ -292,20 +290,22 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', delayCo
   return out
 }
 
-export function autoEligibleClosedRounds(closedRounds, delayEnabled = false) {
-  if (!Array.isArray(closedRounds) || closedRounds.length === 0) return []
-  return delayEnabled ? closedRounds.slice(0, -1) : closedRounds
+export function autoEligibleClosedRounds(closedRounds, delay = 0) {
+  if (!Array.isArray(closedRounds)) return []
+  return delay > 0 ? closedRounds.slice(0, -delay) : closedRounds
 }
 
-export function deferredClosedRound(closedRounds, state, delayEnabled = false) {
-  if (!delayEnabled || !Array.isArray(closedRounds) || closedRounds.length === 0) return null
-  const latest = closedRounds.at(-1)
-  if (isRoundCompacted(state, latest.endSeq)) return null
-  const coveredThrough = Math.max(
-    fullCompactionAnchor(state),
-    state?.memory?.coversThroughSeq ?? -1,
-  )
-  return latest.endSeq > coveredThrough ? latest : null
+// Count effective rounds before excluding summaries. A manually compacted
+// recent turn must not extend the delay window further into the past.
+export function deferredRoundSeqs(closedRounds, state) {
+  const delay = state?.compressionDelayTurns
+  const seqs = new Set()
+  if (!delay) return seqs
+  const covered = Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
+  for (const { endSeq } of closedRounds.slice(-delay)) {
+    if (endSeq > covered && !isRoundCompacted(state, endSeq)) seqs.add(endSeq)
+  }
+  return seqs
 }
 
 /**
@@ -314,7 +314,7 @@ export function deferredClosedRound(closedRounds, state, delayEnabled = false) {
  * summaries (full or partial segments) are placed in their exact chronological
  * slots among remaining verbatim Q&A.
  */
-export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayCompressionByOneTurn = false }) {
+export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
   const segments = getCompactionSegments(state, view.transcript)
@@ -381,8 +381,8 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayC
   const leading = []
   const rules = []
   const catalogs = []
-  const deferred = deferredClosedRound(closed, state, delayCompressionByOneTurn)
-  const eligibleClosed = deferred ? closed.filter(r => r !== deferred) : closed
+  const deferred = deferredRoundSeqs(closed, state)
+  const eligibleClosed = deferred.size ? closed.filter(r => !deferred.has(r.endSeq)) : closed
   const loadedSkills = retainedSkills(eligibleClosed, entries, openStep2Index)
   const history = []
   const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, fullCompactionThrough, compactedSeqs)
@@ -432,7 +432,7 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayC
           history.push(note('archive-notice', 'slim:archive:' + run.rounds.at(-1).endSeq,
             '[Slim 历史归档]\n较早的 ' + run.rounds.length + ' 个' + (run.rounds.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
         }
-      } else if (deferred && round === deferred && !roundInfo.overflow) {
+      } else if (deferred.has(round.endSeq) && !roundInfo.overflow) {
         history.push(message)
       } else {
         appendDialogue(history, entry, round, roundInfo, 'main', mode)

@@ -1,3 +1,4 @@
+import { isValidDelay } from './settings.js'
 import {
   abortCompression,
   abortError,
@@ -9,7 +10,6 @@ import {
   inspectCompactionRuler,
   maybeStartCatchup,
   memoryIsCurrent,
-  reconcileCompressionForSettings,
   runActiveCompaction,
   startCompactionPreview,
 } from './compression.js'
@@ -23,7 +23,6 @@ import { resolveStorageDir } from './storage-dir.js'
 import { CompressionHistoryRecorder, SlimHistoryService } from './compression-history.js'
 import { registerSlimTools } from './tools.js'
 import { buildSlimMessages } from './context.js'
-import { isDelayCompressionEnabled } from './settings.js'
 
 export const name = 'dsh-slim'
 export const inject = ['llm', 'tools', 'systemPrompt']
@@ -53,7 +52,7 @@ const CONFIG_DEFAULTS = {
   maxCompressionInputChars: 1500000,
   summarizationProvider: '',
   summarizationModel: '',
-  delayCompressionByOneTurn: false,
+  compressionDelayTurns: 0,
 }
 
 function integerOr(value, fallback, minimum = 0) {
@@ -96,7 +95,7 @@ export function normalizeConfig(input = {}) {
   const model = typeof config.summarizationModel === 'string' ? config.summarizationModel.trim() : ''
   config.summarizationProvider = provider
   config.summarizationModel = model
-  config.delayCompressionByOneTurn = config.delayCompressionByOneTurn === true
+  if (!isValidDelay(config.compressionDelayTurns)) config.compressionDelayTurns = 0
   return config
 }
 
@@ -238,12 +237,17 @@ export function apply(ctx, inputConfig = {}) {
     if (previousOwner) previousOwner.detach()
     const { events, transcript } = captureEffective(session, config.programToolName, session.deriveMessages())
     let raw = store.load(session.id)
+    // Snapshot before looking up a seeded parent's memory. Each child owns its delay.
+    const hasDelay = isValidDelay(raw?.compressionDelayTurns)
+    const delay = hasDelay ? raw.compressionDelayTurns
+      : ctx.get?.('slimSettings')?.captureSession(session) ?? config.compressionDelayTurns
     let adopted = false
     if (!raw && session.header?.isSeeded && session.header?.parentSession) {
       raw = store.load(session.header.parentSession)
       adopted = raw !== null
     }
     const state = normalizeState(raw, session.id, events, transcript.openRound, effectiveDigests(transcript), transcript)
+    state.compressionDelayTurns = delay
     const existing = controllers.get(session.id)
     if (existing) detachController(existing)
     const ctl = makeController({
@@ -282,7 +286,7 @@ export function apply(ctx, inputConfig = {}) {
     controllers.set(session.id, ctl)
     bySession.set(session, ctl)
     activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
-    if ((adopted && (state.compaction || state.compactions?.length > 0 || state.memory || state.archive))
+    if (!hasDelay
       || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
         || (Array.isArray(raw.compactions) && raw.compactions.length !== ctl.state.compactions.length)
         || (raw.memory && !ctl.state.memory)
@@ -430,7 +434,7 @@ export function apply(ctx, inputConfig = {}) {
       const toolsTokens = toolsKnown ? estimateToolsTokens(header.tools) : config.coldStartToolsReserveTokens
       const extraTokens = estimateMessagesTokens(decision.messages) + toolsTokens
       const snapshot = captureEffective(agent.session, config.programToolName)
-      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id, mode: config.mode, delayCompressionByOneTurn: isDelayCompressionEnabled(ctl) })
+      const projected = buildSlimMessages({ view: snapshot, state: ctl.refresh(snapshot), sessionId: agent.session.id, mode: config.mode })
       const promptEstimate = estimateMessagesTokens(projected) + extraTokens
       if (promptEstimate <= routeBudget.budget) return decision
       const result = await reducePromptPressure(ctl, {
@@ -489,15 +493,6 @@ export function apply(ctx, inputConfig = {}) {
       ctx.logger?.warn?.(`dsh-slim: overflow guard skipped: ${String(error)}`)
       return next()
     }
-  })
-
-  ctx.inject(['slimSettings'], settingsCtx => {
-    const unsubscribe = settingsCtx.slimSettings.subscribe(() => {
-      for (const ctl of controllers.values()) {
-        if (!ctl.disposed) void reconcileCompressionForSettings(ctl)
-      }
-    })
-    settingsCtx.effect(() => unsubscribe, 'dsh-slim.settings-watch')
   })
 
   ctx.effect(() => () => {

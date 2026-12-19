@@ -1,6 +1,5 @@
 import { buildSlimMessages } from './context.js'
 import { compactedSeqSet, fullCompactionAnchor } from './controller.js'
-import { isDelayCompressionEnabled } from './settings.js'
 import { effectiveDigests } from './store.js'
 
 const CJK = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/
@@ -92,7 +91,7 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
   const projected = new Map(entries.filter(item => item.seq !== undefined).map(item => [item.seq, item.message]))
   const digests = effectiveDigests(transcript)
   const target = Math.max(0, Math.floor(targetSlimTokens))
-  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id, mode: ctl.config?.mode, delayCompressionByOneTurn: isDelayCompressionEnabled(ctl) })
+  const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id, mode: ctl.config?.mode })
   const tokenCount = state => estimateMessagesTokens(messagesForState(state))
 
   const result = await ctl.mutate((original) => {
