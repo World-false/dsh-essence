@@ -22,7 +22,7 @@ const END_KINDS = new Set(['completed', 'aborted', 'blocked', 'error', 'max-toke
 const CANCEL_CAUSES = new Set(['user', 'parent', 'hook', 'disposed', 'legacy'])
 const HISTORY_TOOLS = new Set(['read_chat_turn', 'read_tool_call', 'history_turn', 'history_tool'])
 export const ORIGINAL_BASIS = 'native-history-v1'
-const RETIRED = '[Slim：这次历史查询所依赖的有效历史已更新，请按当前轮次和调用编号重新查询。]'
+const RETIRED = '[Essence：这次历史查询所依赖的有效历史已更新，请按当前轮次和调用编号重新查询。]'
 
 const messageOf = e => e?.type === 'user/message' ? e.data : e?.data?.message
 const callIdOf = m => m?.toolCallId ?? m?.source?.callId
@@ -342,7 +342,7 @@ export function captureEffective(session, programToolName = 'run_code', nativeMe
   if ((getter || incoming !== undefined) && !Array.isArray(incoming)) throw new Error('DSH native messages are unavailable')
   const nodes = session?.surface?.nodes
   if (!nodes || typeof session.deriveEventMessage !== 'function') {
-    throw new Error('Slim 不能读取当前 DSH 的有效历史；不回退到原始会话日志。')
+    throw new Error('Essence 不能读取当前 DSH 的有效历史；不回退到原始会话日志。')
   }
   const events = session.snapshotEvents()
   const generation = session.surface.contentGeneration

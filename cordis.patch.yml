@@ -1,10 +1,10 @@
-# dsh-essence adds two Slim presets alongside DSH's shipped presets without
+# dsh-essence adds two Essence presets alongside DSH's shipped presets without
 # modifying any built-in preset or the profile default:
-#   - slim (slim-ptc): based on shipped PTC, replacing compaction with Slim and
+#   - slim (Essence-PTC): based on shipped PTC, replacing compaction with Essence and
 #     intentionally omitting time-context.
-#   - slim-standard (slim-标准): based on shipped Standard, keeping
-#     workflow-ptc/tool-workflow and tool-cordis, replacing compaction with Slim
-#     and intentionally omitting time-context (matching slim-ptc).
+#   - slim-standard (Essence-标准): based on shipped Standard, keeping
+#     workflow-ptc/tool-workflow and tool-cordis, replacing compaction with Essence
+#     and intentionally omitting time-context (matching Essence-PTC).
 # DSH discovers the web client only on a bare package row. Keep both runtimes
 # scoped to their own presetId inside their respective preset declarations.
 - insert:
@@ -12,7 +12,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: slim
-        name: slim-ptc
+        name: Essence-PTC
         description: 保留 PTC 全部能力，分开保存历史问答、工具过程与每轮压缩记忆。
         order: 10
         plugins:
@@ -134,7 +134,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: slim-standard
-        name: slim-标准
+        name: Essence-标准
         description: 保留标准模式全部能力，分开保存历史问答、工具过程与每轮压缩记忆。
         order: 11
         plugins:

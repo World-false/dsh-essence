@@ -1,47 +1,38 @@
-# dsh-essence
+# Essence
 
-> Per-turn conversation compression memory, on-demand verbatim history lookup, and interactive `/compact` for DeepSeek Harness (DSH).
+让 DeepSeek Harness 的长对话少带些旧日志。Essence 自动整理每轮工具输出，保留问答和工作记忆，需要核对细节时，模型还能回查原文。
 
-为 DeepSeek Harness（DSH）提供每轮自动压缩记忆、历史原文按需回查与交互式主动压缩的精简预设插件。不修改原生预设，不改写原始会话日志。
+[下载安装包](https://github.com/World-false/dsh-essence/releases/latest/download/dsh-essence.zip) · [安装指南](#安装) · [完整演示（1080p，含旁白，46 秒）](https://github.com/World-false/dsh-essence/releases/download/v0.1.1/dsh_essence_launch_1080p30.mp4)
 
-- 适配版本：DSH `0.3.0-rc.3` / `0.3.0-rc.4`
-
-## 两种预设模式
-
-安装启用后，新建会话时可按需选择以下两种模式（共用同一套压缩与记忆核心，不影响原生预设）：
-
-- **slim-ptc**：基于原生 PTC 模式，通过代码执行调用工具并回查历史。
-- **slim-标准**：基于 DSH 标准模式，直接提供标准工具集与历史回查工具。
-
-## 核心功能
-
-- **每轮后台自动压缩**：每个有效轮次结束后在后台生成并更新工作记忆；发给模型的上下文只保留精简后的有效问答与最新记忆，自动省去旧轮次冗长的工具调用过程。（注：后台自动压缩会额外产生模型调用与 Token 消耗，可在进阶配置中指定更轻量的摘要模型。）
-- **主动交互式压缩（`/compact`）**：在桌面端输入 `/compact` 可弹出横向轮次刻度尺，支持点选或拖选任意区间做分段压缩或全量压缩，生成后支持预览节省量、暂时收起继续对话、稍后恢复并确认替换。
-- **历史原文按需回查**：需要核对早期细节时，模型可通过 `read_chat_turn`（关键词检索、轮次目录）和 `read_tool_call`（查看工具调用与返回值）随时调取未撤回的历史记录。
-- **独立「压缩」页与 Slim 设置**：
-  - 在会话顶部的「压缩」页可查看当前生效的历史摘要、自动记忆及逐轮压缩记录。
-  - 在「设置 → Slim」中可单独开关 **slim-ptc** / **slim-标准** 的新建入口，以及设置 **自动压缩延迟轮数**（默认 `0` 即每轮结束立即压缩；设为更大整数可多保留最近若干轮的完整工具过程，每个新会话独立保存）。
-- **上下文超窗保护**：接近上下文窗口上限时，自动按预估体积裁剪旧内容或缩小当前轮大型工具返回，尽量避免对话中断。
+[![Essence 演示：自动整理历史工具记录，拖选对话并预览压缩结果](https://raw.githubusercontent.com/World-false/dsh-essence/v0.1.1/essence.gif)](https://github.com/World-false/dsh-essence/releases/download/v0.1.1/dsh_essence_launch_1080p30.mp4)
 
 ## 安装
 
-- **方式一（推荐）**：在 DSH 桌面端插件市场搜索 `dsh-essence` 安装，或直接通过仓库地址安装。
-- **方式二（本地安装）**：下载仓库后，在目录外执行：
-  ```sh
-  dsh plugin --profile <你的 profile> add ./dsh-essence
-  ```
+适用于 DeepSeek Harness（DSH）0.3.0-rc.3 / 0.3.0-rc.4。本次在 Windows 的 rc.4 上验证。
 
-安装完成后重载插件或重启 DSH，新建空白会话即可在预设列表中选择 **slim-ptc** 或 **slim-标准**。
+1. 下载上方的 **dsh-essence.zip**，解压到固定位置。确认解压出的 `dsh-essence` 文件夹内有 `package.json` 和 `cordis.patch.yml`。
+2. 在支持本地插件的桌面端，通过插件管理器选择这个文件夹。使用 DSH 命令行时，在该文件夹的上一级目录运行以下命令。示例安装到 `web`，请按实际使用的 profile 替换。
+
+   ```sh
+   dsh plugin --profile web add ./dsh-essence
+   ```
+
+3. 重载插件或重启 DSH。新建空白会话，在预设列表里选择 **Essence-标准** 或 **Essence-PTC**。本地安装可能引用原文件夹，请保留它。
+
+沿用标准工具调用方式时选 **Essence-标准**。习惯用代码编排工具时选 **Essence-PTC**。两者提供相同的记忆和压缩功能，原生预设及默认选择保持不变。
 
 ## 日常使用
 
-1. 新建会话并选择 **slim-ptc** 或 **slim-标准**，正常对话即可。
-2. 对话每结束一轮会自动在后台更新记忆，无需等待进度条即可继续输入。
-3. 需要整理长对话时，输入 `/compact` 框选轮次并预览确认；想看当前记忆和摘要状态，随时切到「压缩」页查看。
+- **自动整理**。正常聊天即可。默认每轮结束后在后台更新工作记忆。打开会话顶部的「压缩」页可查看摘要、记忆和各轮状态。
+- **手动精简**。在桌面端输入 `/compact`，点选或拖选轮次，对照原文、摘要和预计变化，确认后再替换。预计变长的部分默认不勾选。
+- **回查细节**。需要复核时，直接请模型查找早先的对话或工具输出。模型可用 `read_chat_turn` 和 `read_tool_call` 读取有效历史。插件不会改写原始会话日志。
+- **调整时机**。在「设置 → Essence」里可隐藏不使用的预设入口，或增加自动压缩延迟轮数，让最近几轮保留完整工具过程。新会话会保存各自的延迟设置。
+
+自动整理会额外调用模型，下一轮请求有时需要等待记忆更新。演示中的 53% 是所选四轮内容的预估缩减比例，实际用量和费用取决于对话内容及模型。
 
 ## 进阶配置
 
-大部分选项可直接在桌面端 **设置 → Slim** 调整。如需自定义压缩模型路由、上下文阈值或等待时间，可在对应 profile 的 `cordis.patch.yml` 中配置 `slim-runtime`（全部可选）：
+大部分选项可直接在桌面端 **设置 → Essence** 调整。如需自定义压缩模型路由、上下文阈值或等待时间，可在对应 profile 的 `cordis.patch.yml` 中配置 `slim-runtime`（全部可选）：
 
 - `summarizationProvider` / `summarizationModel`：指定专门用于压缩摘要的模型（默认跟随当前会话模型）。
 - `thresholdRatio`：上下文预估裁剪阈值，默认 `0.82`。

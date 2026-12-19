@@ -759,7 +759,7 @@ function publicRulerItem(item) {
 }
 
 export function inspectCompactionRuler(ctl) {
-  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭')
+  if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭')
   const view = ctl.view()
   const state = ctl.refresh(view)
   const items = buildRulerItems(ctl, view, state)
@@ -1014,7 +1014,7 @@ function pruneOldPreviews(ctl) {
  * Coordinates with auto-worker during generation only; never mutates ctl.state or ctl.history.
  */
 export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = false } = {}) {
-  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭，无法执行主动压缩')
+  if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭，无法执行主动压缩')
   if (ctl.compacting) {
     throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
   }
@@ -1484,7 +1484,7 @@ function validatePreviewGroupsAgainstLive(selectedGroups, liveView, currentState
  * Atomically commit checked preview groups without re-calling the LLM.
  */
 export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds } = {}) {
-  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭，无法提交替换')
+  if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭，无法提交替换')
   const job = ctl.pendingPreviews?.get(previewId)
   if (!job) {
     throw Object.assign(new Error('找不到对应的主动压缩预览，可能已过期或已被放弃'), { code: 'PREVIEW_NOT_FOUND' })
@@ -1696,7 +1696,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
  * Q&A, valid working memory, and uncovered work records) into one full summary.
  */
 export async function runActiveCompaction(ctl, signal) {
-  if (ctl.disposed) throw new Error('Slim 会话已关闭，无法执行主动压缩')
+  if (ctl.disposed) throw new Error('Essence 会话已关闭，无法执行主动压缩')
   if (ctl.compacting) {
     throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
   }

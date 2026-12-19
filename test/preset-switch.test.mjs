@@ -117,7 +117,7 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
   await ctx.plugin(AgentPreset, { id: 'ptc', name: 'PTC', plugins: [{ name: pathToFileURL(markerPath).href }] })
   await ctx.plugin(AgentPreset, {
     id: 'slim',
-    name: 'slim-ptc',
+    name: 'Essence-PTC',
     plugins: [{
       name: new URL('../src/index.js', import.meta.url).href,
       config: {
@@ -132,7 +132,7 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
   })
   await ctx.plugin(AgentPreset, {
     id: 'slim-standard',
-    name: 'slim-标准',
+    name: 'Essence-标准',
     plugins: [{
       name: new URL('../src/index.js', import.meta.url).href,
       config: {

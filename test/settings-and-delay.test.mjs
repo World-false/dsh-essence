@@ -182,12 +182,12 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
     const slimRuntimeUrl = pathToFileURL(join(process.cwd(), 'src/index.js')).href
     await ctx.plugin(AgentPreset, {
       id: 'slim',
-      name: 'slim-ptc',
+      name: 'Essence-PTC',
       plugins: [{ name: slimRuntimeUrl, config: { presetId: 'slim', mode: 'ptc', storageDir } }],
     })
     await ctx.plugin(AgentPreset, {
       id: 'slim-standard',
-      name: 'slim-标准',
+      name: 'Essence-标准',
       plugins: [{ name: slimRuntimeUrl, config: { presetId: 'slim-standard', mode: 'standard', storageDir } }],
     })
     ctx.llm.registerAdapter(['mock'], adapter)
@@ -562,7 +562,16 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   bundle.factory(() => harness.React).apply({
     effect(fn) { return fn() },
     locale: {
-      register(_ns, dicts) { messages = dicts.zh },
+      register(_ns, dicts) {
+        messages = dicts.zh
+        for (const [locale, standard] of [['zh', 'Essence-标准'], ['en', 'Essence-Standard']]) {
+          const strings = dicts[locale]
+          assert.equal(strings['settings.nav'], 'Essence')
+          assert.equal(strings['settings.presetPtcLabel'], 'Essence-PTC')
+          assert.equal(strings['settings.presetStandardLabel'], standard)
+          assert.doesNotMatch(Object.values(strings).join('\n'), /\bslim\b/i)
+        }
+      },
       bind() { return t },
     },
     slots: {
@@ -588,7 +597,7 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
 
   assert.ok(registered.has('settings.section:dsh-slim'), 'settings.section must be registered')
   assert.ok(registered.has('settings.section.icon:dsh-slim'), 'settings.section.icon must be registered')
-  assert.equal(registered.get('settings.section:dsh-slim').slot.label(), 'Slim')
+  assert.equal(registered.get('settings.section:dsh-slim').slot.label(), 'Essence')
 
   function nodes(value) {
     if (Array.isArray(value)) return value.flatMap(child => nodes(child))
@@ -610,6 +619,9 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   assert.equal(switches()[1].props['aria-checked'], 'true')
   const input = () => nodes(tree).find(n => n.tag === 'input')
   assert.equal(input().props.value, '0')
+  assert.match(textContent(tree), /Essence 设置/)
+  assert.match(textContent(tree), /Essence-PTC/)
+  assert.match(textContent(tree), /Essence-标准/)
   assert.match(textContent(tree), /旧会话不受影响/)
   assert.match(textContent(tree), /另选默认预设/)
   assert.match(textContent(tree), /新建会话或重启软件/)

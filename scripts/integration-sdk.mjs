@@ -2,10 +2,10 @@
 // Installs dsh-slim ONCE into an isolated sdk-preset profile (without altering
 // native presets or the default preset) and verifies in ONE running real DSH
 // SDK host:
-//   1. Preset registry lists native ptc & standard plus slim (slim-ptc) & slim-standard (slim-标准).
-//   2. slim (slim-ptc) vs native ptc: exact PTC toolset (['run_code']), PTC history
+//   1. Preset registry lists native ptc & standard plus slim (Essence-PTC) & slim-standard (Essence-标准).
+//   2. slim (Essence-PTC) vs native ptc: exact PTC toolset (['run_code']), PTC history
 //      lookup inside run_code, time-context hidden, 1 compression/turn.
-//   3. slim-standard (slim-标准) vs native standard: exact standard toolset + direct
+//   3. slim-standard (Essence-标准) vs native standard: exact standard toolset + direct
 //      read_chat_turn/read_tool_call (no run_code), direct tool calls & history lookup,
 //      time-context hidden in both Slim modes, 10-layer order, /compact, 1 compression/turn.
 //   4. Coexistence in the SAME host: concurrent slim + slim-standard + ptc + standard
@@ -376,8 +376,8 @@ try {
     const byId = new Map(presets.map(p => [p.id, p]))
     assert.ok(byId.has('ptc'), 'native ptc preset must remain available')
     assert.ok(byId.has('standard'), 'native standard preset must remain available')
-    assert.equal(byId.get('slim')?.name, 'slim-ptc', 'legacy slim preset must display as slim-ptc')
-    assert.equal(byId.get('slim-standard')?.name, 'slim-标准', 'standard slim preset must display as slim-标准')
+    assert.equal(byId.get('slim')?.name, 'Essence-PTC', 'legacy slim preset must display as Essence-PTC')
+    assert.equal(byId.get('slim-standard')?.name, 'Essence-标准', 'standard slim preset must display as Essence-标准')
 
     // 2. Blank-session repeated switching across all 4 presets in ONE real host.
     const swId = 'dual-switch-session'
@@ -419,7 +419,7 @@ try {
       ],
     })
 
-    // Run slim (slim-ptc) turns 1 & 2 (with PTC history lookup).
+    // Run slim (Essence-PTC) turns 1 & 2 (with PTC history lookup).
     await host1.api('/turn', {
       sessionId: slimPtcId,
       prompt: 'slim ptc turn 1',
@@ -430,7 +430,7 @@ try {
     })
     await host1.waitCapture(r => r.filter(x => x.purpose === 'compaction' && x.sessionId === slimPtcId).length === 1, 'slim-ptc turn 1 compaction')
 
-    // Run slim-standard (slim-标准) turns 1 & 2 (direct tool + direct history lookup) while slim-ptc is also live!
+    // Run slim-standard (Essence-标准) turns 1 & 2 (direct tool + direct history lookup) while Essence-PTC is also live!
     await host1.api('/turn', {
       sessionId: slimStdId,
       prompt: 'slim std turn 1',
@@ -555,7 +555,7 @@ try {
     assert.deepEqual(seq, seq.toSorted((a, b) => a - b), `${label}: layer order violated: ${JSON.stringify(describeMessages(messages))}`)
   }
 
-  // slim (slim-ptc) vs native ptc: exact ['run_code'], hides time-context, 10-layer order, PTC policy, 1 compression/turn, /compact, zero duplicate labels.
+  // slim (Essence-PTC) vs native ptc: exact ['run_code'], hides time-context, 10-layer order, PTC policy, 1 compression/turn, /compact, zero duplicate labels.
   assert.equal(sPtc.comp.length, 5, 'slim-ptc: 4 normal turns + 1 /compact => exactly 5 compaction calls')
   for (const call of sPtc.main) {
     assert.deepEqual(call.tools.map(t => t.name), ['run_code'], 'slim-ptc exposes only run_code like native ptc')
@@ -578,7 +578,7 @@ try {
   assert.equal((sPtcResumedText.match(/\[第 3 轮/g) ?? []).length, 1)
   assert.match(sPtcResumedText, /SDK-MEMORY-dual-slim-ptc-4/)
 
-  // slim-standard (slim-标准) vs native standard: exact standard tools + history tools, no run_code, hides time-context, 10-layer order, 1 compression/turn, /compact.
+  // slim-standard (Essence-标准) vs native standard: exact standard tools + history tools, no run_code, hides time-context, 10-layer order, 1 compression/turn, /compact.
   const nativeStdTools = nStd.main[0].tools.map(t => t.name).sort()
   const expectedSlimStdTools = [...new Set([...nativeStdTools, 'read_chat_turn', 'read_tool_call'])].sort()
   assert.equal(sStd.comp.length, 5, 'slim-standard: 4 normal turns + 1 /compact => exactly 5 compaction calls')
@@ -608,7 +608,7 @@ try {
 
   console.log(JSON.stringify({
     ok: true,
-    presets: ['ptc', 'standard', 'slim (slim-ptc)', 'slim-standard (slim-标准)'],
+    presets: ['ptc', 'standard', 'slim (Essence-PTC)', 'slim-standard (Essence-标准)'],
     slimPtc: {
       mainCalls: sPtc.main.length,
       compressions: sPtc.comp.length,
