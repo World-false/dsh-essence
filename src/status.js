@@ -84,7 +84,7 @@ export function apply(ctx) {
           && waiting.get(payload.sessionId)?.turn === payload.turn
         return { ok: true, value: active }
       }
-      if (!owner) return failure('forbidden', '仅会话所有者可以查看或修改 Slim 设置与压缩记录')
+      if (!owner) return failure('forbidden', '仅会话所有者可以查看或修改 Essence 设置与压缩记录')
       if (method === 'getSettings') {
         return { ok: true, value: settings.get() }
       }
@@ -97,7 +97,7 @@ export function apply(ctx) {
           return { ok: true, value: result.settings }
         } catch (error) {
           ctx.logger?.warn?.(`dsh-slim: could not save settings: ${String(error)}`)
-          return failure('internal', '保存 Slim 设置失败')
+          return failure('internal', '保存 Essence 设置失败')
         }
       }
       const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length > 0
@@ -130,12 +130,12 @@ export function apply(ctx) {
           }
           case 'compactInspect': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设，无法打开 Slim 主动压缩')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设，无法打开 Essence 主动压缩')
             return { ok: true, value: bridge.inspect() }
           }
           case 'compactGenerate': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设，无法执行主动压缩')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设，无法执行主动压缩')
             return {
               ok: true,
               value: bridge.generate({
@@ -146,7 +146,7 @@ export function apply(ctx) {
           }
           case 'compactProgress': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设')
             if (typeof payload?.previewId !== 'string' || !payload.previewId) {
               return failure('invalid-request', '缺少 previewId')
             }
@@ -154,7 +154,7 @@ export function apply(ctx) {
           }
           case 'compactCancel': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设')
             if (typeof payload?.previewId !== 'string' || !payload.previewId) {
               return failure('invalid-request', '缺少 previewId')
             }
@@ -162,7 +162,7 @@ export function apply(ctx) {
           }
           case 'compactDiscard': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设')
             if (typeof payload?.previewId !== 'string' || !payload.previewId) {
               return failure('invalid-request', '缺少 previewId')
             }
@@ -170,7 +170,7 @@ export function apply(ctx) {
           }
           case 'compactCommit': {
             const bridge = compactControllers.get(sessionId)
-            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设')
             if (typeof payload?.previewId !== 'string' || !payload.previewId) {
               return failure('invalid-request', '缺少 previewId')
             }
@@ -184,7 +184,7 @@ export function apply(ctx) {
         const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : 'internal'
         const message = typeof error?.message === 'string' && error.message.trim().length > 0
           ? error.message.trim()
-          : '处理 Slim 压缩请求失败'
+          : '处理 Essence 压缩请求失败'
         if (code === 'internal') {
           ctx.logger?.warn?.(`dsh-slim: RPC ${method} failed: ${String(error)}`)
         }

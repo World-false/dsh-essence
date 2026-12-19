@@ -60,7 +60,7 @@ export function callDisplayTitle(turn, call) {
 function sessionTranscript(exec, config, getController) {
   const session = exec.agent?.session
   const ctl = getController(session)
-  if (!session || !ctl) throw new Error('历史查询工具只能在已启用的 Slim 会话中使用。')
+  if (!session || !ctl) throw new Error('历史查询工具只能在已启用的 Essence 会话中使用。')
   return effectiveTranscript(session, config.programToolName)
 }
 
@@ -93,7 +93,7 @@ export function registerSlimTools(ctx, config, getController) {
   ctx.tools.register({
     name: 'read_chat_turn',
     description: [
-      '查找当前 Slim 会话中的有效轮次、对话、工具目录与关键词证据（含已主动压缩或归档但仍可合法回查的轮次）。',
+      '查找当前 Essence 会话中的有效轮次、对话、工具目录与关键词证据（含已主动压缩或归档但仍可合法回查的轮次）。',
       isStandard
         ? '只记得部分内容或不确定发生在哪一轮时，优先用 read_chat_turn({ mode: "search", keywords: [...] }) 按关键词搜索有效问答、助手进度、工具名、参数、脚本代码和已保存结果。支持中英文混合关键词（英文不区分大小写，任意一个命中即返回）；可附加 turn 仅搜单轮。搜索只返回命中的轮次、来源、调用编号和简短片段，用于定位后再按需读全文。'
         : '只记得部分内容或不确定发生在哪一轮时，优先用 read_chat_turn({ mode: "search", keywords: [...] }) 按关键词搜索有效问答、助手进度、工具名、参数、PTC 代码和已保存结果。支持中英文混合关键词（英文不区分大小写，任意一个命中即返回）；可附加 turn 仅搜单轮。搜索只返回命中的轮次、来源、调用编号和简短片段，用于定位后再按需读全文。',
@@ -186,7 +186,7 @@ export function registerSlimTools(ctx, config, getController) {
   ctx.tools.register({
     name: 'read_tool_call',
     description: [
-      '读取当前 Slim 会话中某一次工具调用的详细记录。',
+      '读取当前 Essence 会话中某一次工具调用的详细记录。',
       isStandard
         ? '传入 read_chat_turn（含 mode:"search" / "tools" / "full"）实际列出的 turn 和调用标识 call，可查普通调用，也兼容旧 PTC 会话中的程序入口。'
         : '传入 read_chat_turn（含 mode:"search" / "tools" / "full"）实际列出的 turn 和调用标识 call，可查普通调用或 PTC 程序入口。',

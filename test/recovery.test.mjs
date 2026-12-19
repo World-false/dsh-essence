@@ -291,7 +291,8 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
     window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
     AbortController, setTimeout(fn) { check = fn }, clearTimeout() { check = null },
   })
-  assert.equal(bundle.id, 'dsh-slim')
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(bundle.id, manifest.name, 'DSH loads the client module by package name')
   const client = bundle.factory(name => { assert.equal(name, 'react'); return mockReact })
   const { Context } = await loadPackage('cordis')
   const ctx = new Context()
@@ -342,7 +343,6 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   await provider.await()
   await ctx.plugin(client).await()
   assert.equal(typeof failureNotice, 'function')
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   for (const name of ['connection', 'locale', 'ui-conversation', 'ui-settings']) {
     assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-' + name), name)
   }

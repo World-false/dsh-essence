@@ -318,7 +318,7 @@ export function apply(ctx, inputConfig = {}) {
       async handler(invocation) {
         if (invocation.rawInput.trim().length > 0) return { kind: 'error', text: '用法：/compact（不接受参数）' }
         const ctl = getController(invocation.agent.session)
-        if (!ctl) return { kind: 'error', text: 'Slim 主动压缩命令只能用于 Slim 会话。' }
+        if (!ctl) return { kind: 'error', text: 'Essence 主动压缩命令只能用于 Essence 会话。' }
         const signal = invocation.signal
         try {
           const result = await runActiveCompaction(ctl, signal)
