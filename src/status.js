@@ -1,4 +1,4 @@
-// One host-wide, transient wait indicator, settings store, and preset visibility filter.
+// One host-wide, transient wait indicator, settings store, compaction bridge, and preset visibility filter.
 export const name = 'dsh-slim-status'
 import { SlimHistoryService } from './compression-history.js'
 import { resolveStorageDir } from './storage-dir.js'
@@ -15,6 +15,19 @@ export function apply(ctx) {
       return () => {
         if (waiting.get(sessionId) === entry) waiting.delete(sessionId)
       }
+    },
+  })
+
+  const compactControllers = new Map()
+  ctx.provide('slimCompactBridge', {
+    register(sessionId, handlers) {
+      compactControllers.set(sessionId, handlers)
+      return () => {
+        if (compactControllers.get(sessionId) === handlers) compactControllers.delete(sessionId)
+      }
+    },
+    get(sessionId) {
+      return compactControllers.get(sessionId) ?? null
     },
   })
 
@@ -48,12 +61,17 @@ export function apply(ctx) {
     }, 'dsh-slim.preset-visibility')
   })
 
-  const history = new SlimHistoryService(resolveStorageDir(ctx, {}), sessionId => {
-    const session = ctx.get?.('sessions')?.get?.(sessionId)
-    // An unopened session has no authoritative projection. Don't display an
-    // unchecked sidecar merely because a file exists for this id.
-    return session ? effectiveDigests(captureEffective(session, undefined, session.deriveMessages()).transcript) : undefined
-  })
+  const history = new SlimHistoryService(
+    resolveStorageDir(ctx, {}),
+    sessionId => {
+      const session = ctx.get?.('sessions')?.get?.(sessionId)
+      return session ? effectiveDigests(captureEffective(session, undefined, session.deriveMessages()).transcript) : undefined
+    },
+    sessionId => {
+      const session = ctx.get?.('sessions')?.get?.(sessionId)
+      return session ? captureEffective(session, undefined, session.deriveMessages()).transcript : undefined
+    },
+  )
   ctx.provide('slimHistory', history)
 
   // Headless SDK profiles have no web channel.
@@ -97,7 +115,8 @@ export function apply(ctx) {
               return failure('invalid-request', 'seq 必须是非负整数')
             }
             const kind = payload?.kind === 'active' ? 'active' : 'auto'
-            return { ok: true, value: { summary: history.summary(sessionId, payload.seq, kind) } }
+            const recordId = typeof payload?.recordId === 'string' && payload.recordId.length > 0 ? payload.recordId : null
+            return { ok: true, value: { summary: history.summary(sessionId, payload.seq, kind, recordId) } }
           }
           case 'compressionNotice':
             return { ok: true, value: { notice: history.failureNotice(sessionId) } }
@@ -108,12 +127,67 @@ export function apply(ctx) {
             history.dismissNotice(sessionId, payload.id)
             return { ok: true, value: true }
           }
+          case 'compactInspect': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设，无法打开 Slim 主动压缩')
+            return { ok: true, value: bridge.inspect() }
+          }
+          case 'compactGenerate': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设，无法执行主动压缩')
+            return {
+              ok: true,
+              value: bridge.generate({
+                groups: Array.isArray(payload?.groups) ? payload.groups : undefined,
+                selectAll: payload?.selectAll === true,
+              }),
+            }
+          }
+          case 'compactProgress': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (typeof payload?.previewId !== 'string' || !payload.previewId) {
+              return failure('invalid-request', '缺少 previewId')
+            }
+            return { ok: true, value: bridge.progress(payload.previewId) }
+          }
+          case 'compactCancel': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (typeof payload?.previewId !== 'string' || !payload.previewId) {
+              return failure('invalid-request', '缺少 previewId')
+            }
+            return { ok: true, value: bridge.cancel(payload.previewId) }
+          }
+          case 'compactDiscard': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (typeof payload?.previewId !== 'string' || !payload.previewId) {
+              return failure('invalid-request', '缺少 previewId')
+            }
+            return { ok: true, value: bridge.discard(payload.previewId) }
+          }
+          case 'compactCommit': {
+            const bridge = compactControllers.get(sessionId)
+            if (!bridge) return failure('not-slim', '当前会话未启用 Slim 预设')
+            if (typeof payload?.previewId !== 'string' || !payload.previewId) {
+              return failure('invalid-request', '缺少 previewId')
+            }
+            const selectedGroupIds = Array.isArray(payload?.selectedGroupIds) ? payload.selectedGroupIds : []
+            return { ok: true, value: await bridge.commit({ previewId: payload.previewId, selectedGroupIds }) }
+          }
           default:
             return failure('not-found', '未知的压缩记录方法')
         }
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-slim: compression history RPC failed: ${String(error)}`)
-        return failure('internal', '读取压缩记录失败')
+        const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : 'internal'
+        const message = typeof error?.message === 'string' && error.message.trim().length > 0
+          ? error.message.trim()
+          : '处理 Slim 压缩请求失败'
+        if (code === 'internal') {
+          ctx.logger?.warn?.(`dsh-slim: RPC ${method} failed: ${String(error)}`)
+        }
+        return failure(code, message)
       }
     })
   })

@@ -1,13 +1,19 @@
 import {
   abortCompression,
   abortError,
+  cancelCompactionPreview,
+  commitCompactionPreview,
+  discardCompactionPreview,
   enqueueTurnCompression,
+  getCompactionPreview,
+  inspectCompactionRuler,
   maybeStartCatchup,
   memoryIsCurrent,
   reconcileCompressionForSettings,
   runActiveCompaction,
+  startCompactionPreview,
 } from './compression.js'
-import { makeController, normalizeState } from './controller.js'
+import { getCompactionSegments, makeController, normalizeState } from './controller.js'
 import { captureEffective } from './effective.js'
 import { installRequestView } from './request-view.js'
 import { estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
@@ -110,8 +116,6 @@ async function waitWithAbort(promise, signal, timeoutMs) {
   }
 }
 
-// DSH has claimed the input, but has not built the model request yet.
-// Only the caller waits. Cancelling the new turn must not cancel the previous one.
 async function waitForPreviousMemory(ctl, pending, signal, turn) {
   const timeout = ctl.config.compressionWaitMs
   if (!timeout || ctl.waitedWorker === pending || memoryIsCurrent(ctl)) return
@@ -131,7 +135,6 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
       }
       const settled = await waitWithAbort(current, untilDetached, remaining)
       if (!settled) {
-        // A stalled adapter must not impose the same delay on every subsequent turn.
         ctl.waitedWorker = current
         ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
         break
@@ -185,9 +188,6 @@ export function apply(ctx, inputConfig = {}) {
     let composed
     try { composed = presets.composedPreset?.(agent.ctx) } catch { composed = undefined }
     if (composed === undefined || composed === null) {
-      // A registry that reports live compositions is authoritative: an agent
-      // that is not bound to Slim must not get Slim's controller. Only older
-      // registries without composedPreset fall back to the recorded selection.
       if (typeof presets.composedPreset === 'function') return false
       try { composed = presets.presetForSession?.(agent.session) } catch { composed = undefined }
     }
@@ -204,11 +204,6 @@ export function apply(ctx, inputConfig = {}) {
     }
   }
 
-  /**
-   * Reconcile the live controller with the agent's current preset. Called on
-   * creation, on every committed selection (including switching away from
-   * Slim), and again before each step's request is derived.
-   */
   function reconcileAgent(agent) {
     if (!agent?.session) return
     const ctl = bySession.get(agent.session)
@@ -226,6 +221,8 @@ export function apply(ctx, inputConfig = {}) {
     ctl.detached.abort()
     ctl.unregisterHistoryLive?.()
     ctl.unregisterHistoryLive = null
+    ctl.unregisterCompactBridge?.()
+    ctl.unregisterCompactBridge = null
     ctl.restoreRequestView?.()
     abortCompression(ctl)
     if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
@@ -237,9 +234,6 @@ export function apply(ctx, inputConfig = {}) {
     if (!isSlimAgent(agent)) return
     const session = agent.session
     if (bySession.has(session)) return
-    // Synchronously detach any previous Slim preset instance owning this session
-    // (for example during a direct slim-ptc <-> slim-standard switch before the
-    // previous instance's global session/event listener runs).
     const previousOwner = activeOwner.get(session)
     if (previousOwner) previousOwner.detach()
     const { events, transcript } = captureEffective(session, config.programToolName, session.deriveMessages())
@@ -249,7 +243,7 @@ export function apply(ctx, inputConfig = {}) {
       raw = store.load(session.header.parentSession)
       adopted = raw !== null
     }
-    const state = normalizeState(raw, session.id, events, transcript.openRound, effectiveDigests(transcript))
+    const state = normalizeState(raw, session.id, events, transcript.openRound, effectiveDigests(transcript), transcript)
     const existing = controllers.get(session.id)
     if (existing) detachController(existing)
     const ctl = makeController({
@@ -267,19 +261,29 @@ export function apply(ctx, inputConfig = {}) {
       () => ctl.refresh().memory,
       () => ctl.digests(),
       () => ctl.refresh().compaction,
+      () => getCompactionSegments(ctl.refresh(), ctl.view().transcript),
     )
     if (!adopted && raw?.memory && !state.memory) ctl.refresh()
     ctl.unregisterHistoryLive = history.registerLive(session.id, {
       snapshot: () => ctl.history.snapshot(),
     })
+    ctl.unregisterCompactBridge = ctx.get?.('slimCompactBridge')?.register(session.id, {
+      inspect: () => inspectCompactionRuler(ctl),
+      generate: (options) => startCompactionPreview(ctl, options),
+      progress: (previewId) => getCompactionPreview(ctl, previewId),
+      cancel: (previewId) => cancelCompactionPreview(ctl, previewId),
+      discard: (previewId) => discardCompactionPreview(ctl, previewId),
+      commit: (options) => commitCompactionPreview(ctl, options),
+    }) ?? null
     ctl.lastGeneration = session.surface.contentGeneration
     ctl.overflowRetries = 0
     ctl.overflowTrial = null
     controllers.set(session.id, ctl)
     bySession.set(session, ctl)
     activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
-    if ((adopted && (state.compaction || state.memory || state.archive))
+    if ((adopted && (state.compaction || state.compactions?.length > 0 || state.memory || state.archive))
       || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
+        || (Array.isArray(raw.compactions) && raw.compactions.length !== ctl.state.compactions.length)
         || (raw.memory && !ctl.state.memory)
         || (raw.archive && !ctl.state.archive)
         || (raw.compression?.retry && !ctl.state.compression.retry)))) {
@@ -373,9 +377,6 @@ export function apply(ctx, inputConfig = {}) {
 
   ctx.on('session/event', (session, event) => {
     if (event.type === 'agent-preset/selected') {
-      // The registry rebinds the agent's scope before appending this event.
-      // Listen globally so a switch away from Slim still reaches this plugin,
-      // and a switch from another preset to Slim attaches before the turn.
       try {
         reconcileAgent(agentForSession(session))
       } catch (error) {
@@ -385,9 +386,6 @@ export function apply(ctx, inputConfig = {}) {
     }
     const ctl = bySession.get(session)
     if (!ctl || ctl.disposed) return
-    // rc.3 increments this for a replace or a message projection, not for
-    // ordinary appended messages. Do not wait for the next user prompt to
-    // revoke a published summary or the lease of an in-flight compressor.
     const generation = session.surface.contentGeneration
     if (generation !== ctl.lastGeneration) {
       ctl.lastGeneration = generation
@@ -451,9 +449,6 @@ export function apply(ctx, inputConfig = {}) {
   ctx.on('agent/request-error', async ({ agent, failure, provider, signal }, next) => {
     const ctl = bySession.get(agent.session)
     if (!ctl || ctl.disposed) return next()
-    // The previous recovery was only a trial. If its retry did not produce an
-    // assistant message, undo its archive/spill before deciding anything else;
-    // a failed retry must never leave a permanent Q&A archive behind.
     if (ctl.overflowTrial) {
       await rollbackOverflowTrial(ctl)
       return next()
@@ -468,9 +463,6 @@ export function apply(ctx, inputConfig = {}) {
       const window = info?.context?.contextWindow ?? agent.session.requestContext?.()?.contextWindow
       const reserve = header?.config?.maxTokens ?? info?.defaultMaxTokens ?? 4096
       const toolsTokens = estimateToolsTokens(header?.tools) + (header?.tools ? 0 : config.coldStartToolsReserveTokens)
-      // A provider-confirmed overflow needs a retry that fits the actual
-      // window, not a more aggressive soft threshold. If the window is unknown
-      // there is no safe fit calculation, so do not guess or retry blindly.
       const fullPromptTarget = Number.isFinite(window)
         ? Math.max(0, Math.floor(window) - reserve - config.safetyTokens)
         : 0
@@ -481,10 +473,6 @@ export function apply(ctx, inputConfig = {}) {
         targetSlimTokens: fullPromptTarget - toolsTokens,
         minimalCut: true,
       })
-      // Retry only when the resulting estimated prompt actually fits the
-      // available window budget. If an irreducible item (often the single user
-      // message that caused the overflow) still exceeds it, a retry cannot help
-      // and any new permanent archive would only hide still-useful Q&A.
       if (!result.changed || !result.fit) {
         if (!result.fit) {
           ctx.logger?.warn?.(`dsh-slim: context overflow cannot be resolved locally (estimated ${result.tokensAfter + toolsTokens} prompt tokens for a ${window ?? 'unknown'}-token window); leaving history and memory unchanged and not retrying`)

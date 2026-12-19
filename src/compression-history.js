@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { matchesDigest, SlimStore } from './store.js'
+import { matchesDigest, matchesRangeDigest, SlimStore } from './store.js'
 
 export const HISTORY_STATUSES = new Set([
   'waiting', 'compressing', 'retrying', 'success', 'failed', 'cancelled', 'interrupted',
@@ -23,14 +23,19 @@ function recordKindOf(value) {
   return value === 'active' ? 'active' : 'auto'
 }
 
-function recordKey(seq, kind = 'auto') {
+function recordKey(seq, kind = 'auto', recordId = null) {
+  if (recordKindOf(kind) === 'active' && typeof recordId === 'string' && recordId.length > 0) {
+    return `active-id:${recordId}`
+  }
   return recordKindOf(kind) === 'active' ? `active:${seq}` : String(seq)
 }
 
 function compareRecords(left, right) {
   return right.turn - left.turn
     || right.seq - left.seq
+    || (right.finishedAt ?? right.updatedAt ?? 0) - (left.finishedAt ?? left.updatedAt ?? 0)
     || (recordKindOf(right.kind) === 'active' ? 1 : 0) - (recordKindOf(left.kind) === 'active' ? 1 : 0)
+    || (right.revision ?? 0) - (left.revision ?? 0)
 }
 
 function nonNegativeInteger(value, fallback = 0) {
@@ -70,10 +75,16 @@ function normalizeRecord(raw) {
   if (!HISTORY_STATUSES.has(raw.status)) return null
   const status = raw.status
   const kind = recordKindOf(raw.kind ?? (raw.reason === 'active' ? 'active' : 'auto'))
+  const recordId = typeof raw.recordId === 'string' && raw.recordId.length > 0 ? raw.recordId : null
   return {
     kind,
+    recordId,
     turn: raw.turn,
     seq: raw.seq,
+    startTurn: optionalInteger(raw.startTurn, 1),
+    endTurn: optionalInteger(raw.endTurn, 1),
+    mode: raw.mode === 'full' || raw.mode === 'partial' ? raw.mode : null,
+    generation: optionalInteger(raw.generation, 1),
     summaryDigest: typeof raw.summaryDigest === 'string' ? raw.summaryDigest : null,
     generator: raw.generator && typeof raw.generator.provider === 'string' && typeof raw.generator.model === 'string'
       ? { provider: raw.generator.provider, model: raw.generator.model } : null,
@@ -112,7 +123,7 @@ export function normalizeHistory(raw, sessionId) {
   for (const item of raw.records) {
     const record = normalizeRecord(item)
     if (!record) continue
-    const key = recordKey(record.seq, record.kind)
+    const key = recordKey(record.seq, record.kind, record.recordId)
     if (seen.has(key)) continue
     seen.add(key)
     records.push(record)
@@ -129,6 +140,10 @@ export function summaryDigestFor(summary) {
 
 function historyKey(sessionId) {
   return createHash('sha256').update(String(sessionId)).digest('hex')
+}
+
+function recordIdHash(recordId) {
+  return createHash('sha256').update(String(recordId)).digest('hex').slice(0, 24)
 }
 
 async function writeJsonAtomic(target, value, canPublish) {
@@ -168,8 +183,13 @@ export class SlimHistoryStore {
     return join(this.directory, 'compression', `${this.keyFor(sessionId)}.json`)
   }
 
-  summaryPath(sessionId, seq, kind = 'auto') {
-    const name = recordKindOf(kind) === 'active' ? `active-${seq}.json` : `${seq}.json`
+  summaryPath(sessionId, seq, kind = 'auto', recordId = null) {
+    let name
+    if (recordKindOf(kind) === 'active' && typeof recordId === 'string' && recordId.length > 0) {
+      name = `active-seg-${recordIdHash(recordId)}.json`
+    } else {
+      name = recordKindOf(kind) === 'active' ? `active-${seq}.json` : `${seq}.json`
+    }
     return join(this.directory, 'compression', this.keyFor(sessionId), name)
   }
 
@@ -202,30 +222,30 @@ export class SlimHistoryStore {
     return published ? normalized : null
   }
 
-  async saveSummary(sessionId, seq, summary, historyDigest, canPublish, kind = 'auto') {
+  async saveSummary(sessionId, seq, summary, historyDigest, canPublish, kind = 'auto', recordId = null) {
     if (!Number.isSafeInteger(seq) || seq < 0 || typeof summary !== 'string') {
       throw new TypeError('invalid compression summary')
     }
     const normalizedKind = recordKindOf(kind)
     return writeJsonAtomic(
-      this.summaryPath(sessionId, seq, normalizedKind),
-      { schema: 1, sessionId, seq, kind: normalizedKind, historyDigest, summary },
+      this.summaryPath(sessionId, seq, normalizedKind, recordId),
+      { schema: 1, sessionId, seq, kind: normalizedKind, recordId: recordId ?? null, historyDigest, summary },
       canPublish,
     )
   }
 
-  async removeSummary(sessionId, seq, kind = 'auto') {
+  async removeSummary(sessionId, seq, kind = 'auto', recordId = null) {
     if (Number.isSafeInteger(seq) && seq >= 0) {
-      await rm(this.summaryPath(sessionId, seq, kind), { force: true })
+      await rm(this.summaryPath(sessionId, seq, kind, recordId), { force: true })
     }
   }
 
   // Low-level storage read. Every user-facing path passes a verified digest.
-  readSummary(sessionId, seq, expectedDigest, expectedSummaryDigest, kind = 'auto') {
+  readSummary(sessionId, seq, expectedDigest, expectedSummaryDigest, kind = 'auto', recordId = null) {
     if (!Number.isSafeInteger(seq) || seq < 0) return null
     const normalizedKind = recordKindOf(kind)
     try {
-      const raw = JSON.parse(readFileSync(this.summaryPath(sessionId, seq, normalizedKind), 'utf8'))
+      const raw = JSON.parse(readFileSync(this.summaryPath(sessionId, seq, normalizedKind, recordId), 'utf8'))
       return raw?.schema === 1 && raw.sessionId === sessionId && raw.seq === seq
         && recordKindOf(raw.kind) === normalizedKind
         && typeof raw.summary === 'string' && (expectedDigest === undefined || raw.historyDigest === expectedDigest)
@@ -269,21 +289,43 @@ function memoryView(memory) {
   }
 }
 
-// Polling keys describe the verified response, not just its last write time.
-// Two publications can share a millisecond; a detached Session can also
-// invalidate selected rows without writing the on-disk index at all.
+function segmentView(seg) {
+  if (!seg || typeof seg !== 'object' || typeof seg.summary !== 'string' || seg.summary.length === 0) {
+    return null
+  }
+  return {
+    id: typeof seg.id === 'string' && seg.id.length > 0 ? seg.id : `seg:${seg.startSeq ?? seg.endSeq}`,
+    startTurn: optionalInteger(seg.startTurn, 1) ?? 1,
+    endTurn: optionalInteger(seg.endTurn ?? seg.coversThroughTurn, 1) ?? 1,
+    startSeq: optionalInteger(seg.startSeq),
+    endSeq: optionalInteger(seg.endSeq ?? seg.coversThroughSeq),
+    mode: seg.mode === 'full' ? 'full' : 'partial',
+    generation: optionalInteger(seg.generation, 1) ?? 1,
+    summary: seg.summary,
+    updatedAt: optionalTime(seg.updatedAt),
+    chars: seg.summary.length,
+    generator: seg.generator && typeof seg.generator === 'object'
+      ? { provider: String(seg.generator.provider ?? ''), model: String(seg.generator.model ?? '') }
+      : null,
+  }
+}
+
 function recordsRevision(history) {
   const hash = createHash('sha256')
   for (const r of history.records) {
-    hash.update(JSON.stringify([recordKindOf(r.kind), r.seq, r.revision, r.historyDigest, r.status])).update('\n')
+    hash.update(JSON.stringify([recordKindOf(r.kind), r.recordId ?? null, r.seq, r.revision, r.historyDigest, r.status])).update('\n')
   }
   return String(history.revision).padStart(16, '0') + ':' + hash.digest('base64url')
 }
 
-function currentRevision(memory, compaction) {
-  if (!memory && !compaction) return 0
-  const part = item => item ? [item.historyDigest, item.updatedAt, item.generator, item.summary] : null
-  return createHash('sha256').update(JSON.stringify([part(memory), part(compaction)])).digest('hex')
+function currentRevision(memory, compaction, compactions = []) {
+  if (!memory && !compaction && (!compactions || compactions.length === 0)) return 0
+  const part = item => item ? [item.id ?? null, item.historyDigest ?? item.rangeDigest ?? null, item.updatedAt, item.generator, item.summary] : null
+  return createHash('sha256').update(JSON.stringify([
+    part(memory),
+    part(compaction),
+    (compactions ?? []).map(part),
+  ])).digest('hex')
 }
 
 /**
@@ -292,8 +334,9 @@ function currentRevision(memory, compaction) {
  * persisted metadata index.
  */
 export class SlimHistoryService {
-  constructor(directory, getDigests = () => undefined) {
+  constructor(directory, getDigests = () => undefined, getTranscript = () => undefined) {
     this.getDigests = getDigests
+    this.getTranscript = getTranscript
     this.live = new Map()
     this.dismissedNotices = new Map()
     this.setDirectory(directory)
@@ -322,71 +365,131 @@ export class SlimHistoryService {
         history: snapshot.history,
         memory: snapshot.memory ?? null,
         compaction: snapshot.compaction ?? null,
+        compactions: Array.isArray(snapshot.compactions) ? snapshot.compactions : [],
         live: true,
       }
     }
-    // Never trust a sidecar in isolation. The durable log may have changed
-    // while Slim was detached, or another plugin may project it differently.
     const digests = this.getDigests(sessionId)
-    if (!digests) return { history: emptyHistory(sessionId), memory: null, compaction: null, live: false }
+    if (!digests) return { history: emptyHistory(sessionId), memory: null, compaction: null, compactions: [], live: false }
+    const transcript = this.getTranscript?.(sessionId) ?? null
     const saved = this.store.load(sessionId)
     const history = interruptTransientForDisplay({ ...saved,
       records: saved.records.filter(r => matchesDigest(digests, r.seq, r.historyDigest)) })
     const rawState = this.stateStore.load(sessionId)
     const c = rawState?.compaction
     const compaction = matchesDigest(digests, c?.coversThroughSeq, c?.historyDigest) ? c : null
+    let compactions = []
+    if (Array.isArray(rawState?.compactions) && rawState.compactions.length > 0) {
+      compactions = rawState.compactions.filter(seg => {
+        if (!seg || typeof seg.summary !== 'string' || !seg.summary.trim()) return false
+        if (transcript && typeof seg.rangeDigest === 'string' && Array.isArray(seg.roundEndSeqs)) {
+          return matchesRangeDigest(transcript, seg.roundEndSeqs, seg.rangeDigest)
+        }
+        return matchesDigest(digests, seg.endSeq ?? seg.coversThroughSeq, seg.historyDigest)
+      })
+    } else if (compaction) {
+      compactions = [{
+        id: `legacy:${compaction.coversThroughSeq}`,
+        startTurn: 1,
+        endTurn: compaction.coversThroughTurn,
+        startSeq: 0,
+        endSeq: compaction.coversThroughSeq,
+        mode: 'full',
+        generation: 1,
+        summary: compaction.summary,
+        historyDigest: compaction.historyDigest,
+        updatedAt: compaction.updatedAt,
+        generator: compaction.generator,
+      }]
+    }
+    let fullAnchor = compaction?.coversThroughSeq ?? -1
+    for (const seg of compactions) {
+      if (seg.mode === 'full' && Number.isInteger(seg.endSeq) && seg.endSeq > fullAnchor) {
+        fullAnchor = seg.endSeq
+      }
+    }
     const m = rawState?.memory
     const memory = matchesDigest(digests, m?.coversThroughSeq, m?.historyDigest)
-      && (m?.coversThroughSeq ?? -1) > (compaction?.coversThroughSeq ?? -1) ? m : null
-    return { history, memory, compaction, live: false }
+      && (m?.coversThroughSeq ?? -1) > fullAnchor ? m : null
+    return { history, memory, compaction, compactions, live: false }
   }
 
   overview(sessionId) {
-    const { history, memory, compaction, live } = this._read(sessionId)
+    const { history, memory, compaction, compactions, live } = this._read(sessionId)
     return {
       revision: recordsRevision(history),
       total: history.records.length,
-      currentRevision: currentRevision(memory, compaction),
+      currentRevision: currentRevision(memory, compaction, compactions),
       active: history.records.some(record => TRANSIENT_STATUSES.has(record.status)),
       live,
     }
   }
 
   current(sessionId) {
-    const { memory, compaction, live } = this._read(sessionId)
+    const { memory, compaction, compactions, live } = this._read(sessionId)
     return {
       memory: memoryView(memory),
       compaction: memoryView(compaction),
-      revision: currentRevision(memory, compaction),
+      compactions: compactions.map(segmentView).filter(Boolean),
+      revision: currentRevision(memory, compaction, compactions),
       live,
     }
   }
 
   records(sessionId) {
-    const { history, live } = this._read(sessionId)
-    return { records: history.records, total: history.records.length, revision: recordsRevision(history), live }
+    const { history, compactions, live } = this._read(sessionId)
+    const activeIds = new Set(compactions.map(seg => seg.id).filter(Boolean))
+    const records = history.records.map(r => {
+      if (recordKindOf(r.kind) !== 'active') return r
+      const isCurrentActive = r.recordId
+        ? activeIds.has(r.recordId)
+        : compactions.some(seg => seg.endSeq === r.seq && seg.summary && summaryDigestFor(seg.summary) === r.summaryDigest)
+      return { ...r, isCurrentActive }
+    })
+    return { records, total: records.length, revision: recordsRevision(history), live }
   }
 
-  summary(sessionId, seq, kind = 'auto') {
+  summary(sessionId, seq, kind = 'auto', recordId = null) {
     const normalizedKind = recordKindOf(kind)
-    const { memory, compaction, history } = this._read(sessionId)
-    if (normalizedKind === 'active' && compaction?.coversThroughSeq === seq) return compaction.summary
+    const { memory, compaction, compactions, history } = this._read(sessionId)
+    if (normalizedKind === 'active') {
+      if (recordId) {
+        const seg = compactions.find(s => s.id === recordId)
+        if (seg?.summary) return seg.summary
+      } else if (compaction?.coversThroughSeq === seq) {
+        return compaction.summary
+      }
+    }
     if (normalizedKind === 'auto' && memory?.coversThroughSeq === seq) return memory.summary
-    const record = history.records.find(r => r.seq === seq && recordKindOf(r.kind) === normalizedKind && r.status === 'success')
+    const record = history.records.find(r =>
+      r.seq === seq
+      && recordKindOf(r.kind) === normalizedKind
+      && (recordId ? r.recordId === recordId : !r.recordId)
+      && r.status === 'success',
+    ) ?? (recordId
+      ? history.records.find(r => r.recordId === recordId && recordKindOf(r.kind) === 'active' && r.status === 'success')
+      : null)
     if (!record?.historyDigest || !record.summaryDigest) return null
-    // The index and per-turn body are separate atomic files. A late old body
-    // at a reused seq cannot match the validated new index.
-    return this.store.readSummary(sessionId, seq, record.historyDigest, record.summaryDigest, normalizedKind)
+    return this.store.readSummary(sessionId, record.seq, record.historyDigest, record.summaryDigest, normalizedKind, record.recordId)
   }
 
   failureNotice(sessionId) {
-    const { history, memory, compaction } = this._read(sessionId)
-    const coveredThrough = Math.max(compaction?.coversThroughSeq ?? -1, memory?.coversThroughSeq ?? -1)
+    const { history, memory, compaction, compactions } = this._read(sessionId)
+    let fullAnchor = compaction?.coversThroughSeq ?? -1
+    const compactedSeqs = new Set()
+    for (const seg of compactions) {
+      if (seg.mode === 'full' && Number.isInteger(seg.endSeq) && seg.endSeq > fullAnchor) {
+        fullAnchor = seg.endSeq
+      }
+      for (const seq of seg.roundEndSeqs ?? []) compactedSeqs.add(seq)
+    }
+    const coveredThrough = Math.max(fullAnchor, memory?.coversThroughSeq ?? -1)
     const failed = history.records.find(r =>
       recordKindOf(r.kind) !== 'active'
       && r.reason !== 'active'
       && r.status === 'failed'
-      && r.seq > coveredThrough,
+      && r.seq > coveredThrough
+      && !compactedSeqs.has(r.seq),
     )
     if (!failed) return null
     const id = `${failed.seq}:${failed.historyDigest ?? ''}:${failed.errorCode ?? 'COMPRESSION_FAILED'}`
@@ -423,13 +526,14 @@ export class SlimHistoryService {
  * view update never reaches compression.
  */
 export class CompressionHistoryRecorder {
-  constructor(store, sessionId, logger, getMemory = () => null, getDigests = () => new Map(), getCompaction = () => null) {
+  constructor(store, sessionId, logger, getMemory = () => null, getDigests = () => new Map(), getCompaction = () => null, getCompactions = () => []) {
     this.store = store
     this.sessionId = sessionId
     this.logger = logger
     this.getMemory = getMemory
     this.getDigests = getDigests
     this.getCompaction = getCompaction
+    this.getCompactions = getCompactions
     this.owner = Symbol('compression-history-owner')
     const key = store.indexPath(sessionId)
     const inFlight = latestHistoryByPath.get(key)
@@ -461,30 +565,32 @@ export class CompressionHistoryRecorder {
   snapshot() {
     const memory = this.getMemory()
     const compaction = this.getCompaction()
+    const compactions = this.getCompactions?.() ?? []
     const digests = this.getDigests()
     this.reconcile(digests)
     const validCompaction = matchesDigest(digests, compaction?.coversThroughSeq, compaction?.historyDigest) ? compaction : null
+    let fullAnchor = validCompaction?.coversThroughSeq ?? -1
+    for (const seg of compactions) {
+      if (seg?.mode === 'full' && Number.isInteger(seg.endSeq) && seg.endSeq > fullAnchor) {
+        fullAnchor = seg.endSeq
+      }
+    }
     const validMemory = matchesDigest(digests, memory?.coversThroughSeq, memory?.historyDigest)
-      && (memory?.coversThroughSeq ?? -1) > (validCompaction?.coversThroughSeq ?? -1) ? memory : null
-    return { history: this.history, memory: validMemory, compaction: validCompaction }
+      && (memory?.coversThroughSeq ?? -1) > fullAnchor ? memory : null
+    return { history: this.history, memory: validMemory, compaction: validCompaction, compactions }
   }
 
   reconcile(digests) {
     if (this.disposed) return
     const invalid = this.history.records.filter(r => !matchesDigest(digests, r.seq, r.historyDigest))
     if (!invalid.length) return
-    const removedKeys = new Set(invalid.map(r => recordKey(r.seq, r.kind)))
-    const removedItems = invalid.map(r => ({ seq: r.seq, kind: recordKindOf(r.kind) }))
+    const removedKeys = new Set(invalid.map(r => recordKey(r.seq, r.kind, r.recordId)))
+    const removedItems = invalid.map(r => ({ seq: r.seq, kind: recordKindOf(r.kind), recordId: r.recordId ?? null }))
     this.history = { ...this.history, revision: this.history.revision + 1,
-      records: this.history.records.filter(r => !removedKeys.has(recordKey(r.seq, r.kind))) }
-    // Hide synchronously; order deletion behind any in-flight old writes and
-    // ahead of future writes for a replacement with the same target seq.
+      records: this.history.records.filter(r => !removedKeys.has(recordKey(r.seq, r.kind, r.recordId))) }
     this._enqueueSave(this.history, undefined, removedItems)
   }
 
-  // At most one synchronous body read when a committed auto-memory source is revoked.
-  // The verified prefix, the successful auto index slot, and its exact body must
-  // all agree. If it is missing or damaged, rebuild instead of guessing.
   checkpoint(digests, throughSeq) {
     const row = this.history.records.find(r => recordKindOf(r.kind) !== 'active' && r.seq <= throughSeq && r.status === 'success' &&
       r.seq === r.coversThroughSeq && r.turn === r.coversThroughTurn && r.summaryDigest &&
@@ -510,13 +616,10 @@ export class CompressionHistoryRecorder {
       revision += 1
       const kind = recordKindOf(record.kind)
       const committed = kind === 'active' ? compaction : memory
-      // If main state already committed this exact turn before a reload or
-      // handoff interrupted the history recorder, promote it to success instead
-      // of falsely marking an already-committed turn as interrupted.
       if (committed && committed.coversThroughSeq === record.seq && committed.historyDigest === record.historyDigest
         && matchesDigest(digests, record.seq, record.historyDigest)
         && typeof committed.summary === 'string' && committed.summary.length > 0) {
-        recoveredSummaries.push({ seq: record.seq, kind, summary: committed.summary, historyDigest: record.historyDigest })
+        recoveredSummaries.push({ seq: record.seq, kind, recordId: record.recordId ?? null, summary: committed.summary, historyDigest: record.historyDigest })
         return {
           ...record,
           status: 'success',
@@ -553,11 +656,11 @@ export class CompressionHistoryRecorder {
     const sessionId = this.sessionId
     const key = this.store.indexPath(sessionId)
     const summaryList = Array.isArray(summaries) ? summaries : (summaries ? [summaries] : [])
-    const removedList = removed.map(item => typeof item === 'number' ? { seq: item, kind: 'auto' } : item)
+    const removedList = removed.map(item => typeof item === 'number' ? { seq: item, kind: 'auto', recordId: null } : item)
     const existingInFlight = latestHistoryByPath.get(key)
     const pendingSummaries = new Map(existingInFlight?.history.sessionId === sessionId ? existingInFlight.pendingSummaries : [])
-    for (const item of removedList) pendingSummaries.delete(recordKey(item.seq, item.kind))
-    for (const item of summaryList) pendingSummaries.set(recordKey(item.seq, item.kind), item)
+    for (const item of removedList) pendingSummaries.delete(recordKey(item.seq, item.kind, item.recordId))
+    for (const item of summaryList) pendingSummaries.set(recordKey(item.seq, item.kind, item.recordId), item)
     const snapshot = { history, pendingSummaries }
     latestHistoryByPath.set(key, snapshot)
 
@@ -567,17 +670,17 @@ export class CompressionHistoryRecorder {
       if (!isOwner()) return
       for (const item of removedList) {
         if (!isOwner()) return
-        try { await this.store.removeSummary(sessionId, item.seq, item.kind) } catch (error) {
+        try { await this.store.removeSummary(sessionId, item.seq, item.kind, item.recordId ?? null) } catch (error) {
           this.logger?.warn?.('dsh-slim: could not remove invalid compression record: ' + String(error?.code ?? 'WRITE_FAILED'))
         }
       }
       for (const summary of summaryList) {
         if (!isOwner()) return
         const kind = recordKindOf(summary.kind)
-        const sKey = recordKey(summary.seq, kind)
+        const sKey = recordKey(summary.seq, kind, summary.recordId ?? null)
         if (matchesDigest(this.getDigests(), summary.seq, summary.historyDigest)) {
           try {
-            const saved = await this.store.saveSummary(sessionId, summary.seq, summary.summary, summary.historyDigest, isOwner, kind)
+            const saved = await this.store.saveSummary(sessionId, summary.seq, summary.summary, summary.historyDigest, isOwner, kind, summary.recordId ?? null)
             if (saved) {
               snapshot.pendingSummaries.delete(sKey)
               const live = latestHistoryByPath.get(key)
@@ -613,9 +716,66 @@ export class CompressionHistoryRecorder {
     this._enqueueSave(this.history)
   }
 
-  _record(seq, kind = 'auto') {
+  _record(seq, kind = 'auto', recordId = null) {
     const normalizedKind = recordKindOf(kind)
-    return this.history.records.find(record => record.seq === seq && recordKindOf(record.kind) === normalizedKind)
+    return this.history.records.find(record =>
+      record.seq === seq
+      && recordKindOf(record.kind) === normalizedKind
+      && (recordId ? record.recordId === recordId : !record.recordId),
+    )
+  }
+
+  recordActiveSegment(details, now = Date.now()) {
+    if (this.disposed || !details || typeof details.summary !== 'string' || !details.summary.length) return
+    const turn = details.endTurn
+    const seq = details.endSeq
+    if (!Number.isSafeInteger(turn) || !Number.isSafeInteger(seq)) return
+    const digests = this.getDigests()
+    this.reconcile(digests)
+    const historyDigest = details.historyDigest ?? digests.get(seq)
+    if (!historyDigest) return
+    const recordId = typeof details.segmentId === 'string' && details.segmentId.length > 0 ? details.segmentId : `seg:${randomUUID()}`
+    const revision = this.history.revision + 1
+    const record = {
+      kind: 'active',
+      recordId,
+      turn,
+      seq,
+      startTurn: optionalInteger(details.startTurn, 1) ?? turn,
+      endTurn: turn,
+      mode: details.mode === 'full' ? 'full' : 'partial',
+      generation: optionalInteger(details.generation, 1) ?? 1,
+      summaryDigest: summaryDigestFor(details.summary),
+      generator: details.generator && typeof details.generator.provider === 'string'
+        ? { provider: details.generator.provider, model: String(details.generator.model ?? '') }
+        : null,
+      historyDigest,
+      status: 'success',
+      reason: 'active',
+      queuedAt: now,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: now,
+      durationMs: 0,
+      activeStartedAt: null,
+      attempts: 1,
+      inputChars: optionalInteger(details.inputChars),
+      outputChars: details.summary.length,
+      chunkCount: 1,
+      maxTokens: optionalInteger(details.maxTokens),
+      errorCode: null,
+      errorMessage: null,
+      coversThroughTurn: turn,
+      coversThroughSeq: seq,
+      memoryChars: details.summary.length,
+      revision,
+    }
+    const records = [
+      ...this.history.records.filter(item => recordKey(item.seq, item.kind, item.recordId) !== recordKey(seq, 'active', recordId)),
+      record,
+    ].sort(compareRecords)
+    this.history = { ...this.history, revision, records }
+    this._enqueueSave(this.history, { seq, kind: 'active', recordId, summary: details.summary, historyDigest })
   }
 
   markWaiting(turn, seq, reason, now = Date.now(), kind = 'auto') {
@@ -635,14 +795,15 @@ export class CompressionHistoryRecorder {
           coversThroughTurn: null, coversThroughSeq: null, revision,
         }
       : {
-          kind: normalizedKind, turn, seq, historyDigest, status: 'waiting', reason, queuedAt: now, startedAt: null, updatedAt: now,
+          kind: normalizedKind, recordId: null, turn, seq, startTurn: null, endTurn: null, mode: null, generation: null,
+          historyDigest, status: 'waiting', reason, queuedAt: now, startedAt: null, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: null, attempts: 0,
           inputChars: null, outputChars: null, chunkCount: null, maxTokens: null,
           errorCode: null, errorMessage: null, coversThroughTurn: null, coversThroughSeq: null,
           memoryChars: null, revision,
         }
     this._write([
-      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind)),
+      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),
       record,
     ], revision)
   }
@@ -673,7 +834,8 @@ export class CompressionHistoryRecorder {
           revision,
         }
       : {
-          kind: normalizedKind, turn, seq, historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
+          kind: normalizedKind, recordId: null, turn, seq, startTurn: null, endTurn: null, mode: null, generation: null,
+          historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: now, attempts: 1,
           inputChars: optionalInteger(details.inputChars), outputChars: null,
           chunkCount: optionalInteger(details.chunkCount), maxTokens: optionalInteger(details.maxTokens),
@@ -681,7 +843,7 @@ export class CompressionHistoryRecorder {
           memoryChars: null, revision,
         }
     this._write([
-      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind)),
+      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),
       record,
     ], revision)
   }
@@ -706,7 +868,7 @@ export class CompressionHistoryRecorder {
       errorCode, errorMessage, revision,
     }
     this._write([
-      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind)),
+      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),
       record,
     ], revision)
   }
@@ -725,6 +887,10 @@ export class CompressionHistoryRecorder {
       + (existing.activeStartedAt ? Math.max(0, now - existing.activeStartedAt) : 0)
     const record = {
       ...existing, kind: normalizedKind, status: 'success', updatedAt: now, activeStartedAt: null,
+      startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
+      endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
+      mode: details.mode === 'full' || details.mode === 'partial' ? details.mode : existing.mode,
+      generation: optionalInteger(details.generation, 1) ?? existing.generation,
       summaryDigest: summaryDigestFor(summary), generator: details.generator ?? null,
       durationMs, finishedAt: now, outputChars: summary.length, memoryChars: summary.length,
       coversThroughTurn: turn, coversThroughSeq: seq,
@@ -734,11 +900,11 @@ export class CompressionHistoryRecorder {
       revision,
     }
     const records = [
-      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind)),
+      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),
       record,
     ].sort(compareRecords)
     this.history = { ...this.history, revision, records }
-    this._enqueueSave(this.history, { seq, kind: normalizedKind, summary, historyDigest: existing.historyDigest })
+    this._enqueueSave(this.history, { seq, kind: normalizedKind, recordId: null, summary, historyDigest: existing.historyDigest })
   }
 
   cancel(turn, seq, message = '压缩已取消', now = Date.now(), kind = 'auto') {
@@ -755,7 +921,7 @@ export class CompressionHistoryRecorder {
       errorMessage: optionalText(message) ?? '压缩已取消', revision,
     }
     this._write([
-      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind)),
+      ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),
       record,
     ], revision)
   }

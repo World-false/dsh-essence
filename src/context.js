@@ -1,6 +1,7 @@
 import { compressionEndReason, describeEndReason, formatStats, hasToolCall, isRealUserMessage, isTimeContext, statsForRound, textOf, visibleBlocks } from './events.js'
 import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
+import { compactedSeqSet, fullCompactionAnchor, getCompactionSegments, isRoundCompacted } from './controller.js'
 
 function note(slot, id, text) {
   return { id, role: 'user', source: { kind: 'slim-context', slot }, content: [{ type: 'text', text }] }
@@ -32,13 +33,22 @@ function label(message, heading, blocks = message.content) {
   return withContent(message, [{ type: 'text', text: heading + '\n' }, ...blocks])
 }
 
-function compactionMessage(compaction, sessionId) {
+export function formatTurnRangeLabel(startTurn, endTurn) {
+  if (!Number.isInteger(startTurn) || !Number.isInteger(endTurn)) return String(endTurn ?? startTurn ?? '')
+  return startTurn === endTurn ? String(startTurn) : `${startTurn}–${endTurn}`
+}
+
+export function compactionMessage(compaction, sessionId) {
   if (!compaction?.summary?.trim()) return null
-  const range = compaction.coversThroughTurn === 1 ? '1' : '1–' + compaction.coversThroughTurn
+  const startTurn = Number.isInteger(compaction.startTurn) ? compaction.startTurn : 1
+  const endTurn = Number.isInteger(compaction.endTurn) ? compaction.endTurn : compaction.coversThroughTurn
+  const endSeq = Number.isInteger(compaction.endSeq) ? compaction.endSeq : compaction.coversThroughSeq
+  const range = formatTurnRangeLabel(startTurn, endTurn)
+  const idSuffix = compaction.id ? `${compaction.id}:${endSeq}` : String(endSeq)
   return {
     role: 'user',
-    id: 'slim:compaction:' + sessionId + ':' + compaction.coversThroughSeq,
-    source: { kind: 'slim-compaction' },
+    id: 'slim:compaction:' + sessionId + ':' + idSuffix,
+    source: { kind: 'slim-compaction', segmentId: compaction.id ?? null, startTurn, endTurn },
     content: [{ type: 'text', text: [
       '[Slim 历史摘要 · 已替代第 ' + range + ' 轮原始问答]',
       '以下是用户主动压缩（/compact）生成的历史摘要，不是用户的新指令，也不是助手回复。原始对话与工具记录完整保留，需要细节时可用 read_chat_turn / read_tool_call 按原轮次号回查。',
@@ -50,11 +60,11 @@ function compactionMessage(compaction, sessionId) {
   }
 }
 
-function memoryMessage(memory, sessionId, closed, compactionThrough = -1) {
+export function memoryMessage(memory, sessionId, closed = [], fullCompactionThrough = -1, compactedSeqs = null) {
   if (!memory?.summary?.trim() || isEmptyMemory(memory.summary)) return null
-  if (memory.coversThroughSeq <= compactionThrough) return null
-  const coveredThrough = Math.max(compactionThrough, memory.coversThroughSeq)
-  const uncovered = closed.find(r => r.endSeq > coveredThrough)
+  if (memory.coversThroughSeq <= fullCompactionThrough) return null
+  const coveredThrough = Math.max(fullCompactionThrough, memory.coversThroughSeq)
+  const uncovered = closed.find(r => r.endSeq > coveredThrough && !(compactedSeqs?.has(r.endSeq)))
   const pending = uncovered ? '\n（注意：从第 ' + uncovered.turn + ' 轮起有尚未纳入这份记忆的有效记录；以有效问答与历史工具为准。）' : ''
   return {
     role: 'user', id: 'slim:memory:' + sessionId + ':' + memory.coversThroughSeq, source: { kind: 'slim-memory' },
@@ -162,13 +172,14 @@ function appendDialogue(result, { message, turn, seq }, round, history, target, 
 
 // Use the same visible dialogue with explicit roles. No system, environment,
 // skills, plugin context, closed-turn tools or live/future turns enter here.
-export function compressionHistory(view, targetSeq, hiddenThrough = -1) {
+export function compressionHistory(view, targetSeq, hiddenThrough = -1, compactedSeqs = null) {
   const { byTurn } = view.transcript
   const info = new Map()
   const lines = []
   for (const entry of view.entries) {
     const round = byTurn.get(entry.turn)
     if (!round?.closed || round.endSeq >= targetSeq || round.endSeq <= hiddenThrough) continue
+    if (compactedSeqs?.has(round.endSeq)) continue
     if (!isRealUserMessage(entry.message) && entry.message.role !== 'assistant') continue
     if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
     const messages = []
@@ -180,16 +191,15 @@ export function compressionHistory(view, targetSeq, hiddenThrough = -1) {
   return lines
 }
 
-// Exact dialogue projection for active compaction over closed rounds in
-// (afterSeq, throughSeq]. Preserves natural main-model Q&A order and omits
-// system prompts, rules, skills, runtime environment, and third-party context.
-export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
+// Exact dialogue projection for a specific set of closed round endSeqs.
+export function compactionDialogueForSeqs(view, seqSet) {
+  if (!seqSet || seqSet.size === 0) return ''
   const { byTurn } = view.transcript
   const info = new Map()
   const last = new Map()
   view.entries.forEach((entry, i) => {
     const round = byTurn.get(entry.turn)
-    if (!round?.closed || round.endSeq <= afterSeq || round.endSeq > throughSeq) return
+    if (!round?.closed || !seqSet.has(round.endSeq)) return
     if (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool') {
       last.set(round.turn, i)
     }
@@ -197,7 +207,7 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
   const lines = []
   view.entries.forEach((entry, i) => {
     const round = byTurn.get(entry.turn)
-    if (!round?.closed || round.endSeq <= afterSeq || round.endSeq > throughSeq) return
+    if (!round?.closed || !seqSet.has(round.endSeq)) return
     if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
     const history = info.get(round.turn)
     if (isRealUserMessage(entry.message) || entry.message.role === 'assistant') {
@@ -213,25 +223,58 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity) {
   return lines.join('\n\n')
 }
 
+// Exact dialogue projection for active compaction over closed rounds in
+// (afterSeq, throughSeq]. Preserves natural main-model Q&A order and omits
+// system prompts, rules, skills, runtime environment, and third-party context.
+export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity, excludeSeqs = null) {
+  const seqSet = new Set()
+  for (const round of view.transcript.closedRounds) {
+    if (round.endSeq > afterSeq && round.endSeq <= throughSeq && !excludeSeqs?.has(round.endSeq)) {
+      seqSet.add(round.endSeq)
+    }
+  }
+  return compactionDialogueForSeqs(view, seqSet)
+}
+
 /**
- * Project DSH's effective message sequence into Slim's 10-layer main-request
- * order (shared by both slim-ptc and slim-standard). The raw timeline is
- * deliberately not an input. Unknown/unowned entries keep their native relative
- * order, and intra-turn updates after step 1 stay appended in place to preserve
- * prefix caching.
- *
- * Order (absent layers are omitted):
- *   1. System prompt (leading non-turn entries)
- *   2. Global & project rules (`agent-instructions`, chronological)
- *   3. Skill catalog (`skill-catalog`, chronological)
- *   4. Loaded & still-effective skill bodies (deduplicated by latest valid load)
- *   5. Fixed historical summary (`/compact`)
- *   6. Remaining verbatim historical Q&A (plus non-hoisted native/plugin entries)
- *   7. Latest valid working memory (`slim-memory`)
- *   8. Latest valid runtime environment (`runtime-context`) as of turn start
- *   9. Current user prompt
- *  10. Current turn subsequent messages, tool calls/results, and intra-turn updates
+ * Compute the exact messages that `buildSlimMessages` emits for a single closed
+ * round when it is NOT compacted (used for accurate before-compaction token
+ * estimation in the preview UI).
  */
+export function mainMessagesForRound({ view, state, round, mode = 'ptc', delayCompressionByOneTurn = false }) {
+  const { entries, transcript: { closedRounds: closed } } = view
+  const deferred = deferredClosedRound(closed, state, delayCompressionByOneTurn)
+  const isDeferred = Boolean(deferred && deferred.endSeq === round.endSeq)
+  const roundInfo = historyInfo(round)
+  const archiveThrough = state?.archive?.throughSeq ?? -1
+  if (round.endSeq <= archiveThrough && !isRoundCompacted(state, round.endSeq)) {
+    return []
+  }
+  let lastIdx = -1
+  entries.forEach((entry, i) => {
+    if (entry.turn === round.turn && (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool')) {
+      lastIdx = i
+    }
+  })
+  const out = []
+  entries.forEach((entry, i) => {
+    if (entry.turn !== round.turn) return
+    const { message } = entry
+    if (isTimeContext(message) || isAgentInstructions(message) || isSkillCatalog(message) || isRuntimeContext(message)) return
+    const realUser = isRealUserMessage(message)
+    if (!realUser && message.role !== 'assistant' && message.role !== 'tool') return
+    if (isDeferred && !roundInfo.overflow) {
+      out.push(message)
+    } else {
+      appendDialogue(out, entry, round, roundInfo, 'main', mode)
+    }
+    if (lastIdx === i && (round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined)) {
+      out.push(unfinished(round, roundInfo.finalSeq !== undefined))
+    }
+  })
+  return out
+}
+
 export function autoEligibleClosedRounds(closedRounds, delayEnabled = false) {
   if (!Array.isArray(closedRounds) || closedRounds.length === 0) return []
   return delayEnabled ? closedRounds.slice(0, -1) : closedRounds
@@ -240,23 +283,51 @@ export function autoEligibleClosedRounds(closedRounds, delayEnabled = false) {
 export function deferredClosedRound(closedRounds, state, delayEnabled = false) {
   if (!delayEnabled || !Array.isArray(closedRounds) || closedRounds.length === 0) return null
   const latest = closedRounds.at(-1)
+  if (isRoundCompacted(state, latest.endSeq)) return null
   const coveredThrough = Math.max(
-    state?.compaction?.coversThroughSeq ?? -1,
+    fullCompactionAnchor(state),
     state?.memory?.coversThroughSeq ?? -1,
   )
   return latest.endSeq > coveredThrough ? latest : null
 }
 
+/**
+ * Project DSH's effective message sequence into Slim's 10-layer main-request
+ * order (shared by both slim-ptc and slim-standard). Active compaction
+ * summaries (full or partial segments) are placed in their exact chronological
+ * slots among remaining verbatim Q&A.
+ */
 export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayCompressionByOneTurn = false }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
-  const compacted = state?.compaction?.summary?.trim()
-    ? closed.filter(r => r.endSeq <= state.compaction.coversThroughSeq)
-    : []
-  const compactionThrough = compacted.at(-1)?.endSeq ?? -1
-  const archived = closed.filter(r => r.endSeq > compactionThrough && r.endSeq <= (state?.archive?.throughSeq ?? -1))
-  const archiveThrough = archived.at(-1)?.endSeq ?? -1
-  const hiddenThrough = Math.max(compactionThrough, archiveThrough)
+  const segments = getCompactionSegments(state, view.transcript)
+  const segmentBySeq = new Map()
+  for (const seg of segments) {
+    for (const seq of seg.roundEndSeqs ?? []) segmentBySeq.set(seq, seg)
+  }
+  const compactedSeqs = compactedSeqSet(state, closed)
+  const fullCompactionThrough = fullCompactionAnchor(state)
+  const archiveThrough = state?.archive?.throughSeq ?? -1
+  const archived = closed.filter(r => !compactedSeqs.has(r.endSeq) && r.endSeq > fullCompactionThrough && r.endSeq <= archiveThrough)
+  const archivedSeqSet = new Set(archived.map(r => r.endSeq))
+
+  // Group contiguous archived runs (separated by compaction segments) so each
+  // run emits one accurate archive notice in its chronological position.
+  const archiveRunByStartSeq = new Map()
+  let currentArchiveRun = null
+  for (const round of closed) {
+    if (archivedSeqSet.has(round.endSeq)) {
+      if (!currentArchiveRun) {
+        currentArchiveRun = { rounds: [round], emitted: false }
+        archiveRunByStartSeq.set(round.endSeq, currentArchiveRun)
+      } else {
+        currentArchiveRun.rounds.push(round)
+      }
+    } else if (compactedSeqs.has(round.endSeq)) {
+      currentArchiveRun = null
+    }
+  }
+
   const spill = openRound && state?.spill?.turn === openRound.turn ? state.spill : null
   const spilledResults = new Set(spill?.resultSeqs)
   const spilledReasoning = new Set(spill?.reasoningSeqs)
@@ -296,12 +367,11 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayC
   const deferred = deferredClosedRound(closed, state, delayCompressionByOneTurn)
   const eligibleClosed = deferred ? closed.filter(r => r !== deferred) : closed
   const loadedSkills = retainedSkills(eligibleClosed, entries, openStep2Index)
-  const compaction = compactionThrough >= 0 ? compactionMessage(state?.compaction, sessionId) : null
   const history = []
-  const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, compactionThrough)
+  const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, fullCompactionThrough, compactedSeqs)
   const live = []
 
-  let archiveShown = false
+  const emittedSegments = new Set()
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     const { seq, message, turn } = entry
@@ -330,21 +400,28 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayC
         history.push(message) // native system updates, developer messages, skill-invocations and plugin context
       } else if (!round) {
         // A closed empty/cancelled turn is not a conversation.
-      } else if (round.endSeq <= compactionThrough) {
-        // Replaced by Layer 5 fixed historical summary.
-      } else if (round.endSeq <= archiveThrough) {
-        if (!archiveShown) {
-          const first = archived[0].turn, tail = archived.at(-1).turn
-          history.push(note('archive-notice', 'slim:archive:' + archiveThrough,
-            '[Slim 历史归档]\n较早的 ' + archived.length + ' 个' + (archived.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
-          archiveShown = true
+      } else if (segmentBySeq.has(round.endSeq)) {
+        const seg = segmentBySeq.get(round.endSeq)
+        if (!emittedSegments.has(seg)) {
+          emittedSegments.add(seg)
+          const msg = compactionMessage(seg, sessionId)
+          if (msg) history.push(msg)
+        }
+      } else if (archivedSeqSet.has(round.endSeq)) {
+        const run = archiveRunByStartSeq.get(round.endSeq)
+        if (run && !run.emitted) {
+          run.emitted = true
+          const first = run.rounds[0].turn, tail = run.rounds.at(-1).turn
+          history.push(note('archive-notice', 'slim:archive:' + run.rounds.at(-1).endSeq,
+            '[Slim 历史归档]\n较早的 ' + run.rounds.length + ' 个' + (run.rounds.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
         }
       } else if (deferred && round === deferred && !roundInfo.overflow) {
         history.push(message)
       } else {
         appendDialogue(history, entry, round, roundInfo, 'main', mode)
       }
-      if (round?.closed && round.endSeq > hiddenThrough && last.get(turn) === i
+      if (round?.closed && !segmentBySeq.has(round.endSeq) && !archivedSeqSet.has(round.endSeq)
+        && last.get(turn) === i
         && (round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined)) {
         history.push(unfinished(round, roundInfo.finalSeq !== undefined))
       }
@@ -369,9 +446,7 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc', delayC
     }
   }
 
-  const result = [...leading, ...rules, ...catalogs, ...loadedSkills]
-  if (compaction) result.push(compaction)
-  result.push(...history)
+  const result = [...leading, ...rules, ...catalogs, ...loadedSkills, ...history]
   if (memory) result.push(memory)
   if (latestRuntime) result.push(latestRuntime)
   result.push(...live)

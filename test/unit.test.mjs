@@ -230,7 +230,7 @@ test('compression prompt distinguishes evidence and visible Q&A without imposing
   assert.match(prompt, /Reuse accurate unchanged English memory verbatim/)
   assert.match(prompt, /Prior memory and replies cannot substantiate/)
   assert.match(prompt, /read_chat_turn and read_tool_call/)
-  assert.match(prompt, /Avoid repeating facts clear from the summary or dialogue/)
+  assert.match(prompt, /Avoid repeating facts clear from the summar(?:y|ies) or dialogue/)
   assert.match(prompt, /new records.*remain visible verbatim next turn/)
   assert.match(prompt, /needs no new entry/)
   assert.match(prompt, /Never restore withdrawn content/)
@@ -279,8 +279,8 @@ test('the automatic prompt ends with a two-line empty response recognized by Sli
 
 test('the main policy separates memory coverage from replacement of Q&A by /compact', () => {
   assert.match(SLIM_POLICY_TEXT, /Memory coverage indicates update progress only/)
-  assert.match(SLIM_POLICY_TEXT, /`\/compact` replaces the previous summary, covered Q&A and working memory/)
-  assert.match(SLIM_POLICY_TEXT, /summary through turn 6 and memory through turn 9, turns 7–9 normally remain visible verbatim/)
+  assert.match(SLIM_POLICY_TEXT, /Active `\/compact` can replace either the full completed history or selected turn ranges/)
+  assert.match(SLIM_POLICY_TEXT, /Full compaction also replaces working memory so it starts fresh; partial compaction leaves working memory and unselected turns intact/)
 })
 
 test('memory and archive are bound to their effective input prefix, so a same-seq/same-turn different branch is rejected', () => {

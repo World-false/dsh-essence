@@ -311,7 +311,8 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
           name === 'conversation.composer.dock'
           || name === 'conversation.view'
           || name === 'settings.section'
-          || name === 'settings.section.icon',
+          || name === 'settings.section.icon'
+          || name === 'conversation.input.overlay',
         )
         mount()
       },

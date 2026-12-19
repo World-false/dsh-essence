@@ -102,7 +102,7 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   // Auto-compression after Turn 3 starts fresh and sees historical summary as read-only background
   await host.waitMemory(sessionId, 3)
   assert.equal(autoCalls.length, 3)
-  assert.match(autoCalls[2].sys, /Do not rewrite or repeat that summary/)
+  assert.match(autoCalls[2].sys, /Do not rewrite or repeat (?:that summary|them)/)
   assert.match(autoCalls[2].sys, /state what changed and which version applies/)
   assert.match(autoCalls[2].user, /<history-summary>\n## 历史摘要\nACTIVE-SUMMARY-1/)
   assert.match(autoCalls[2].user, /<previous-memory>\n\(No previous memory.\)/)

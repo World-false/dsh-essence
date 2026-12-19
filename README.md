@@ -82,15 +82,17 @@ Slim 是 DeepSeek Harness 的精简预设插件，安装并启用一次即可在
 
 ## 主动压缩（`/compact`）
 
-- 自动压缩每轮更新工作记忆。`/compact` 将此前的历史整合为一份固定的**历史摘要**，释放上下文空间。主动压缩提示词要求按主题合并讨论，突出重要结论、用户纠正和对话停留的位置，通常略过寒暄和重复确认。两者使用各自独立的系统提示词与输入格式。
-- **上下文效果**　假设执行 `/compact` 时已完成 30 轮，固定历史摘要替代第 1～30 轮的问答和补充记忆。继续对话两轮后，第 33 轮首次主请求依次包含系统提示词、规则与技能、固定历史摘要、第 31～32 轮问答原文、新累积的补充记忆、运行环境和第 33 轮提问。如果在第 33 轮开始前再次压缩，则将旧历史摘要、新增问答及相关自动记忆整合成一份覆盖第 1～32 轮的新摘要。
-- **输入材料（不依赖自动压缩成功）**：按主模型可见历史的自然顺序提供已有历史摘要、后续历史问答以及放于其下的最新有效自动记忆，不额外发送主模型的系统提示词、全局/项目规则、技能正文和运行环境。若部分已完成轮次因自动压缩失败或尚未完成而未被自动记忆覆盖，主动压缩会保留已有有效记忆，并为这些未覆盖轮次补入完整有效工作记录（用户输入、中途汇报、工具调用与结果、助手回复等），且不与问答区重复提供同一份内容。
-- **提交与回查**：主动压缩成功后，历史摘要在下一次 `/compact` 前保持固定，自动记忆重置并从下一轮重新累积，同时解除已覆盖范围内的自动压缩失败与重试状态。原始会话日志、工具记录、原有轮次编号及 `read_chat_turn` / `read_tool_call` 回查能力完整保留。历史摘要与覆盖范围支持持久化及重启恢复，并绑定有效历史指纹，原生撤回、替换或分叉后失效的摘要不会被重新使用。
-- `/compact` 复用 DSH 原生维护阶段（`runMaintenance`）进行并发控制：对话运行中不会并发执行主动压缩；主动压缩执行期间发出的新消息会按原生队列等待，待本次压缩提交后再基于新历史摘要开始。如果自动压缩仍在运行，`/compact` 会接管未覆盖的工作，原自动任务标为已取消；若主动压缩随后自身失败（非用户主动取消），会自动恢复仍需处理的有效自动压缩任务并遵守既有失败退避与重试耗尽保护，用户主动取消时则不会自动重启。主动压缩材料本身也可能超窗；遇到超窗、模型报错或在提交前取消时，原有历史摘要、自动记忆和问答原文均保留，不提交半成品。
+- **桌面端交互式选区（`slim-ptc` 与 `slim-标准` 均支持）**：在桌面端输入 `/compact` 回车或点击斜杠菜单中的主动压缩命令时，通过宿主原生 `commandUi.decorate` 弹出**横向尺子选区窗口**（不影响原生 `ptc` / `standard` 预设；无图形界面、CLI 与 SDK 调用仍保留原有的直接全量主动压缩行为）。
+  - **横向尺子与悬停预览**：已完成的普通轮次按时间顺序显示为标准刻度，已主动压缩过的区间合并为一个更高的摘要刻度；鼠标悬停可查看轮次范围、提问或摘要预览以及主请求预估 Token 占用。
+  - **点击与拖动分组规则**：独立点击一个刻度代表 1 个独立压缩任务（再次点击取消）；按住鼠标连续拖动多个刻度代表将这一组内容合并压缩成 1 份摘要；相邻的独立选区**不会**自动合并；支持一键全选、清空选择、取消单个任务、重叠自动裁剪与多轮横向滚动。
+  - **递归压缩与差异化材料**：已被自动记忆覆盖的普通轮次仅发送精简问答（不重复发工具过程）；尚未被自动记忆覆盖的轮次（如延迟一轮、失败或未完成）发送完整有效工作记录（排除隐藏思考）；已有摘要刻度直接以摘要正文作为材料进行二次/多次压缩（不重新展开原始历史）；分段压缩不混入跨轮自动补充记忆，全量一键全选则整合全部已有摘要、有效问答、补充记忆与未覆盖工作记录。
+  - **预览确认后替换**：生成完成后进入预览确认页，候选摘要尚未替换原历史。逐行展示轮次、压缩前/后主请求预估 Token 与节省比例，并支持展开查看原文/旧摘要与新摘要对比；压缩后净占用减少的项默认勾选，持平或变长的项默认不勾选并标明原因（允许手动调整），单行失败互不阻塞。确认「替换已勾选内容」直接写入已生成的候选摘要，不再重复调用模型；点击「全部放弃」不改任何状态也不写入压缩记录。
+- **上下文顺序、自动记忆与并发**：分段摘要按原时间顺序停留在对应轮次位置，与其余未压缩问答原文和 `[Slim 补充记忆]` 共存；自动压缩继续逐轮推进并跳过已压缩轮次，不会漏掉更早或中间未压缩的轮次。打开弹窗和预览期间不锁死会话，允许继续对话；若确认替换时所选轮次本身未发生撤回/替换，新追加的轮次不会被阻塞或覆盖；若所选范围已变动则整批拒绝提交并保持原状态不变。
+- **持久化与回查**：多段历史摘要（`compactions[]`，向下兼容旧版单段 `compaction`）绑定区间有效历史指纹，重启可恢复，原生撤回或替换仅使受影响分段失效；原始会话日志、工具记录、原有轮次编号及 `read_chat_turn` / `read_tool_call` 回查能力在多次递归压缩后仍完整保留。
 
-## 压缩页与逐轮记录
+## 「压缩」页与数据
 
-「压缩」页区分展示当前有效的**历史摘要（主动压缩）**与**自动压缩记忆**（含各自覆盖轮次、字数与更新时间），以及逐轮压缩记录（含「主动摘要」与「自动记忆」标签、状态、耗时、重试次数、输入/输出字符数、失败原因等）；有可读正文时，点击该行才按类型读取全文。自动压缩最终失败时，对话输入框上方还会给出一次可关闭的失败提醒。翻页、复制、失败提醒和等待提示均不进入模型上下文。后端 `/dsh-slim` 的记录接口限定所有者访问。
+「压缩」页区分展示当前全部生效的**历史摘要（主动压缩）**（按轮次区间与压缩代数逐卡展示并支持单独复制）与**自动压缩记忆**，以及逐轮压缩记录（含「主动摘要 / 自动记忆」与「当前生效 / 历史记录」状态标识、耗时、重试次数、输入/输出字符数、失败原因等；未确认或放弃的预览不会写入）；有可读正文时，点击该行才按类型读取全文。自动压缩最终失败时，对话输入框上方还会给出一次可关闭的失败提醒。翻页、复制、失败提醒和等待提示均不进入模型上下文。后端 `/dsh-slim` 的记录与主动压缩接口均限定所有者访问。
 
 当前状态（含 `compaction` 与 `memory`）保存在 `<storageDir>/<sha256(sessionId)>.json`；`compression/` 子目录保存逐轮索引和单次摘要正文（主动压缩与自动压缩分文件存储，同轮互不覆盖）。记录页不会仅凭磁盘上存在一份旧文件就返回它。无法用当前会话验证来源时不提供旧摘要；重新打开该会话后，已验证记录可用，失效记录需等待重建。这里的失效是可见性与复用约束，不代表磁盘安全擦除、清除备份或召回已发送的网络请求。
 
@@ -106,13 +108,13 @@ Slim 是 DeepSeek Harness 的精简预设插件，安装并启用一次即可在
 Maintain working memory for the next assistant to understand this conversation, continue work and verify facts.
 
 ## What the next assistant sees
-The main model normally sees the effective system and project rules, tool definitions, skills, any fixed historical summary from /compact, verbatim dialogue, your latest working memory, the runtime environment and current messages. Prior tool calls, results and progress reports are usually omitted. The model can retrieve eligible records with read_chat_turn and read_tool_call.
+The main model normally sees the effective system and project rules, tool definitions, skills, any fixed historical summaries from /compact (which may cover the full prefix or selected turn ranges in chronological order), verbatim dialogue for uncompacted turns, your latest working memory, the runtime environment and current messages. Prior tool calls, results and progress reports are usually omitted. The model can retrieve eligible records with read_chat_turn and read_tool_call.
 
-The fixed summary is read-only background supplied separately. Cover only work since the last compaction. Do not rewrite or repeat that summary. If a later correction, decision or change supersedes it, state what changed and which version applies, even if the dialogue also explains this.
+Fixed historical summaries are read-only background supplied separately. Do not rewrite or repeat them. Focus on work from uncompacted turns not covered by those summaries. If a later correction, decision or change supersedes an earlier summary, state what changed and which version applies, even if the dialogue also explains this.
 User messages and delivered replies in the new records normally remain visible verbatim next turn. The host provides rules, skills and environment separately. Archiving or space limits may leave gaps in the reference dialogue. Absence does not imply invalidation.
 
 ## Updating memory
-Consider what the assistant would miss after reading the summary and dialogue, and how that would affect understanding, answers, further work or verification. Avoid repeating facts clear from the summary or dialogue. Include context when needed to connect scattered evidence, explain decisions and their conditions, track unfinished work or retain important early constraints.
+Consider what the assistant would miss after reading the summaries and dialogue, and how that would affect understanding, answers, further work or verification. Avoid repeating facts clear from the summaries or dialogue. Include context when needed to connect scattered evidence, explain decisions and their conditions, track unfinished work or retain important early constraints.
 Keep consequential changes, verification scope, lessons from failures, risks and blockers. Include transient states, investigative steps or intermediate figures only when they affect conclusions or future work. Identical results may share one reference, but assess each call's status separately.
 Your output replaces the entire previous memory, which may come from an earlier batch of this turn. Retain valid facts even after long gaps, merge duplicates, correct errors, update progress and remove obsolete claims and tasks. Never restore withdrawn content.
 An answered question with no new decision, constraint, important finding or follow-up needs no new entry. Reuse accurate unchanged English memory verbatim without a turn recap. Translate any earlier non-English prose into English even when facts are unchanged.
@@ -168,18 +170,19 @@ This is the last batch of this turn. Return the complete memory ready to save.
 Perform active context compaction. Create a standalone historical summary so the next assistant can continue the conversation and work from the summary alone.
 
 ## How the summary is used
-It replaces the previous summary, covered dialogue and working memory. The next assistant normally sees only this fixed summary followed by new dialogue and new working memory. The host supplies system prompts, global and project rules, skills and environment separately. Do not repeat them.
-Read the history in order. Working memory supplements earlier dialogue with work details and may cover only some turns. Include later uncovered records using user input, progress, tool results and replies. Memory coverage does not determine where this summary ends.
+It replaces previous historical summaries, covered dialogue and working memory. The next assistant normally sees only this fixed summary followed by new dialogue and new working memory. The host supplies system prompts, global and project rules, skills and environment separately. Do not repeat them.
+Read the history in order. Materials may include earlier historical summaries, verbatim dialogue, working memory supplementing earlier turns and full work records for uncovered turns. Memory coverage does not determine where this summary ends.
 
 ## Organize by topic
 Focus on the user's questions, conclusions and what matters for continuity. Merge related discussion across turns, applying the user's latest explicit corrections and valid decisions. Do not retell the dialogue turn by turn. Explain chronology only where it matters.
 Usually omit greetings, repeated confirmations, resolved misunderstandings and routine introductions. For casual exchanges retain the topic, important facts and last specific question. If the user clarified the subject, state the intended question. Do not invent tasks or suggestions.
 Keep valid goals, preferences, requirements, constraints, trade-offs, reasons and conditions. Keep important conclusions even if found only in the dialogue. Silence does not invalidate earlier matters.
 For concrete work, include changes, results, verification scope, lessons from failures and remaining risks and blockers. Keep transient states, investigative steps or intermediate figures only when consequential. State each fact once.
+When consolidating existing summaries recursively, preserve exact numbers, paths, versions, identifiers, important conclusions and user corrections. Let length follow actual information density without padding or dropping critical facts to chase a fixed ratio.
 
 ## Continuity
-Preserve the current topic, option numbers and their meanings, stopping point and pending responses so references like "continue", "use the second one" or "change that part" make sense. Keep the user's conversation language clear.
-For evolving text, code, plans or designs, identify the current version, key content, agreed edits and open issues. Preserve requirements that need exact wording.
+Preserve the active topic, option numbers and their meanings, stopping point and pending responses where relevant so later references remain clear. Keep the user's conversation language clear.
+For evolving text, code, plans or designs, identify the version as of this range, key content, agreed edits and open issues. Preserve requirements that need exact wording.
 
 For later verification, prefer the turn number and what to check. The next assistant can use read_chat_turn to list tools and read_tool_call for details.
 Quote a call ID exactly only if it helps locate evidence and the original tool records confirm the turn, ID and call content. Never infer IDs from order or counts. IDs in old summaries, memory or replies are not evidence. If unverified, omit the ID and keep reliable lookup clues.

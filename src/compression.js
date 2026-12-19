@@ -1,7 +1,25 @@
+import { randomUUID } from 'node:crypto'
 import { captureEffective } from './effective.js'
-import { autoEligibleClosedRounds, compactionDialogue, compressionHistory } from './context.js'
+import {
+  autoEligibleClosedRounds,
+  compactionDialogue,
+  compactionDialogueForSeqs,
+  compactionMessage,
+  compressionHistory,
+  deferredClosedRound,
+  formatTurnRangeLabel,
+  mainMessagesForRound,
+  memoryMessage,
+} from './context.js'
+import {
+  compactedSeqSet,
+  fullCompactionAnchor,
+  getCompactionSegments,
+  isRoundCompacted,
+  legacyCompactionFromSegments,
+} from './controller.js'
 import { isDelayCompressionEnabled } from './settings.js'
-import { estimateTextTokens } from './guard.js'
+import { estimateMessagesTokens, estimateTextTokens } from './guard.js'
 import { buildCompressionMaterial, createCompressionQueue, packCompressionFragments, takeCompressionChunk } from './history.js'
 import {
   buildActiveCompactionSystemPrompt,
@@ -9,8 +27,9 @@ import {
   buildCompressionSystemPrompt,
   buildCompressionUserPrompt,
   escapeMaterial,
+  isEmptyMemory,
 } from './prompts.js'
-import { matchesDigest, historyChangedError } from './store.js'
+import { computeRangeDigest, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
 
 function routeFrom(value) {
   if (!value || typeof value.provider !== 'string' || typeof value.model !== 'string') return undefined
@@ -151,14 +170,6 @@ const WHOLE_SUMMARY_SHAPE = /^(?:```[^\n]*\r?\n)?##[ \t]+\S[^\n]*\r?\n\s*\S/
 
 /**
  * Collapse a memory that is exactly the same complete summary twice.
- *
- * Only two whole copies qualify: either the two halves are identical, or the
- * only difference is the whitespace run joining them, and each copy must have
- * the shape of a Markdown summary (a level-2 heading followed by content).
- * A summary that is not duplicated is returned byte-for-byte unchanged, so
- * read-time normalization does not trim an existing single memory. Applied on
- * commit and on read, so an already duplicated sidecar is not fed back into
- * the next request.
  */
 export function collapseDuplicatedSummary(raw) {
   const original = String(raw ?? '')
@@ -182,8 +193,6 @@ export function collapseDuplicatedSummary(raw) {
         }
         let end = start + 1
         while (end < text.length && WHITESPACE.test(text[end])) end += 1
-        // A joining run between two identical copies is symmetric about the
-        // middle: its start equals the remaining suffix length.
         if (start === text.length - end) {
           const left = text.slice(0, start)
           const right = text.slice(end)
@@ -201,7 +210,7 @@ export function collapseDuplicatedSummary(raw) {
   }
 }
 
-function compressorMessages({ systemPrompt, historySummary, history, previousMemory, records, turn, batchIndex, batchCount }) {
+function compressorMessages({ systemPrompt, historySummary, historySummaries, history, previousMemory, records, turn, batchIndex, batchCount }) {
   return [
     {
       role: 'system',
@@ -215,7 +224,7 @@ function compressorMessages({ systemPrompt, historySummary, history, previousMem
       source: { kind: 'slim-compressor' },
       content: [{
         type: 'text',
-        text: buildCompressionUserPrompt({ historySummary, history, previousMemory, records, turn, batchIndex, batchCount }),
+        text: buildCompressionUserPrompt({ historySummary, historySummaries, history, previousMemory, records, turn, batchIndex, batchCount }),
       }],
     },
   ]
@@ -258,7 +267,13 @@ export const MAX_RECOVERY_LEVELS = 6
 const MIN_CHUNK_CHARS = 1200
 
 export function coverageAnchor(state) {
-  return Math.max(state?.compaction?.coversThroughSeq ?? -1, state?.memory?.coversThroughSeq ?? -1)
+  return Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
+}
+
+function nextUncoveredRound(state, eligible, closedRounds = eligible) {
+  const anchor = coverageAnchor(state)
+  const compacted = compactedSeqSet(state, closedRounds)
+  return eligible.find(round => round.endSeq > anchor && !compacted.has(round.endSeq)) ?? null
 }
 
 // The optional reference gets only the space left by the previous memory
@@ -288,13 +303,9 @@ function modelOutputLimit(info) {
   return Number.isSafeInteger(cap) && cap > 0 ? cap : Infinity
 }
 
-// Only build smaller batches when needed. Halve the actual largest batch,
-// not the model's often much larger context window.
 function nextPlan(plan, chunks, outputLimit) {
   if (plan.level >= MAX_RECOVERY_LEVELS) return null
   const level = plan.level + 1
-  // Leave room in the bounded recovery schedule for smaller input batches.
-  // A large context window does not imply a large completion limit.
   if (plan.maxTokens < outputLimit && plan.level <= 2 && !plan.chunkBudget) {
     return { ...plan, level, maxTokens: Math.min(outputLimit, plan.maxTokens * 2) }
   }
@@ -342,25 +353,17 @@ async function recordFailure(ctl, diagnostic, error, retry) {
 }
 
 /**
- * Compress exactly one queued target turn. Normally the committed memory or
- * historical summary already covers the preceding turn, so only the oldest
- * uncovered round is material. A failed round is retried on its own, never
- * merged into a later round's material. Output-limit and overflow failures
- * adapt on a bounded schedule and stop cleanly once exhausted.
+ * Compress exactly one queued target turn. Skips rounds already covered by
+ * segmented active compaction summaries without skipping uncompacted earlier rounds.
  */
 async function compressOnce(ctl, task, signal) {
   const { config, session, ctx, logger } = ctl
   const view = ctl.view()
   const { transcript } = view
   const state = ctl.refresh(view)
-  const compaction = state.compaction
   const previous = state.memory
-  const anchor = coverageAnchor(state)
-  // Coverage is always one contiguous prefix: every task advances the oldest
-  // uncovered closed round by itself, so queued later rounds cannot make a
-  // failed round's material grow.
   const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
-  const targetRound = eligible.find(round => round.endSeq > anchor)
+  const targetRound = nextUncoveredRound(state, eligible, transcript.closedRounds)
   if (!targetRound || targetRound.endSeq > (task.throughSeq ?? task.targetSeq)) return { noop: true }
   const targetSeq = targetRound.endSeq
   const targetTurn = targetRound.turn
@@ -387,7 +390,6 @@ async function compressOnce(ctl, task, signal) {
     info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
   } catch (error) {
     if (signal.aborted) throw abortError(signal)
-    // Stream dispatch will still give a precise failure if the route is gone.
   }
   const systemPrompt = buildCompressionSystemPrompt()
   const header = session.requestHeader?.()?.config
@@ -395,10 +397,20 @@ async function compressOnce(ctl, task, signal) {
   const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
   const window = info?.context?.contextWindow
   const knownWindow = Number.isFinite(window) && window > 0
-  const historySummary = compaction?.summary?.trim() ?? ''
-  const historySummaryTokens = historySummary ? Math.ceil(estimateTextTokens(escapeMaterial(historySummary))) : 0
-  // Without a declared output budget let the adapter choose its own. The
-  // estimate below is for packing input, never a target sent to the model.
+
+  const segmentsBeforeTarget = getCompactionSegments(state, transcript)
+    .filter(seg => seg.endSeq < targetSeq)
+  const historySummary = segmentsBeforeTarget.length === 1 && segmentsBeforeTarget[0].mode === 'full'
+    ? segmentsBeforeTarget[0].summary.trim()
+    : ''
+  const historySummaries = segmentsBeforeTarget.length > 0 && !historySummary
+    ? segmentsBeforeTarget
+    : null
+  const summaryBudgetText = historySummaries
+    ? historySummaries.map(seg => seg.summary.trim()).join('\n')
+    : historySummary
+  const historySummaryTokens = summaryBudgetText ? Math.ceil(estimateTextTokens(escapeMaterial(summaryBudgetText))) : 0
+
   const room = knownWindow ? Math.floor(window * 0.9 - estimateTextTokens(systemPrompt) - historySummaryTokens - 256) : Infinity
   const previousTokens = Math.ceil(estimateTextTokens(escapeMaterial(previous?.summary ?? '')))
   const remaining = Math.max(1, room - previousTokens)
@@ -406,13 +418,12 @@ async function compressOnce(ctl, task, signal) {
   const outputLimit = Math.min(config.compressionMaxOutputTokens ?? Infinity,
     modelOutputLimit(info),
     Math.max(Math.floor(remaining / 2), remaining - MIN_CHUNK_CHARS, 1))
-  const hiddenThrough = Math.max(ctl.state.archive?.throughSeq ?? -1, compaction?.coversThroughSeq ?? -1)
-  const historyLines = compressionHistory(view, targetSeq, hiddenThrough)
+  const hiddenThrough = Math.max(ctl.state.archive?.throughSeq ?? -1, fullCompactionAnchor(ctl.state))
+  const compactedSeqs = compactedSeqSet(ctl.state, transcript.closedRounds)
+  const historyLines = compressionHistory(view, targetSeq, hiddenThrough, compactedSeqs)
     .map(line => ({ ...line, chars: escapeMaterial(line.text).length + 1 }))
   const fragments = buildCompressionMaterial([targetRound])
   const inputChars = fragments.reduce((sum, fragment) => sum + fragment.length, 0)
-  // A fresh turn may probe an exhausted round once. Background polling and
-  // reload never repeat that probe.
   const attempts = retry?.exhausted ? 1 : config.compressionRetries + 1
   let plan = retry?.plan ?? { level: 1, maxTokens: initial ?? null, chunkBudget: null, omitHistory: false }
   let lastError
@@ -439,14 +450,12 @@ async function compressOnce(ctl, task, signal) {
       let workingMemory = previous?.summary ?? ''
       let calls = 0
       while (remainingQueue.length > 0) {
-        assertCurrent() // including retries and every later chunk
+        assertCurrent()
         const batchIndex = sentChunks.length + 1
         const memoryTokens = batchIndex === 1 ? previousTokens : Math.ceil(estimateTextTokens(escapeMaterial(workingMemory)))
         const available = Math.min(inputBudget, room - reserve - memoryTokens)
         const batchLimit = Math.max(MIN_CHUNK_CHARS, Math.min(available, plan.chunkBudget ?? Infinity))
         lastBatchLimit = batchLimit
-        // Working memory can grow between batches; repack all remaining unsent
-        // material against the live budget instead of splitting one chunk into a tiny tail.
         const batchCount = sentChunks.length + packCompressionFragments(remainingQueue, batchLimit).length
         diagnostic.chunkCount = batchCount
         const records = takeCompressionChunk(remainingQueue, batchLimit)
@@ -457,6 +466,7 @@ async function compressOnce(ctl, task, signal) {
         const messages = compressorMessages({
           systemPrompt,
           historySummary,
+          historySummaries,
           history,
           turn: targetTurn,
           previousMemory: workingMemory,
@@ -483,11 +493,11 @@ async function compressOnce(ctl, task, signal) {
       assertCurrent()
       const chunkCount = sentChunks.length
       diagnostic.chunkCount = chunkCount
-      const result = await ctl.mutate((state) => {
+      const result = await ctl.mutate((current) => {
         assertCurrent()
-        if (coverageAnchor(state) >= targetSeq) return state
+        if (coverageAnchor(current) >= targetSeq || isRoundCompacted(current, targetSeq)) return current
         return {
-          ...state,
+          ...current,
           memory: {
             coversThroughTurn: targetTurn,
             coversThroughSeq: targetSeq,
@@ -507,7 +517,9 @@ async function compressOnce(ctl, task, signal) {
       }, signal)
       if (!result.changed) assertCurrent()
       if (!matchesDigest(ctl.digests(), targetSeq, result.state.memory?.historyDigest ?? result.state.compaction?.historyDigest)) {
-        if (coverageAnchor(result.state) < targetSeq) throw historyChangedError()
+        if (coverageAnchor(result.state) < targetSeq && !isRoundCompacted(result.state, targetSeq)) {
+          throw historyChangedError()
+        }
       }
       if (result.changed) {
         ctl.history?.succeed(targetTurn, targetSeq, workingMemory, { kind: 'auto', inputChars, maxTokens, chunkCount, generator: route })
@@ -547,11 +559,6 @@ async function compressOnce(ctl, task, signal) {
   throw lastError
 }
 
-/**
- * Active /compact: consolidate prior historical summary + subsequent Q&A +
- * latest valid auto-memory + any uncovered closed turns' full work records
- * into one fixed historical summary covering through the latest closed round.
- */
 function activeCancelledError(signal) {
   const base = abortError(signal)
   if (base.name === 'AbortError' && base.code === 'CANCELLED') return base
@@ -596,6 +603,826 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
   }
 }
 
+function truncatePreview(text, maxChars = 110) {
+  const compact = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!compact) return ''
+  return compact.length > maxChars ? `${compact.slice(0, maxChars - 1)}…` : compact
+}
+
+function roundUserPreview(round) {
+  for (const event of round.events) {
+    if (event.type !== 'user/message') continue
+    const blocks = event.data?.message?.content ?? []
+    const text = blocks.filter(b => b.type === 'text' && b.text).map(b => b.text).join(' ').trim()
+    if (text) return truncatePreview(text)
+    if (blocks.length > 0) return '[非文本输入]'
+  }
+  return ''
+}
+
+function summaryPreview(summary) {
+  const lines = String(summary ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const contentLine = lines.find(line => !/^#{1,6}\s/.test(line)) ?? lines[0] ?? ''
+  return truncatePreview(contentLine.replace(/^[-*•]\s*/, ''))
+}
+
+/**
+ * Build chronological ruler items (uncompacted closed rounds + active summary segments)
+ * along with accurate main-model token estimates. Pure read-only; never interrupts auto-worker.
+ */
+function buildRulerItems(ctl, view, state) {
+  const { transcript } = view
+  const closed = transcript.closedRounds
+  const segments = getCompactionSegments(state, transcript)
+  const segByFirstSeq = new Map()
+  const compactedSeqs = new Set()
+  for (const seg of segments) {
+    if (!seg.roundEndSeqs?.length) continue
+    segByFirstSeq.set(seg.roundEndSeqs[0], seg)
+    for (const seq of seg.roundEndSeqs) compactedSeqs.add(seq)
+  }
+  const archivedThrough = state.archive?.throughSeq ?? -1
+  const delayEnabled = isDelayCompressionEnabled(ctl)
+  const deferred = deferredClosedRound(closed, state, delayEnabled)
+  const memorySeq = state.memory?.coversThroughSeq ?? -1
+  const sessionId = ctl.session.id
+
+  const items = []
+  const visitedSegs = new Set()
+  for (const round of closed) {
+    if (compactedSeqs.has(round.endSeq)) {
+      const seg = segByFirstSeq.get(round.endSeq)
+      if (seg && !visitedSegs.has(seg.id)) {
+        visitedSegs.add(seg.id)
+        const estimatedMainTokens = estimateMessagesTokens([compactionMessage(seg, sessionId)])
+        items.push({
+          id: seg.id,
+          kind: 'summary',
+          startTurn: seg.startTurn,
+          endTurn: seg.endTurn,
+          startSeq: seg.startSeq,
+          endSeq: seg.endSeq,
+          turnNumbers: [...seg.turnNumbers],
+          roundEndSeqs: [...seg.roundEndSeqs],
+          label: formatTurnRangeLabel(seg.startTurn, seg.endTurn),
+          shortLabel: seg.startTurn === seg.endTurn ? `${seg.startTurn}` : `${seg.startTurn}~${seg.endTurn}`,
+          preview: summaryPreview(seg.summary),
+          generation: seg.generation ?? 1,
+          mode: seg.mode ?? 'partial',
+          coveredByMemory: false,
+          deferred: false,
+          archived: false,
+          estimatedMainTokens,
+          _segment: seg,
+        })
+      }
+      continue
+    }
+    const isDeferred = deferred?.endSeq === round.endSeq && memorySeq < round.endSeq
+    const isArchived = round.endSeq <= archivedThrough
+    const coveredByMemory = memorySeq >= round.endSeq
+    const mainMsgs = mainMessagesForRound({
+      view,
+      state,
+      round,
+      mode: ctl.config.mode,
+      delayCompressionByOneTurn: delayEnabled,
+    })
+    const estimatedMainTokens = estimateMessagesTokens(mainMsgs)
+    items.push({
+      id: `round:${round.endSeq}`,
+      kind: 'round',
+      startTurn: round.turn,
+      endTurn: round.turn,
+      startSeq: round.endSeq,
+      endSeq: round.endSeq,
+      turnNumbers: [round.turn],
+      roundEndSeqs: [round.endSeq],
+      label: formatTurnRangeLabel(round.turn, round.turn),
+      shortLabel: `${round.turn}`,
+      preview: roundUserPreview(round),
+      generation: 0,
+      mode: null,
+      coveredByMemory,
+      deferred: isDeferred,
+      archived: isArchived,
+      estimatedMainTokens,
+      _round: round,
+    })
+  }
+  return items
+}
+
+function publicRulerItem(item) {
+  return {
+    id: item.id,
+    kind: item.kind,
+    startTurn: item.startTurn,
+    endTurn: item.endTurn,
+    startSeq: item.startSeq,
+    endSeq: item.endSeq,
+    turnNumbers: item.turnNumbers,
+    roundEndSeqs: item.roundEndSeqs,
+    label: item.label,
+    shortLabel: item.shortLabel,
+    preview: item.preview,
+    generation: item.generation,
+    mode: item.mode,
+    coveredByMemory: item.coveredByMemory,
+    deferred: item.deferred,
+    archived: item.archived,
+    estimatedMainTokens: item.estimatedMainTokens,
+  }
+}
+
+export function inspectCompactionRuler(ctl) {
+  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭')
+  const view = ctl.view()
+  const state = ctl.refresh(view)
+  const items = buildRulerItems(ctl, view, state)
+  const hasValidMemory = Boolean(state.memory?.summary?.trim() && !isEmptyMemory(state.memory.summary))
+  const memoryEstimatedTokens = hasValidMemory
+    ? estimateMessagesTokens([memoryMessage(state.memory, ctl.session.id, view.transcript.closedRounds)])
+    : 0
+  return {
+    items: items.map(publicRulerItem),
+    totalClosedRounds: view.transcript.closedRounds.length,
+    hasMemory: hasValidMemory,
+    memoryThroughTurn: state.memory?.coversThroughTurn ?? null,
+    memoryEstimatedTokens,
+    delayCompressionByOneTurn: isDelayCompressionEnabled(ctl),
+    busy: Boolean(ctl.compacting),
+  }
+}
+
+function buildGroupMaterialAndDisplay(ctl, view, state, selectedItems, isFull) {
+  const promptItems = []
+  const displayParts = []
+  let maxSourceGeneration = 0
+
+  for (const item of selectedItems) {
+    if (item.kind === 'summary') {
+      const seg = item._segment
+      maxSourceGeneration = Math.max(maxSourceGeneration, seg.generation ?? 1)
+      promptItems.push({
+        kind: 'summary',
+        startTurn: seg.startTurn,
+        endTurn: seg.endTurn,
+        generation: seg.generation ?? 1,
+        text: seg.summary.trim(),
+      })
+      const genText = (seg.generation ?? 1) > 1 ? `（第 ${seg.generation} 代摘要）` : '（已有摘要）'
+      displayParts.push(`### ${item.label}${genText}\n\n${seg.summary.trim()}`)
+      continue
+    }
+    const round = item._round
+    if (item.coveredByMemory) {
+      const dialogue = compactionDialogueForSeqs(view, new Set([round.endSeq]))
+      if (dialogue.trim()) {
+        promptItems.push({
+          kind: 'dialogue',
+          startTurn: round.turn,
+          endTurn: round.turn,
+          text: dialogue.trim(),
+        })
+        displayParts.push(`### ${item.label}（精简问答）\n\n${dialogue.trim()}`)
+      }
+    } else {
+      const records = buildCompressionMaterial([round]).join('\n\n').trim()
+      if (records) {
+        promptItems.push({
+          kind: 'records',
+          startTurn: round.turn,
+          endTurn: round.turn,
+          text: records,
+        })
+      }
+      const dialogue = compactionDialogueForSeqs(view, new Set([round.endSeq])).trim()
+      const previewText = dialogue || records
+      const tag = item.deferred ? '（延迟一轮 · 含完整工作记录）' : '（未自动压缩 · 含完整工作记录）'
+      displayParts.push(`### ${item.label}${tag}\n\n${previewText}`)
+    }
+  }
+
+  const validMemory = isFull && state.memory?.summary?.trim() && !isEmptyMemory(state.memory.summary)
+    ? state.memory
+    : null
+  if (validMemory) {
+    displayParts.push(`### 自动补充记忆（截至第 ${validMemory.coversThroughTurn} 轮）\n\n${validMemory.summary.trim()}`)
+  }
+
+  let scopeKind
+  if (selectedItems.length === 1 && selectedItems[0].kind === 'summary' && !validMemory) {
+    scopeKind = 'recompact-summary'
+  } else if (isFull) {
+    scopeKind = 'full'
+  } else if (selectedItems.length === 1 && selectedItems[0].kind === 'round') {
+    scopeKind = 'single-turn'
+  } else {
+    scopeKind = 'range'
+  }
+
+  const beforeContent = selectedItems.length === 1 && selectedItems[0].kind === 'summary' && !validMemory
+    ? selectedItems[0]._segment.summary.trim()
+    : displayParts.join('\n\n---\n\n')
+
+  return {
+    promptItems,
+    validMemory,
+    scopeKind,
+    beforeContent,
+    maxSourceGeneration,
+  }
+}
+
+function serializePreviewGroup(group) {
+  return {
+    id: group.id,
+    label: group.label,
+    startTurn: group.startTurn,
+    endTurn: group.endTurn,
+    turnNumbers: group.turnNumbers,
+    roundEndSeqs: group.roundEndSeqs,
+    mode: group.mode,
+    scopeKind: group.scopeKind,
+    isRecompact: group.scopeKind === 'recompact-summary',
+    sourceGeneration: group.maxSourceGeneration,
+    nextGeneration: group.nextGeneration,
+    status: group.status,
+    beforeTokens: group.beforeTokens,
+    afterTokens: group.afterTokens,
+    savedTokens: group.savedTokens,
+    savedPercent: group.savedPercent,
+    defaultChecked: group.defaultChecked,
+    uncheckedReason: group.uncheckedReason,
+    beforeContent: group.beforeContent,
+    afterContent: group.afterContent,
+    errorCode: group.errorCode,
+    errorMessage: group.errorMessage,
+  }
+}
+
+function serializePreviewJob(job) {
+  const completedCount = job.groups.filter(g => g.status === 'success' || g.status === 'failed' || g.status === 'cancelled').length
+  const succeededCount = job.groups.filter(g => g.status === 'success').length
+  const failedCount = job.groups.filter(g => g.status === 'failed').length
+  return {
+    previewId: job.previewId,
+    status: job.status,
+    createdAt: job.createdAt,
+    finishedAt: job.finishedAt,
+    totalCount: job.groups.length,
+    completedCount,
+    succeededCount,
+    failedCount,
+    errorMessage: job.errorMessage,
+    groups: job.groups.map(serializePreviewGroup),
+  }
+}
+
+function pruneOldPreviews(ctl) {
+  if (!ctl.pendingPreviews || ctl.pendingPreviews.size <= 8) return
+  for (const [id, job] of ctl.pendingPreviews) {
+    if (job.status !== 'running' && ctl.pendingPreviews.size > 8) {
+      ctl.pendingPreviews.delete(id)
+    }
+  }
+}
+
+/**
+ * Start interactive segmented active compaction preview generation.
+ * Coordinates with auto-worker during generation only; never mutates ctl.state or ctl.history.
+ */
+export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = false } = {}) {
+  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭，无法执行主动压缩')
+  if (ctl.compacting) {
+    throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
+  }
+  const view = ctl.view()
+  const { transcript } = view
+  const state = ctl.refresh(view)
+  if (transcript.closedRounds.length === 0) {
+    throw Object.assign(new Error('当前还没有已完成的轮次，无法执行主动压缩'), { code: 'NO_CLOSED_ROUNDS' })
+  }
+  const rulerItems = buildRulerItems(ctl, view, state)
+  const itemById = new Map(rulerItems.map(item => [item.id, item]))
+  const allClosedSeqs = transcript.closedRounds.map(r => r.endSeq)
+
+  const requestedGroups = selectAll
+    ? [{ id: 'full', itemIds: rulerItems.map(item => item.id), isFull: true }]
+    : (Array.isArray(rawGroups) ? rawGroups : [])
+
+  if (requestedGroups.length === 0) {
+    throw Object.assign(new Error('请先选择至少一个轮次或摘要后再开始压缩'), { code: 'EMPTY_SELECTION' })
+  }
+
+  const usedSeqs = new Set()
+  const hasValidMemory = Boolean(state.memory?.summary?.trim() && !isEmptyMemory(state.memory.summary))
+  const memoryTokens = hasValidMemory ? estimateMessagesTokens([memoryMessage(state.memory, ctl.session.id, transcript.closedRounds)]) : 0
+  const digests = ctl.digests(view)
+
+  const plannedGroups = []
+  for (let idx = 0; idx < requestedGroups.length; idx += 1) {
+    const raw = requestedGroups[idx]
+    const itemIds = Array.isArray(raw?.itemIds) ? raw.itemIds : []
+    if (itemIds.length === 0) {
+      throw Object.assign(new Error('存在空的选区，请重新选择'), { code: 'INVALID_SELECTION' })
+    }
+    const resolved = []
+    const seenIds = new Set()
+    for (const id of itemIds) {
+      if (seenIds.has(id)) continue
+      const found = itemById.get(id)
+      if (!found) {
+        throw Object.assign(new Error('所选轮次或摘要已变化，请刷新后重新选择'), { code: 'PREVIEW_STALE' })
+      }
+      seenIds.add(id)
+      resolved.push(found)
+    }
+    resolved.sort((a, b) => a.startSeq - b.startSeq)
+
+    const roundEndSeqs = []
+    const turnNumbers = []
+    const sourceSegments = []
+    let beforeTokens = 0
+    for (const item of resolved) {
+      for (const seq of item.roundEndSeqs) {
+        if (usedSeqs.has(seq)) {
+          throw Object.assign(new Error('不同压缩任务之间存在重叠轮次，请调整选区'), { code: 'OVERLAPPING_SELECTION' })
+        }
+        usedSeqs.add(seq)
+        roundEndSeqs.push(seq)
+      }
+      for (const t of item.turnNumbers) turnNumbers.push(t)
+      if (item.kind === 'summary') {
+        sourceSegments.push({ id: item._segment.id, updatedAt: item._segment.updatedAt, generation: item._segment.generation ?? 1 })
+      }
+      beforeTokens += item.estimatedMainTokens
+    }
+
+    const coversAllClosed = roundEndSeqs.length === allClosedSeqs.length
+      && roundEndSeqs.every((seq, i) => seq === allClosedSeqs[i])
+    const isFull = Boolean(raw?.isFull || coversAllClosed)
+    const mode = isFull ? 'full' : 'partial'
+    if (isFull && hasValidMemory) {
+      beforeTokens += memoryTokens
+    }
+
+    const startTurn = turnNumbers[0]
+    const endTurn = turnNumbers.at(-1)
+    const startSeq = roundEndSeqs[0]
+    const endSeq = roundEndSeqs.at(-1)
+    const rangeDigest = computeRangeDigest(transcript, roundEndSeqs)
+    const historyDigest = digests.get(endSeq) ?? null
+
+    const { promptItems, validMemory, scopeKind, beforeContent, maxSourceGeneration } =
+      buildGroupMaterialAndDisplay(ctl, view, state, resolved, isFull)
+
+    plannedGroups.push({
+      id: typeof raw?.id === 'string' && raw.id.trim() ? raw.id.trim() : `group-${idx + 1}`,
+      label: formatTurnRangeLabel(startTurn, endTurn),
+      startTurn,
+      endTurn,
+      startSeq,
+      endSeq,
+      turnNumbers,
+      roundEndSeqs,
+      rangeDigest,
+      historyDigest,
+      sourceSegments,
+      mode,
+      scopeKind,
+      maxSourceGeneration,
+      nextGeneration: maxSourceGeneration + 1,
+      promptItems,
+      validMemory,
+      beforeTokens,
+      afterTokens: null,
+      savedTokens: null,
+      savedPercent: null,
+      defaultChecked: false,
+      uncheckedReason: null,
+      beforeContent,
+      afterContent: null,
+      generator: null,
+      inputChars: 0,
+      maxTokens: null,
+      status: 'pending',
+      errorCode: null,
+      errorMessage: null,
+    })
+  }
+
+  plannedGroups.sort((a, b) => a.startSeq - b.startSeq)
+
+  const previewId = `preview:${randomUUID()}`
+  const abortController = new AbortController()
+  const combinedSignal = AbortSignal.any([ctl.detached.signal, abortController.signal])
+
+  const job = {
+    previewId,
+    status: 'running',
+    createdAt: Date.now(),
+    finishedAt: null,
+    errorMessage: null,
+    groups: plannedGroups,
+    abortController,
+    promise: null,
+  }
+
+  if (!ctl.pendingPreviews) ctl.pendingPreviews = new Map()
+  ctl.pendingPreviews.set(previewId, job)
+  pruneOldPreviews(ctl)
+
+  let supersededTask = null
+
+  const run = (async () => {
+    try {
+      if (ctl.worker.running) {
+        if (ctl.worker.current) supersededTask = { ...ctl.worker.current }
+        const supersede = Object.assign(new Error('active compaction started'), { code: 'ACTIVE_COMPACTION' })
+        ctl.worker.abort?.abort(supersede)
+        await Promise.race([
+          ctl.worker.running.catch(() => {}),
+          new Promise((_, reject) => {
+            if (combinedSignal.aborted) reject(activeCancelledError(combinedSignal))
+            else combinedSignal.addEventListener('abort', () => reject(activeCancelledError(combinedSignal)), { once: true })
+          }),
+        ])
+      }
+      if (combinedSignal.aborted) throw activeCancelledError(combinedSignal)
+
+      const { config, session, ctx, logger } = ctl
+      const header = session.requestHeader?.()?.config
+
+      for (const group of job.groups) {
+        if (combinedSignal.aborted || ctl.disposed) {
+          group.status = 'cancelled'
+          group.errorCode = 'CANCELLED'
+          group.errorMessage = '主动压缩已取消'
+          continue
+        }
+        group.status = 'running'
+        try {
+          const liveView = ctl.view()
+          const route = resolveCompressionRoute(session, config, liveView, group.endSeq)
+          if (!route) {
+            throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+          }
+          let info
+          try {
+            info = await ctx.llm.resolveModelInfo(route.provider, route.model, combinedSignal)
+          } catch {
+            if (combinedSignal.aborted) throw activeCancelledError(combinedSignal)
+          }
+
+          const systemPrompt = buildActiveCompactionSystemPrompt(group.scopeKind)
+          const userPrompt = buildActiveCompactionUserPrompt({
+            items: group.promptItems,
+            previousMemory: group.validMemory,
+            scopeKind: group.scopeKind,
+            startTurn: group.startTurn,
+            endTurn: group.endTurn,
+            throughTurn: group.endTurn,
+          })
+          group.inputChars = userPrompt.length
+          const sameRoute = header?.provider === route.provider && header?.model === route.model
+          const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
+          const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
+          group.maxTokens = maxTokens ?? null
+          const window = info?.context?.contextWindow
+          const knownWindow = Number.isFinite(window) && window > 0
+          if (knownWindow) {
+            const estimatedInput = estimateTextTokens(systemPrompt) + estimateTextTokens(userPrompt) + 256
+            const reserve = maxTokens ?? Math.min(4096, Math.floor(window * 0.25))
+            const limit = Math.floor(window * 0.95)
+            if (estimatedInput + reserve > limit) {
+              const error = new Error(`主动压缩材料超出模型上下文窗口（约 ${estimatedInput + reserve} tokens，上限 ${limit} tokens）`)
+              error.code = 'CONTEXT_WINDOW_EXCEEDED'
+              throw error
+            }
+          }
+
+          const messages = activeCompactionMessages({ systemPrompt, userPrompt })
+          const stream = ctx.llm.stream({
+            provider: route.provider,
+            model: route.model,
+            messages,
+            ...(maxTokens && { maxTokens }),
+            sessionId: session.id,
+            purpose: 'compaction',
+            signal: combinedSignal,
+          })
+          const summary = cleanSummary(await collectStreamText(stream, combinedSignal))
+          if (summary.length === 0) throw new Error('主动压缩模型没有返回历史摘要')
+          if (config.maxMemoryChars && summary.length > config.maxMemoryChars) {
+            throw new Error(`主动压缩历史摘要超过 ${config.maxMemoryChars} 字符上限`)
+          }
+
+          const candidateSegment = {
+            id: `preview-seg:${group.id}`,
+            startTurn: group.startTurn,
+            endTurn: group.endTurn,
+            startSeq: group.startSeq,
+            endSeq: group.endSeq,
+            turnNumbers: group.turnNumbers,
+            roundEndSeqs: group.roundEndSeqs,
+            summary,
+            mode: group.mode,
+            generation: group.nextGeneration,
+          }
+          const afterTokens = estimateMessagesTokens([compactionMessage(candidateSegment, session.id)])
+          const savedTokens = group.beforeTokens - afterTokens
+          const savedPercent = group.beforeTokens > 0
+            ? Math.round((savedTokens / group.beforeTokens) * 100)
+            : (afterTokens > 0 ? -100 : 0)
+          const defaultChecked = afterTokens < group.beforeTokens
+          const uncheckedReason = defaultChecked
+            ? null
+            : afterTokens === group.beforeTokens
+              ? '压缩后预估上下文占用与压缩前持平，默认不勾选'
+              : '压缩后预估上下文占用反而增加，默认不勾选'
+
+          group.status = 'success'
+          group.afterContent = summary
+          group.afterTokens = afterTokens
+          group.savedTokens = savedTokens
+          group.savedPercent = savedPercent
+          group.defaultChecked = defaultChecked
+          group.uncheckedReason = uncheckedReason
+          group.generator = { provider: route.provider, model: route.model }
+          group.errorCode = null
+          group.errorMessage = null
+        } catch (error) {
+          if (combinedSignal.aborted || ctl.disposed) {
+            group.status = 'cancelled'
+            group.errorCode = 'CANCELLED'
+            group.errorMessage = '主动压缩已取消'
+          } else {
+            group.status = 'failed'
+            group.errorCode = failureCode(error)
+            group.errorMessage = error?.message?.trim() || `压缩失败（${group.errorCode}）`
+            logger.warn?.(`dsh-slim: preview compaction group=${group.label} failed code=${group.errorCode}`)
+          }
+        }
+      }
+
+      if (combinedSignal.aborted || ctl.disposed) {
+        job.status = 'cancelled'
+        job.errorMessage = '主动压缩已取消'
+      } else {
+        job.status = 'ready'
+      }
+    } catch (error) {
+      if (combinedSignal.aborted || ctl.disposed) {
+        job.status = 'cancelled'
+        job.errorMessage = '主动压缩已取消'
+      } else {
+        job.status = 'failed'
+        job.errorMessage = error?.message?.trim() || '主动压缩预览生成失败'
+      }
+      for (const group of job.groups) {
+        if (group.status === 'pending' || group.status === 'running') {
+          group.status = job.status === 'cancelled' ? 'cancelled' : 'failed'
+          group.errorCode = job.status === 'cancelled' ? 'CANCELLED' : failureCode(error)
+          group.errorMessage = job.errorMessage
+        }
+      }
+    } finally {
+      job.finishedAt = Date.now()
+      if (ctl.compacting === run) ctl.compacting = null
+      if (ctl.activeAbort === abortController) ctl.activeAbort = null
+      if (!ctl.disposed) {
+        resumeAutoCompressionAfterActive(ctl, supersededTask)
+      }
+    }
+    return serializePreviewJob(job)
+  })()
+
+  job.promise = run
+  ctl.compacting = run
+  ctl.activeAbort = abortController
+  return serializePreviewJob(job)
+}
+
+export function getCompactionPreview(ctl, previewId) {
+  const job = ctl?.pendingPreviews?.get(previewId)
+  if (!job) {
+    throw Object.assign(new Error('找不到对应的主动压缩预览，可能已过期或已被放弃'), { code: 'PREVIEW_NOT_FOUND' })
+  }
+  return serializePreviewJob(job)
+}
+
+export function cancelCompactionPreview(ctl, previewId) {
+  const job = ctl?.pendingPreviews?.get(previewId)
+  if (!job) return { ok: true, found: false }
+  job.abortController?.abort(Object.assign(new Error('主动压缩已取消'), { code: 'CANCELLED' }))
+  return { ok: true, found: true, status: job.status }
+}
+
+export function discardCompactionPreview(ctl, previewId) {
+  const job = ctl?.pendingPreviews?.get(previewId)
+  if (!job) return { ok: true, found: false }
+  if (job.status === 'running') {
+    job.abortController?.abort(Object.assign(new Error('主动压缩已放弃'), { code: 'CANCELLED' }))
+  }
+  ctl.pendingPreviews.delete(previewId)
+  return { ok: true, found: true }
+}
+
+function validatePreviewGroupsAgainstLive(selectedGroups, liveView, currentState) {
+  const liveTranscript = liveView.transcript
+  const liveSegments = getCompactionSegments(currentState, liveTranscript)
+  for (const group of selectedGroups) {
+    if (!matchesRangeDigest(liveTranscript, group.roundEndSeqs, group.rangeDigest)) {
+      throw Object.assign(
+        new Error(`${group.label} 的原始历史在预览期间发生了撤回或修改，已阻止替换以保护数据安全，请重新选择压缩`),
+        { code: 'PREVIEW_STALE' },
+      )
+    }
+    const groupSeqSet = new Set(group.roundEndSeqs)
+    const liveTouching = liveSegments
+      .filter(seg => seg.roundEndSeqs.some(seq => groupSeqSet.has(seq)))
+      .map(seg => `${seg.id}@${seg.updatedAt}`)
+      .sort()
+    const expectedTouching = (group.sourceSegments ?? [])
+      .map(seg => `${seg.id}@${seg.updatedAt}`)
+      .sort()
+    if (liveTouching.length !== expectedTouching.length
+      || liveTouching.some((entry, idx) => entry !== expectedTouching[idx])) {
+      throw Object.assign(
+        new Error(`${group.label} 涉及的已有摘要在预览期间已被其他操作更新，已阻止替换，请重新选择压缩`),
+        { code: 'PREVIEW_STALE' },
+      )
+    }
+  }
+}
+
+/**
+ * Atomically commit checked preview groups without re-calling the LLM.
+ */
+export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds } = {}) {
+  if (!ctl || ctl.disposed) throw new Error('Slim 会话已关闭，无法提交替换')
+  const job = ctl.pendingPreviews?.get(previewId)
+  if (!job) {
+    throw Object.assign(new Error('找不到对应的主动压缩预览，可能已过期或已被放弃'), { code: 'PREVIEW_NOT_FOUND' })
+  }
+  if (job.status === 'running') {
+    throw Object.assign(new Error('预览仍在生成中，请等待生成完成后再确认替换'), { code: 'PREVIEW_RUNNING' })
+  }
+  const wantedIds = new Set(Array.isArray(selectedGroupIds) ? selectedGroupIds : [])
+  if (wantedIds.size === 0) {
+    throw Object.assign(new Error('请至少勾选一条成功的压缩结果后再替换'), { code: 'EMPTY_SELECTION' })
+  }
+
+  const selectedGroups = job.groups.filter(g => wantedIds.has(g.id))
+  if (selectedGroups.length !== wantedIds.size) {
+    throw Object.assign(new Error('包含无效的预览条目，请刷新后重试'), { code: 'INVALID_SELECTION' })
+  }
+  for (const group of selectedGroups) {
+    if (group.status !== 'success' || !group.afterContent?.trim()) {
+      throw Object.assign(new Error(`${group.label} 未成功生成摘要，无法替换`), { code: 'GROUP_NOT_READY' })
+    }
+  }
+
+  const preCheckView = ctl.view()
+  const preCheckState = ctl.refresh(preCheckView)
+  validatePreviewGroupsAgainstLive(selectedGroups, preCheckView, preCheckState)
+
+  const now = Date.now()
+  const committedSegments = []
+  const allCommittedSeqs = new Set()
+  for (const group of selectedGroups) {
+    for (const seq of group.roundEndSeqs) allCommittedSeqs.add(seq)
+  }
+
+  await ctl.mutate((current) => {
+    const liveView = ctl.view()
+    validatePreviewGroupsAgainstLive(selectedGroups, liveView, current)
+    const liveTranscript = liveView.transcript
+    const existingSegments = getCompactionSegments(current, liveTranscript)
+    const keptSegments = existingSegments.filter(seg =>
+      !seg.roundEndSeqs.some(seq => allCommittedSeqs.has(seq)),
+    )
+    const newSegments = selectedGroups.map(group => ({
+      id: `seg:${randomUUID()}`,
+      startTurn: group.startTurn,
+      endTurn: group.endTurn,
+      startSeq: group.startSeq,
+      endSeq: group.endSeq,
+      turnNumbers: [...group.turnNumbers],
+      roundEndSeqs: [...group.roundEndSeqs],
+      rangeDigest: group.rangeDigest,
+      historyDigest: group.historyDigest,
+      coversThroughTurn: group.endTurn,
+      coversThroughSeq: group.endSeq,
+      summary: group.afterContent,
+      mode: group.mode,
+      generation: group.nextGeneration,
+      updatedAt: now,
+      generator: group.generator ?? { provider: '', model: '' },
+    }))
+    committedSegments.length = 0
+    committedSegments.push(...newSegments)
+
+    const nextCompactions = [...keptSegments, ...newSegments].sort((a, b) => a.startSeq - b.startSeq)
+    const legacyCompaction = legacyCompactionFromSegments(nextCompactions, liveTranscript.closedRounds)
+
+    const fullGroup = selectedGroups.find(g => g.mode === 'full')
+    let nextMemory = current.memory
+    if (fullGroup) {
+      if (current.memory && current.memory.coversThroughSeq > fullGroup.endSeq) {
+        nextMemory = current.memory
+      } else {
+        nextMemory = null
+      }
+    }
+
+    let nextArchive = current.archive
+    if (fullGroup && nextArchive && nextArchive.throughSeq <= fullGroup.endSeq) {
+      nextArchive = null
+    }
+
+    const latestGroup = selectedGroups.at(-1)
+    const nextRetry = current.compression?.retry
+      && !allCommittedSeqs.has(current.compression.retry.targetSeq)
+      && (!fullGroup || current.compression.retry.targetSeq > fullGroup.endSeq)
+      ? current.compression.retry
+      : null
+
+    return {
+      ...current,
+      compaction: legacyCompaction,
+      compactions: nextCompactions,
+      memory: nextMemory,
+      archive: nextArchive,
+      compression: {
+        last: {
+          targetTurn: latestGroup.endTurn,
+          targetSeq: latestGroup.endSeq,
+          historyDigest: latestGroup.historyDigest,
+          reason: 'active',
+          status: 'committed',
+          errorCode: null,
+          attempts: 1,
+          maxTokens: latestGroup.maxTokens ?? null,
+          inputChars: latestGroup.inputChars,
+          chunkCount: selectedGroups.length,
+          level: 1,
+          coveredThroughTurn: nextMemory?.coversThroughTurn ?? latestGroup.endTurn,
+          coveredThroughSeq: nextMemory?.coversThroughSeq ?? latestGroup.endSeq,
+          updatedAt: now,
+        },
+        retry: nextRetry,
+      },
+    }
+  })
+
+  // Clean up any queued auto-compression tasks for rounds that were just compacted.
+  ctl.worker.queue = ctl.worker.queue.filter(item => !allCommittedSeqs.has(item.targetSeq))
+
+  for (let i = 0; i < selectedGroups.length; i += 1) {
+    const group = selectedGroups[i]
+    const seg = committedSegments[i]
+    ctl.history?.recordActiveSegment?.({
+      segmentId: seg.id,
+      startTurn: seg.startTurn,
+      endTurn: seg.endTurn,
+      startSeq: seg.startSeq,
+      endSeq: seg.endSeq,
+      rangeDigest: seg.rangeDigest,
+      historyDigest: seg.historyDigest,
+      mode: seg.mode,
+      generation: seg.generation,
+      summary: seg.summary,
+      inputChars: group.inputChars,
+      maxTokens: group.maxTokens,
+      generator: seg.generator,
+    }, now)
+  }
+
+  ctl.pendingPreviews.delete(previewId)
+  const totalSavedTokens = selectedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
+  ctl.logger?.info?.(`dsh-slim: interactive active compaction committed ${selectedGroups.length} segment(s) totalSavedTokens=${totalSavedTokens}`)
+  return {
+    committedCount: selectedGroups.length,
+    totalSavedTokens,
+    segments: committedSegments.map(seg => ({
+      id: seg.id,
+      startTurn: seg.startTurn,
+      endTurn: seg.endTurn,
+      label: formatTurnRangeLabel(seg.startTurn, seg.endTurn),
+      mode: seg.mode,
+      generation: seg.generation,
+    })),
+  }
+}
+
+/**
+ * Direct full active /compact (CLI / headless / SDK compatibility).
+ * Consolidates all closed rounds (including any existing segmented summaries,
+ * Q&A, valid working memory, and uncovered work records) into one full summary.
+ */
 export async function runActiveCompaction(ctl, signal) {
   if (ctl.disposed) throw new Error('Slim 会话已关闭，无法执行主动压缩')
   if (ctl.compacting) {
@@ -617,9 +1444,6 @@ export async function runActiveCompaction(ctl, signal) {
 
     const run = (async () => {
       try {
-        // Stop any in-flight automatic worker cleanly before reading state so it
-        // cannot race with active compaction. Active compaction never depends on
-        // automatic compression succeeding.
         if (ctl.worker.running) {
           if (ctl.worker.current) supersededTask = { ...ctl.worker.current }
           const supersede = Object.assign(new Error('active compaction started'), { code: 'ACTIVE_COMPACTION' })
@@ -634,154 +1458,199 @@ export async function runActiveCompaction(ctl, signal) {
         }
         if (combinedSignal.aborted) throw activeCancelledError(combinedSignal)
 
-    const view = ctl.view()
-    const { transcript } = view
-    const state = ctl.refresh(view)
-    const latest = transcript.closedRounds.at(-1)
-    if (!latest) return { noop: true, reason: 'no-closed-rounds' }
-    if ((state.compaction?.coversThroughSeq ?? -1) >= latest.endSeq) {
-      return { noop: true, reason: 'already-covered', coversThroughTurn: state.compaction.coversThroughTurn }
-    }
-
-    const targetSeq = latest.endSeq
-    const targetTurn = latest.turn
-    const historyDigest = ctl.digests(view).get(targetSeq)
-    const assertCurrent = () => {
-      if (combinedSignal.aborted) throw abortError(combinedSignal)
-      const live = ctl.view()
-      if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
-        ctl.refresh(live)
-        throw historyChangedError()
-      }
-    }
-
-    const route = resolveCompressionRoute(session, config, view, targetSeq)
-    if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
-
-    let info
-    try {
-      info = await ctx.llm.resolveModelInfo(route.provider, route.model, combinedSignal)
-    } catch {
-      if (combinedSignal.aborted) throw abortError(combinedSignal)
-    }
-
-    const previousCompaction = state.compaction
-    const compactionSeq = previousCompaction?.coversThroughSeq ?? -1
-    const validMemory = state.memory && state.memory.coversThroughSeq > compactionSeq ? state.memory : null
-    const coveredSeq = Math.max(compactionSeq, validMemory?.coversThroughSeq ?? -1)
-    const dialogueHistory = coveredSeq > compactionSeq
-      ? compactionDialogue(view, compactionSeq, coveredSeq)
-      : ''
-    const uncoveredRounds = transcript.closedRounds.filter(round => round.endSeq > coveredSeq && round.endSeq <= targetSeq)
-    const uncoveredRecords = uncoveredRounds.length > 0
-      ? buildCompressionMaterial(uncoveredRounds).join('\n\n')
-      : ''
-
-    const systemPrompt = buildActiveCompactionSystemPrompt()
-    const userPrompt = buildActiveCompactionUserPrompt({
-      previousCompaction,
-      dialogueHistory,
-      previousMemory: validMemory,
-      uncoveredRecords,
-      throughTurn: targetTurn,
-      uncoveredFromTurn: uncoveredRounds[0]?.turn ?? null,
-    })
-    const inputChars = userPrompt.length
-    const header = session.requestHeader?.()?.config
-    const sameRoute = header?.provider === route.provider && header?.model === route.model
-    const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
-    const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
-    const window = info?.context?.contextWindow
-    const knownWindow = Number.isFinite(window) && window > 0
-
-    ctl.history?.beginAttempt(targetTurn, targetSeq, 'active', {
-      kind: 'active', inputChars, maxTokens, chunkCount: 1,
-    })
-
-    try {
-      if (knownWindow) {
-        const estimatedInput = estimateTextTokens(systemPrompt) + estimateTextTokens(userPrompt) + 256
-        const reserve = maxTokens ?? Math.min(4096, Math.floor(window * 0.25))
-        const limit = Math.floor(window * 0.95)
-        if (estimatedInput + reserve > limit) {
-          const error = new Error(`主动压缩材料超出模型上下文窗口（约 ${estimatedInput + reserve} tokens，上限 ${limit} tokens）`)
-          error.code = 'CONTEXT_WINDOW_EXCEEDED'
-          throw error
+        const view = ctl.view()
+        const { transcript } = view
+        const state = ctl.refresh(view)
+        const latest = transcript.closedRounds.at(-1)
+        if (!latest) return { noop: true, reason: 'no-closed-rounds' }
+        if (fullCompactionAnchor(state) >= latest.endSeq) {
+          return { noop: true, reason: 'already-covered', coversThroughTurn: latest.turn }
         }
-      }
-      assertCurrent()
-      const messages = activeCompactionMessages({ systemPrompt, userPrompt })
-      const stream = ctx.llm.stream({
-        provider: route.provider,
-        model: route.model,
-        messages,
-        ...(maxTokens && { maxTokens }),
-        sessionId: session.id,
-        purpose: 'compaction',
-        signal: combinedSignal,
-      })
-      const summary = cleanSummary(await collectStreamText(stream, combinedSignal))
-      if (summary.length === 0) throw new Error('主动压缩模型没有返回历史摘要')
-      if (config.maxMemoryChars && summary.length > config.maxMemoryChars) {
-        throw new Error(`主动压缩历史摘要超过 ${config.maxMemoryChars} 字符上限，未提交本次结果`)
-      }
-      assertCurrent()
-      const now = Date.now()
-      const result = await ctl.mutate((current) => {
-        assertCurrent()
-        return {
-          ...current,
-          compaction: {
+
+        const first = transcript.closedRounds[0]
+        const targetSeq = latest.endSeq
+        const targetTurn = latest.turn
+        const roundEndSeqs = transcript.closedRounds.map(r => r.endSeq)
+        const turnNumbers = transcript.closedRounds.map(r => r.turn)
+        const historyDigest = ctl.digests(view).get(targetSeq)
+        const rangeDigest = computeRangeDigest(transcript, roundEndSeqs)
+        const assertCurrent = () => {
+          if (combinedSignal.aborted) throw abortError(combinedSignal)
+          const live = ctl.view()
+          if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
+            ctl.refresh(live)
+            throw historyChangedError()
+          }
+        }
+
+        const route = resolveCompressionRoute(session, config, view, targetSeq)
+        if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+
+        let info
+        try {
+          info = await ctx.llm.resolveModelInfo(route.provider, route.model, combinedSignal)
+        } catch {
+          if (combinedSignal.aborted) throw abortError(combinedSignal)
+        }
+
+        const existingSegments = getCompactionSegments(state, transcript)
+        const maxSourceGeneration = existingSegments.reduce((max, seg) => Math.max(max, seg.generation ?? 1), 0)
+        const hasPartialSegments = existingSegments.length > 1
+          || (existingSegments.length === 1 && existingSegments[0].mode !== 'full')
+
+        const systemPrompt = buildActiveCompactionSystemPrompt('full')
+        let userPrompt
+        if (hasPartialSegments) {
+          const rulerItems = buildRulerItems(ctl, view, state)
+          const { promptItems, validMemory } = buildGroupMaterialAndDisplay(ctl, view, state, rulerItems, true)
+          userPrompt = buildActiveCompactionUserPrompt({
+            items: promptItems,
+            previousMemory: validMemory,
+            scopeKind: 'full',
+            startTurn: first.turn,
+            endTurn: targetTurn,
+            throughTurn: targetTurn,
+          })
+        } else {
+          const previousCompaction = state.compaction
+          const compactionSeq = previousCompaction?.coversThroughSeq ?? -1
+          const validMemory = state.memory && state.memory.coversThroughSeq > compactionSeq ? state.memory : null
+          const coveredSeq = Math.max(compactionSeq, validMemory?.coversThroughSeq ?? -1)
+          const dialogueHistory = coveredSeq > compactionSeq
+            ? compactionDialogue(view, compactionSeq, coveredSeq)
+            : ''
+          const uncoveredRounds = transcript.closedRounds.filter(round => round.endSeq > coveredSeq && round.endSeq <= targetSeq)
+          const uncoveredRecords = uncoveredRounds.length > 0
+            ? buildCompressionMaterial(uncoveredRounds).join('\n\n')
+            : ''
+          userPrompt = buildActiveCompactionUserPrompt({
+            previousCompaction,
+            dialogueHistory,
+            previousMemory: validMemory,
+            uncoveredRecords,
+            throughTurn: targetTurn,
+            uncoveredFromTurn: uncoveredRounds[0]?.turn ?? null,
+          })
+        }
+
+        const inputChars = userPrompt.length
+        const header = session.requestHeader?.()?.config
+        const sameRoute = header?.provider === route.provider && header?.model === route.model
+        const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
+        const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
+        const window = info?.context?.contextWindow
+        const knownWindow = Number.isFinite(window) && window > 0
+
+        ctl.history?.beginAttempt(targetTurn, targetSeq, 'active', {
+          kind: 'active', inputChars, maxTokens, chunkCount: 1,
+        })
+
+        try {
+          if (knownWindow) {
+            const estimatedInput = estimateTextTokens(systemPrompt) + estimateTextTokens(userPrompt) + 256
+            const reserve = maxTokens ?? Math.min(4096, Math.floor(window * 0.25))
+            const limit = Math.floor(window * 0.95)
+            if (estimatedInput + reserve > limit) {
+              const error = new Error(`主动压缩材料超出模型上下文窗口（约 ${estimatedInput + reserve} tokens，上限 ${limit} tokens）`)
+              error.code = 'CONTEXT_WINDOW_EXCEEDED'
+              throw error
+            }
+          }
+          assertCurrent()
+          const messages = activeCompactionMessages({ systemPrompt, userPrompt })
+          const stream = ctx.llm.stream({
+            provider: route.provider,
+            model: route.model,
+            messages,
+            ...(maxTokens && { maxTokens }),
+            sessionId: session.id,
+            purpose: 'compaction',
+            signal: combinedSignal,
+          })
+          const summary = cleanSummary(await collectStreamText(stream, combinedSignal))
+          if (summary.length === 0) throw new Error('主动压缩模型没有返回历史摘要')
+          if (config.maxMemoryChars && summary.length > config.maxMemoryChars) {
+            throw new Error(`主动压缩历史摘要超过 ${config.maxMemoryChars} 字符上限，未提交本次结果`)
+          }
+          assertCurrent()
+          const now = Date.now()
+          const fullSegment = {
+            id: `seg:${randomUUID()}`,
+            startTurn: first.turn,
+            endTurn: targetTurn,
+            startSeq: first.endSeq,
+            endSeq: targetSeq,
+            turnNumbers,
+            roundEndSeqs,
+            rangeDigest,
+            historyDigest,
             coversThroughTurn: targetTurn,
             coversThroughSeq: targetSeq,
             summary,
-            historyDigest,
+            mode: 'full',
+            generation: maxSourceGeneration + 1,
             updatedAt: now,
             generator: { provider: route.provider, model: route.model },
-          },
-          memory: null,
-          archive: current.archive && current.archive.throughSeq > targetSeq ? current.archive : null,
-          compression: {
-            last: {
-              targetTurn, targetSeq, historyDigest,
-              reason: 'active', status: 'committed', errorCode: null,
-              attempts: 1, maxTokens: maxTokens ?? null, inputChars, chunkCount: 1, level: 1,
-              coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
-              updatedAt: now,
-            },
-            retry: current.compression?.retry && current.compression.retry.targetSeq > targetSeq
-              ? current.compression.retry
-              : null,
-          },
+          }
+          const result = await ctl.mutate((current) => {
+            assertCurrent()
+            const nextCompactions = [fullSegment]
+            return {
+              ...current,
+              compaction: legacyCompactionFromSegments(nextCompactions, transcript.closedRounds),
+              compactions: nextCompactions,
+              memory: null,
+              archive: current.archive && current.archive.throughSeq > targetSeq ? current.archive : null,
+              compression: {
+                last: {
+                  targetTurn, targetSeq, historyDigest,
+                  reason: 'active', status: 'committed', errorCode: null,
+                  attempts: 1, maxTokens: maxTokens ?? null, inputChars, chunkCount: 1, level: 1,
+                  coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
+                  updatedAt: now,
+                },
+                retry: current.compression?.retry && current.compression.retry.targetSeq > targetSeq
+                  ? current.compression.retry
+                  : null,
+              },
+            }
+          }, combinedSignal)
+          assertCurrent()
+          ctl.worker.queue = ctl.worker.queue.filter(item => item.targetSeq > targetSeq)
+          ctl.worker.lastError = null
+          ctl.worker.lastFailureAt = 0
+          ctl.history?.succeed(targetTurn, targetSeq, summary, {
+            kind: 'active',
+            inputChars,
+            maxTokens,
+            chunkCount: 1,
+            generator: route,
+            startTurn: first.turn,
+            endTurn: targetTurn,
+            mode: 'full',
+            generation: fullSegment.generation,
+            segmentId: fullSegment.id,
+          })
+          logger.info?.(`dsh-slim: active compaction committed through turn ${targetTurn} inputChars=${inputChars} outputChars=${summary.length}`)
+          return {
+            noop: false,
+            changed: result.changed,
+            coversThroughTurn: targetTurn,
+            coversThroughSeq: targetSeq,
+            inputChars,
+            outputChars: summary.length,
+          }
+        } catch (error) {
+          if (combinedSignal.aborted || ctl.disposed) {
+            ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active')
+            throw activeCancelledError(combinedSignal)
+          }
+          ctl.history?.failAttempt(targetTurn, targetSeq, error, true, {
+            kind: 'active', inputChars, maxTokens, chunkCount: 1,
+          })
+          logger.warn?.(`dsh-slim: active compaction failed turn=${targetTurn} code=${failureCode(error)} inputChars=${inputChars}`)
+          throw error
         }
-      }, combinedSignal)
-      assertCurrent()
-      ctl.worker.queue = ctl.worker.queue.filter(item => item.targetSeq > targetSeq)
-      ctl.worker.lastError = null
-      ctl.worker.lastFailureAt = 0
-      ctl.history?.succeed(targetTurn, targetSeq, summary, {
-        kind: 'active', inputChars, maxTokens, chunkCount: 1, generator: route,
-      })
-      logger.info?.(`dsh-slim: active compaction committed through turn ${targetTurn} inputChars=${inputChars} outputChars=${summary.length}`)
-      return {
-        noop: false,
-        changed: result.changed,
-        coversThroughTurn: targetTurn,
-        coversThroughSeq: targetSeq,
-        inputChars,
-        outputChars: summary.length,
-      }
-    } catch (error) {
-      if (combinedSignal.aborted || ctl.disposed) {
-        ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active')
-        throw activeCancelledError(combinedSignal)
-      }
-      ctl.history?.failAttempt(targetTurn, targetSeq, error, true, {
-        kind: 'active', inputChars, maxTokens, chunkCount: 1,
-      })
-      logger.warn?.(`dsh-slim: active compaction failed turn=${targetTurn} code=${failureCode(error)} inputChars=${inputChars}`)
-      throw error
-    }
       } catch (error) {
         if (combinedSignal.aborted || ctl.disposed) {
           cancelled = true
@@ -824,7 +1693,7 @@ export async function runActiveCompaction(ctl, signal) {
 }
 
 function memoryCovers(ctl, targetSeq) {
-  return coverageAnchor(ctl.state) >= targetSeq
+  return coverageAnchor(ctl.state) >= targetSeq || isRoundCompacted(ctl.state, targetSeq)
 }
 
 function extendTaskThroughSeq(existing, throughSeq) {
@@ -854,9 +1723,9 @@ function enqueueTask(ctl, task) {
 function oldestUncoveredRound(ctl) {
   const view = ctl.view()
   const { transcript } = view
-  const anchor = coverageAnchor(ctl.refresh(view))
+  const state = ctl.refresh(view)
   const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
-  return eligible.find(round => round.endSeq > anchor) ?? null
+  return nextUncoveredRound(state, eligible, transcript.closedRounds)
 }
 
 function noteWaiting(ctl, reason) {
@@ -889,14 +1758,12 @@ export function enqueueTurnCompression(ctl, turn, targetSeq) {
   if (ctl.disposed) return null
   const view = ctl.view()
   ctl.refresh(view)
-  // A native start/end boundary alone is not an exchange or a work result.
   if (!view.transcript.closedRounds.some(r => r.turn === turn && r.endSeq === targetSeq)) return null
   if (isDelayCompressionEnabled(ctl)) {
     const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, true)
     const latestEligible = eligible.at(-1)
     if (!latestEligible) return null
-    const anchor = coverageAnchor(ctl.state)
-    const oldest = eligible.find(r => r.endSeq > anchor)
+    const oldest = nextUncoveredRound(ctl.state, eligible, view.transcript.closedRounds)
     if (!oldest) return null
     enqueueTask(ctl, {
       targetTurn: oldest.turn,
@@ -910,15 +1777,13 @@ export function enqueueTurnCompression(ctl, turn, targetSeq) {
   return startWorker(ctl)
 }
 
-/** One catch-up trigger gives one attempt at the oldest missing turn.
- * Only a successful commit schedules the next missing turn. */
 export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
   if (ctl.disposed || ctl.compacting || ctl.worker.current || ctl.worker.queue.length) return 0
   const view = ctl.view()
   const { transcript } = view
-  const anchor = coverageAnchor(ctl.refresh(view))
+  const state = ctl.refresh(view)
   const eligible = autoEligibleClosedRounds(transcript.closedRounds, isDelayCompressionEnabled(ctl))
-  const oldest = eligible.find(round => round.endSeq > anchor)
+  const oldest = nextUncoveredRound(state, eligible, transcript.closedRounds)
   if (!oldest || (throughSeq !== undefined && oldest.endSeq > throughSeq)) return 0
   const retry = ctl.state.compression?.retry
   if (reason !== 'manual' && retry?.exhausted &&
@@ -959,16 +1824,11 @@ function startWorker(ctl) {
         const deferredBySetting = controller.signal.reason?.code === 'DEFERRED_BY_SETTING' || error?.code === 'DEFERRED_BY_SETTING'
         const supersededByActive = controller.signal.reason?.code === 'ACTIVE_COMPACTION'
         if (supersededByActive) {
-          // Close the interrupted auto record without raising a failure notice.
           noteWorkerFailure(ctl, error, true, activeTarget)
           break
         } else if (deferredBySetting) {
-          // Delay-by-one-turn was enabled while this round was compressing:
-          // close the transient record cleanly without marking it failed.
           noteWorkerFailure(ctl, error, true, activeTarget, DEFERRED_BY_SETTING_MESSAGE)
         } else if (invalidated) {
-          // Benign native edit, not a failed compression. Drop old progress
-          // and retry from the oldest still-visible turn using fresh inputs.
           ctl.refresh()
           ctl.worker.lastError = null
           ctl.worker.lastFailureAt = 0
@@ -981,15 +1841,11 @@ function startWorker(ctl) {
           ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
           noteWorkerFailure(ctl, error, false, activeTarget)
         }
-        // A failed round stays oldest. If a later task is already queued, it
-        // will retry only that failed round rather than merge or skip it.
       } finally {
         if (ctl.worker.abort === controller) ctl.worker.abort = null
         ctl.worker.input = null
         ctl.worker.current = null
       }
-      // Finish the backlog that existed when this task was requested. A new
-      // prompt cancelled during pre-step has no committed input to summarize.
       const throughSeq = task.throughSeq ?? task.targetSeq
       if ((succeeded || invalidated) && !ctl.worker.queue.length && !memoryCovers(ctl, throughSeq)) {
         enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
@@ -999,8 +1855,6 @@ function startWorker(ctl) {
     if (ctl.worker.running === promise) ctl.worker.running = null
     ctl.worker.current = null
     if (ctl.disposed || ctl.compacting) return
-    // A task can be enqueued after the loop observed an empty queue but before
-    // this finally runs; drain it instead of leaving a pending task stranded.
     if (ctl.worker.queue.length > 0) {
       startWorker(ctl)
       return
@@ -1010,12 +1864,10 @@ function startWorker(ctl) {
   return promise
 }
 
-/** Start draining an existing queue. */
 export function startCompressionWorker(ctl) {
   return startWorker(ctl)
 }
 
-/** Clear an exhausted recovery plan so adaptation can restart. */
 export async function resetCompressionRetry(ctl) {
   if (ctl.disposed) return
   await ctl.mutate(state => {
@@ -1024,16 +1876,20 @@ export async function resetCompressionRetry(ctl) {
   })
 }
 
-/** Abort only the current task; later queued turns are still processed. */
 export function cancelCurrentCompression(ctl) {
   ctl.worker.abort?.abort(new Error('compression cancelled'))
 }
 
-/** Abort everything because the controller is being disposed. */
 export function abortCompression(ctl) {
   ctl.worker.queue.length = 0
   ctl.worker.abort?.abort(new Error('compression cancelled'))
   ctl.activeAbort?.abort(new Error('compression cancelled'))
+  if (ctl.pendingPreviews) {
+    for (const job of ctl.pendingPreviews.values()) {
+      job.abortController?.abort(new Error('compression cancelled'))
+    }
+    ctl.pendingPreviews.clear()
+  }
 }
 
 export function latestClosedRound(session, config) {
@@ -1043,20 +1899,18 @@ export function latestClosedRound(session, config) {
 
 export function memoryIsCurrent(ctl) {
   const view = ctl.view()
-  ctl.refresh(view)
+  const state = ctl.refresh(view)
   const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
-  const latest = eligible.at(-1)
-  if (!latest) return true
-  return coverageAnchor(ctl.state) >= latest.endSeq
+  return nextUncoveredRound(state, eligible, view.transcript.closedRounds) === null
 }
 
 function extendRunningBacklog(ctl) {
   const view = ctl.view()
-  const anchor = coverageAnchor(ctl.refresh(view))
+  const state = ctl.refresh(view)
   const eligible = autoEligibleClosedRounds(view.transcript.closedRounds, isDelayCompressionEnabled(ctl))
   const latestEligible = eligible.at(-1)
-  if (!latestEligible || latestEligible.endSeq <= anchor) return
-  const oldest = eligible.find(round => round.endSeq > anchor)
+  if (!latestEligible) return
+  const oldest = nextUncoveredRound(state, eligible, view.transcript.closedRounds)
   if (!oldest) return
   const retry = ctl.state.compression?.retry
   if (retry?.exhausted && matchesRetry(retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view, oldest.endSeq))) {
@@ -1071,7 +1925,6 @@ function extendRunningBacklog(ctl) {
   }
 }
 
-/** Reconcile in-flight and queued auto-compression when the delay setting flips. */
 export function reconcileCompressionForSettings(ctl) {
   if (ctl.disposed || ctl.compacting) return null
   if (!isDelayCompressionEnabled(ctl)) {
@@ -1108,7 +1961,6 @@ export function reconcileCompressionForSettings(ctl) {
   return ctl.worker.running
 }
 
-/** Called on pre-step/attach: queue uncovered rounds only when useful and not throttled. */
 export function maybeStartCatchup(ctl, { ignoreThrottle = false } = {}) {
   if (ctl.disposed || ctl.compacting) return null
   const now = Date.now()

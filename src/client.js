@@ -10,6 +10,15 @@ window.__ModuleLoader__.load({
     const PAGE_SIZE = 20
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
 
+    const GROUP_COLORS = [
+      { accent: 'var(--dsw-alias-brand-primary, #3b82f6)', tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 14%, transparent)' },
+      { accent: 'var(--dsw-alias-state-success-primary, #10b981)', tint: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 14%, transparent)' },
+      { accent: 'var(--dsw-alias-state-warn-primary, #f59e0b)', tint: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 15%, transparent)' },
+      { accent: '#8b5cf6', tint: 'color-mix(in srgb, #8b5cf6 15%, transparent)' },
+      { accent: '#06b6d4', tint: 'color-mix(in srgb, #06b6d4 15%, transparent)' },
+      { accent: '#ec4899', tint: 'color-mix(in srgb, #ec4899 14%, transparent)' },
+    ]
+
     const STYLES = [
       '.slim-compression-view { height: 100%; overflow-y: auto; box-sizing: border-box; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); }',
       '.slim-compression-page { width: 100%; max-width: 960px; margin: 0 auto; padding: 20px 24px calc(var(--dsh-composer-height, 152px) + 36px); box-sizing: border-box; }',
@@ -24,6 +33,10 @@ window.__ModuleLoader__.load({
       '.slim-cv-card { box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); }',
       '.slim-cv-current-card { padding: 14px 16px 16px; }',
       '.slim-cv-current-card > .slim-cv-meta { margin-bottom: 12px; }',
+      '.slim-cv-segment-list { display: flex; flex-direction: column; gap: 10px; }',
+      '.slim-cv-segment-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }',
+      '.slim-cv-segment-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.slim-cv-segment-range { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
       '.slim-cv-memory-box { box-sizing: border-box; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); }',
       '.slim-cv-memory-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-s-14); line-height: 1.75; color: var(--dsw-alias-label-primary); user-select: text; cursor: text; }',
       '.slim-cv-memory-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }',
@@ -57,6 +70,7 @@ window.__ModuleLoader__.load({
       '.slim-cv-turn { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
       '.slim-cv-kind { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); white-space: nowrap; }',
       '.slim-cv-kind[data-kind="active"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }',
+      '.slim-cv-kind[data-state="current"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
       '.slim-cv-metrics { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '.slim-cv-metric { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }',
       '.slim-cv-metric-label { color: var(--dsw-alias-label-tertiary); }',
@@ -121,13 +135,110 @@ window.__ModuleLoader__.load({
       '@media (prefers-reduced-motion: reduce) { .slim-switch, .slim-switch-thumb { transition: none; } }',
     ].join('\n')
 
+    const COMPACT_MODAL_STYLES = [
+      '.slim-cm-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(15, 23, 42, 0.44); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms ease; }',
+      '@keyframes slim-cm-fade { from { opacity: 0; } to { opacity: 1; } }',
+      '.slim-cm-dialog { display: flex; flex-direction: column; width: min(94vw, 780px); max-height: min(88vh, 740px); border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.24), 0 4px 14px rgba(0, 0, 0, 0.12); overflow: hidden; animation: slim-cm-rise 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
+      '@keyframes slim-cm-rise { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '.slim-cm-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
+      '.slim-cm-title { margin: 0; font: var(--dsw-font-m-18, 600 17px/1.35 system-ui); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary, #6b7280); }',
+      '.slim-cm-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 18px; line-height: 1; transition: background-color 140ms ease, color 140ms ease; }',
+      '.slim-cm-close:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-body { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }',
+      '.slim-cm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+      '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.slim-cm-legend { display: inline-flex; align-items: center; gap: 12px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-legend-item { display: inline-flex; align-items: center; gap: 5px; }',
+      '.slim-cm-legend-tick { width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-label-tertiary, #9ca3af); display: inline-block; }',
+      '.slim-cm-legend-tick-summary { width: 5px; height: 18px; border-radius: 2.5px; background: var(--dsw-alias-brand-primary, #3b82f6); display: inline-block; }',
+      '.slim-cm-ruler-card { position: relative; border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); padding: 12px 14px 14px; }',
+      '.slim-cm-tooltip-slot { min-height: 54px; display: flex; align-items: flex-end; justify-content: center; margin-bottom: 6px; }',
+      '.slim-cm-tooltip { max-width: 100%; padding: 7px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.26)); background: var(--dsw-alias-bg-layer-1, #ffffff); box-shadow: 0 4px 12px rgba(0,0,0,0.08); display: flex; flex-direction: column; gap: 2px; }',
+      '.slim-cm-tooltip-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-weight: 600; color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-tooltip-preview { font: var(--dsw-font-xxs-12, 12px/1.45 system-ui); color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 620px; }',
+      '.slim-cm-tooltip-hint { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-tertiary, #9ca3af); padding-bottom: 8px; }',
+      '.slim-cm-ruler-scroll { overflow-x: auto; overflow-y: hidden; padding: 10px 6px 8px; user-select: none; -webkit-user-select: none; }',
+      '.slim-cm-ruler-track { position: relative; display: flex; align-items: flex-end; min-width: 100%; width: max-content; height: 90px; padding: 0 10px; box-sizing: border-box; }',
+      '.slim-cm-ruler-baseline { position: absolute; left: 0; right: 0; bottom: 26px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.34)); pointer-events: none; }',
+      '.slim-cm-tick-cell { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 90px; cursor: pointer; touch-action: none; }',
+      '.slim-cm-tick-band { position: absolute; left: 2px; right: 2px; bottom: 27px; top: 8px; border-radius: 6px 6px 2px 2px; pointer-events: none; transition: background-color 120ms ease, opacity 120ms ease; }',
+      '.slim-cm-tick-band[data-join-left="true"] { left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }',
+      '.slim-cm-tick-band[data-join-right="true"] { right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }',
+      '.slim-cm-tick-stem { position: relative; z-index: 2; width: 3px; height: 30px; border-radius: 2px 2px 0 0; margin-bottom: 27px; background: var(--dsw-alias-label-tertiary, #94a3b8); transition: height 140ms ease, width 140ms ease, background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease; }',
+      '.slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-stem { width: 6px; height: 48px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 68%, var(--dsw-alias-label-secondary, #64748b)); }',
+      '.slim-cm-tick-cell:hover .slim-cm-tick-stem { background: var(--dsw-alias-label-primary); transform: scaleY(1.06); transform-origin: bottom; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-stem { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #3b82f6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--slim-group-accent, #3b82f6) 24%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { background: var(--dsw-alias-brand-primary, #3b82f6); transform: scaleY(1.08); transform-origin: bottom; }',
+      '.slim-cm-tick-crown { position: absolute; top: 10px; z-index: 3; width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #3b82f6); pointer-events: none; transition: background-color 140ms ease; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-crown { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #3b82f6)); }',
+      '.slim-cm-tick-notch { position: absolute; bottom: 23px; z-index: 2; width: 9px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.4)); pointer-events: none; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-notch { background: var(--slim-group-accent, var(--dsw-alias-brand-primary)); height: 3px; }',
+      '.slim-cm-tick-label { position: absolute; bottom: 4px; z-index: 2; font: var(--dsw-font-xxs-12, 11px/1.2 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-tertiary, #94a3b8); white-space: nowrap; pointer-events: none; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-label, .slim-cm-tick-cell:hover .slim-cm-tick-label, .slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-label { color: var(--dsw-alias-label-primary); font-weight: 500; }',
+      '.slim-cm-tasks-section { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-cm-tasks-head { display: flex; align-items: center; justify-content: space-between; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-tasks-list { display: flex; flex-wrap: wrap; gap: 8px; }',
+      '.slim-cm-task-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px 5px 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #3b82f6) 40%, transparent); background: color-mix(in srgb, var(--slim-group-accent, #3b82f6) 9%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); }',
+      '.slim-cm-task-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--slim-group-accent, #3b82f6); flex: none; }',
+      '.slim-cm-task-meta { color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-task-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 13px; line-height: 1; padding: 0; }',
+      '.slim-cm-task-remove:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-progress-wrap { display: flex; flex-direction: column; gap: 14px; padding: 10px 0; }',
+      '.slim-cm-progress-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-cm-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #3b82f6); transition: width 260ms ease; }',
+      '.slim-cm-progress-rows { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-cm-progress-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-preview-table { display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 10px); overflow: hidden; background: var(--dsw-alias-bg-layer-2); }',
+      '.slim-cm-preview-head { display: grid; grid-template-columns: 44px minmax(120px, 1.5fr) 92px 92px 104px 28px; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); color: var(--dsw-alias-label-tertiary); font-weight: 500; }',
+      '.slim-cm-preview-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-cm-preview-row:first-of-type { border-top: 0; }',
+      '.slim-cm-preview-summary { display: grid; grid-template-columns: 44px minmax(120px, 1.5fr) 92px 92px 104px 28px; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; transition: background-color 120ms ease; }',
+      '.slim-cm-preview-summary:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)); }',
+      '.slim-cm-checkbox { width: 16px; height: 16px; margin: 0; accent-color: var(--dsw-alias-brand-primary, #3b82f6); cursor: pointer; }',
+      '.slim-cm-checkbox:disabled { cursor: not-allowed; opacity: 0.45; }',
+      '.slim-cm-num { font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-secondary); text-align: right; font-variant-numeric: tabular-nums; }',
+      '.slim-cm-delta { display: inline-flex; justify-content: flex-end; font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; }',
+      '.slim-cm-delta[data-tone="saved"] { color: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-delta[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-delta[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-row-sub { margin-top: 2px; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-row-sub[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-row-sub[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-diff { padding: 12px 14px 14px; border-top: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 10px; }',
+      '.slim-cm-diff-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }',
+      '.slim-cm-diff-pane { display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm, 8px); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
+      '.slim-cm-diff-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-diff-content { max-height: 220px; overflow-y: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 12.5px/1.6 system-ui); color: var(--dsw-alias-label-primary); user-select: text; }',
+      '.slim-cm-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); background: var(--dsw-alias-bg-layer-1); flex-wrap: wrap; }',
+      '.slim-cm-footer-info { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-footer-actions { display: flex; align-items: center; gap: 8px; }',
+      '.slim-cm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: var(--dsw-radius-sm, 7px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); background: transparent; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 13px/1 system-ui); font-weight: 500; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 100ms ease; }',
+      '.slim-cm-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); }',
+      '.slim-cm-btn:active:not(:disabled) { transform: scale(0.98); }',
+      '.slim-cm-btn:disabled { opacity: 0.45; cursor: not-allowed; }',
+      '.slim-cm-btn-primary { border-color: transparent; background: var(--dsw-alias-brand-primary, #3b82f6); color: var(--dsw-alias-label-primary-foreground, #ffffff); }',
+      '.slim-cm-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 88%, #000000); }',
+      '.slim-cm-btn-sm { min-height: 26px; padding: 0 10px; font-size: 12px; }',
+      '@media (max-width: 680px) { .slim-cm-diff-grid { grid-template-columns: 1fr; } .slim-cm-preview-head, .slim-cm-preview-summary { grid-template-columns: 36px 1fr 70px 70px 76px 24px; padding: 9px 8px; } }',
+      '.slim-cm-dialog .slim-cv-button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 12px/1 system-ui); cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }',
+      '.slim-cm-dialog .slim-cv-button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-dialog .slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: block; }',
+      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary, #10b981); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 8%, transparent); }',
+      '.slim-cm-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 11%, transparent); color: var(--dsw-alias-brand-primary, #3b82f6); }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cm-backdrop, .slim-cm-dialog { animation: none; } .slim-cm-tick-stem, .slim-cm-tick-band, .slim-cm-progress-fill, .slim-cm-btn { transition: none; } }',
+    ].join('\n')
+
     const ZH = {
       'view.compression': '压缩',
       'page.title': '压缩记忆',
       'page.subtitle': '查看当前会话的历史摘要、自动压缩记忆，以及每次压缩的执行情况。',
       'compaction.title': '历史摘要（主动压缩）',
       'compaction.emptyTitle': '尚未执行主动压缩',
-      'compaction.emptyBody': '输入 /compact 可将已积累的历史对话整合为固定历史摘要，释放上下文空间。',
+      'compaction.emptyBody': '输入 /compact 可自由选择轮次或已有摘要进行压缩，并在预览确认后替换上下文。',
+      'compaction.modeFull': '全量摘要',
+      'compaction.modePartial': '分段摘要',
+      'compaction.generation': '第 {gen} 代',
       'current.title': '自动压缩记忆',
       'current.covers': '覆盖至第 {turn} 轮',
       'current.updated': '更新于 {time}',
@@ -135,7 +246,7 @@ window.__ModuleLoader__.load({
       'current.emptyTitle': '还没有自动压缩记忆',
       'current.emptyBody': '完成一轮对话后，Slim 会自动压缩并在这里显示当前使用的工作记忆。',
       'current.emptyAfterCompactionTitle': '主动压缩后暂无新的自动记忆',
-      'current.emptyAfterCompactionBody': '上述历史摘要已覆盖至第 {turn} 轮；下一轮对话结束后将从头累积新的自动压缩记忆。',
+      'current.emptyAfterCompactionBody': '上述全量历史摘要已覆盖至第 {turn} 轮；下一轮对话结束后将从头累积新的自动压缩记忆。',
       'copy.action': '复制',
       'copy.copied': '已复制',
       'copy.failed': '复制失败',
@@ -157,6 +268,8 @@ window.__ModuleLoader__.load({
       'status.interrupted': '已中断',
       'kind.auto': '自动记忆',
       'kind.active': '主动摘要',
+      'kind.currentActive': '当前生效',
+      'kind.historicalActive': '历史版本',
       'metric.duration': '耗时',
       'metric.input': '输入',
       'metric.output': '输出',
@@ -167,6 +280,7 @@ window.__ModuleLoader__.load({
       'duration.seconds': '{value} 秒',
       'duration.minutes': '{value} 分钟',
       'record.turn': '第 {turn} 轮',
+      'record.range': '第 {start}～{end} 轮',
       'record.toggleExpand': '展开第 {turn} 轮压缩记录',
       'record.toggleCollapse': '收起第 {turn} 轮压缩记录',
       'record.activeToggleExpand': '展开第 {turn} 轮主动压缩记录',
@@ -189,7 +303,7 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': '上次失败',
       'record.lastFailure': '上次失败：{message}',
       'record.memoryTitle': '第 {turn} 轮完成后的完整记忆',
-      'record.activeSummaryTitle': '截至第 {turn} 轮的历史摘要',
+      'record.activeSummaryTitle': '主动压缩历史摘要',
       'record.memoryLoading': '正在读取完整记忆…',
       'record.memoryMissing': '没有找到这一轮保存的完整记忆。',
       'record.memoryEmpty': '这一轮尚未生成可查看的完整记忆。',
@@ -226,10 +340,13 @@ window.__ModuleLoader__.load({
     const EN = {
       'view.compression': 'Compression',
       'page.title': 'Compression memory',
-      'page.subtitle': 'Inspect this session’s historical summary, automatic compression memory, and compression history.',
-      'compaction.title': 'Historical summary (active /compact)',
+      'page.subtitle': 'Inspect this session’s historical summaries, automatic compression memory, and compression history.',
+      'compaction.title': 'Historical summaries (active /compact)',
       'compaction.emptyTitle': 'No historical summary yet',
-      'compaction.emptyBody': 'Run /compact to consolidate accumulated history into a fixed historical summary and free context space.',
+      'compaction.emptyBody': 'Run /compact to select turns or existing summaries, preview token savings, and confirm replacement.',
+      'compaction.modeFull': 'Full summary',
+      'compaction.modePartial': 'Segment summary',
+      'compaction.generation': 'Gen {gen}',
       'current.title': 'Automatic compression memory',
       'current.covers': 'Covers through turn {turn}',
       'current.updated': 'Updated {time}',
@@ -237,7 +354,7 @@ window.__ModuleLoader__.load({
       'current.emptyTitle': 'No automatic compression memory yet',
       'current.emptyBody': 'After a round completes, Slim compresses it automatically and shows the current working memory here.',
       'current.emptyAfterCompactionTitle': 'No new automatic memory since active compaction',
-      'current.emptyAfterCompactionBody': 'The historical summary above covers through turn {turn}. Fresh working memory will accumulate starting next turn.',
+      'current.emptyAfterCompactionBody': 'The full historical summary above covers through turn {turn}. Fresh working memory will accumulate starting next turn.',
       'copy.action': 'Copy',
       'copy.copied': 'Copied',
       'copy.failed': 'Copy failed',
@@ -259,6 +376,8 @@ window.__ModuleLoader__.load({
       'status.interrupted': 'Interrupted',
       'kind.auto': 'Auto memory',
       'kind.active': 'Historical summary',
+      'kind.currentActive': 'Active',
+      'kind.historicalActive': 'Superseded',
       'metric.duration': 'Duration',
       'metric.input': 'Input',
       'metric.output': 'Output',
@@ -269,6 +388,7 @@ window.__ModuleLoader__.load({
       'duration.seconds': '{value} s',
       'duration.minutes': '{value} min',
       'record.turn': 'Turn {turn}',
+      'record.range': 'Turns {start}–{end}',
       'record.toggleExpand': 'Expand compression record for turn {turn}',
       'record.toggleCollapse': 'Collapse compression record for turn {turn}',
       'record.activeToggleExpand': 'Expand active compaction record for turn {turn}',
@@ -291,7 +411,7 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': 'Previous failure',
       'record.lastFailure': 'Last failure: {message}',
       'record.memoryTitle': 'Full memory after turn {turn}',
-      'record.activeSummaryTitle': 'Historical summary through turn {turn}',
+      'record.activeSummaryTitle': 'Active historical summary',
       'record.memoryLoading': 'Loading full memory…',
       'record.memoryMissing': 'No saved full memory was found for this turn.',
       'record.memoryEmpty': 'This turn has not produced a viewable full memory yet.',
@@ -323,6 +443,64 @@ window.__ModuleLoader__.load({
       'settings.loading': 'Loading Slim settings…',
       'settings.loadError': 'Could not load Slim settings; showing defaults.',
       'settings.saveError': 'Could not save Slim settings. Please try again.',
+    }
+
+    // Pure ruler selection algebra: click = independent task, drag = merged range task.
+    // Adjacent independent tasks NEVER auto-merge.
+    let nextTaskSeq = 1
+    function newTaskId() {
+      return 'task-' + (nextTaskSeq++)
+    }
+
+    function toggleSingleTick(tasks, idx) {
+      const exact = tasks.find(t => t.startIdx === idx && t.endIdx === idx)
+      if (exact) {
+        return tasks.filter(t => t.id !== exact.id)
+      }
+      const next = []
+      let removedFromRange = false
+      for (const task of tasks) {
+        if (idx < task.startIdx || idx > task.endIdx) {
+          next.push(task)
+          continue
+        }
+        removedFromRange = true
+        if (idx > task.startIdx) {
+          next.push({ id: newTaskId(), startIdx: task.startIdx, endIdx: idx - 1, kind: task.startIdx === idx - 1 ? 'click' : 'drag' })
+        }
+        if (idx < task.endIdx) {
+          next.push({ id: newTaskId(), startIdx: idx + 1, endIdx: task.endIdx, kind: idx + 1 === task.endIdx ? 'click' : 'drag' })
+        }
+      }
+      if (!removedFromRange) {
+        next.push({ id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click' })
+      }
+      return next.sort((a, b) => a.startIdx - b.startIdx)
+    }
+
+    function applyDragRange(tasks, fromIdx, toIdx) {
+      const lo = Math.min(fromIdx, toIdx)
+      const hi = Math.max(fromIdx, toIdx)
+      if (lo === hi) return toggleSingleTick(tasks, lo)
+      const next = []
+      for (const task of tasks) {
+        if (task.endIdx < lo || task.startIdx > hi) {
+          next.push(task)
+          continue
+        }
+        if (task.startIdx < lo) {
+          next.push({ id: newTaskId(), startIdx: task.startIdx, endIdx: lo - 1, kind: task.startIdx === lo - 1 ? 'click' : 'drag' })
+        }
+        if (task.endIdx > hi) {
+          next.push({ id: newTaskId(), startIdx: hi + 1, endIdx: task.endIdx, kind: hi + 1 === task.endIdx ? 'click' : 'drag' })
+        }
+      }
+      next.push({ id: newTaskId(), startIdx: lo, endIdx: hi, kind: 'drag' })
+      return next.sort((a, b) => a.startIdx - b.startIdx)
+    }
+
+    function formatRangeZh(startTurn, endTurn) {
+      return startTurn === endTurn ? '第 ' + startTurn + ' 轮' : '第 ' + startTurn + '～' + endTurn + ' 轮'
     }
 
     function errorText(error) {
@@ -360,6 +538,7 @@ window.__ModuleLoader__.load({
     }
 
     function recordKey(record) {
+      if (recordKind(record) === 'active' && record?.recordId) return 'active-id:' + record.recordId
       return recordKind(record) === 'active' ? 'active:' + record.seq : String(record.seq)
     }
 
@@ -414,7 +593,8 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState('idle')
       const timer = React.useRef(null)
       React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-      async function onClick() {
+      async function onClick(event) {
+        event?.stopPropagation?.()
         const ok = await copyText(text)
         setState(ok ? 'copied' : 'failed')
         if (timer.current) clearTimeout(timer.current)
@@ -505,12 +685,717 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'dsh-slim: compression view locale')
       const t = ctx.locale.bind(NS)
 
+      // Track active preset per session so commandUi.decorate('/compact') only
+      // intercepts Slim sessions (slim / slim-standard) and never affects native presets.
+      const sessionPresets = new Map()
+      const dialogListeners = new Map()
+      function openCompactDialog(sessionId) {
+        const listeners = dialogListeners.get(sessionId)
+        if (!listeners) return
+        for (const fn of listeners) fn()
+      }
+
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['commandUi'], scope => {
+          if (typeof scope?.commandUi?.decorate !== 'function') return
+          scope.effect(() => scope.commandUi.decorate({
+            name: 'compact',
+            available: session => isSlimPreset(sessionPresets.get(session?.sessionId)),
+            ui: {
+              kind: 'action',
+              run: session => { openCompactDialog(session?.sessionId) },
+            },
+          }), 'dsh-slim: /compact interactive dialog decoration')
+        })
+      }
+
+      function CompactDialogModal({ sessionId, open, onClose }) {
+        const [phase, setPhase] = React.useState('select') // 'select' | 'generating' | 'preview'
+        const [loading, setLoading] = React.useState(false)
+        const [error, setError] = React.useState(null)
+        const [ruler, setRuler] = React.useState(null)
+        const [tasks, setTasks] = React.useState([])
+        const [hoveredIdx, setHoveredIdx] = React.useState(null)
+        const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
+        const [dense, setDense] = React.useState(false)
+        const [preview, setPreview] = React.useState(null)
+        const [checkedIds, setCheckedIds] = React.useState(() => new Set())
+        const [expandedIds, setExpandedIds] = React.useState(() => new Set())
+        const [committing, setCommitting] = React.useState(false)
+        const [commitError, setCommitError] = React.useState(null)
+        const pollRef = React.useRef(null)
+        const previewIdRef = React.useRef(null)
+
+        const stopPolling = React.useCallback(() => {
+          if (pollRef.current) {
+            clearTimeout(pollRef.current)
+            pollRef.current = null
+          }
+        }, [])
+
+        // Load ruler when modal opens
+        React.useEffect(() => {
+          if (!open || !sessionId) return undefined
+          setPhase('select')
+          setLoading(true)
+          setError(null)
+          setRuler(null)
+          setTasks([])
+          setHoveredIdx(null)
+          setDragState(null)
+          setPreview(null)
+          setCheckedIds(new Set())
+          setExpandedIds(new Set())
+          setCommitting(false)
+          setCommitError(null)
+          previewIdRef.current = null
+
+          const controller = new AbortController()
+          let active = true
+          async function load() {
+            try {
+              const res = await ctx.connection.rpc.call('/dsh-slim', 'compactInspect', { sessionId }, controller.signal)
+              if (!active || controller.signal.aborted) return
+              if (!res?.ok) throw new Error(res?.error?.message || '读取对话轮次失败')
+              setRuler(res.value)
+              setDense((res.value?.items?.length ?? 0) > 20)
+            } catch (err) {
+              if (active && !controller.signal.aborted) setError(errorText(err))
+            } finally {
+              if (active && !controller.signal.aborted) setLoading(false)
+            }
+          }
+          void load()
+          return () => {
+            active = false
+            controller.abort()
+            stopPolling()
+          }
+        }, [open, sessionId, stopPolling])
+
+        // Global pointerup to finish dragging smoothly even outside the tick cell
+        React.useEffect(() => {
+          if (!dragState) return undefined
+          function finishDrag() {
+            setTasks(prev => applyDragRange(prev, dragState.anchorIdx, dragState.currentIdx))
+            setDragState(null)
+          }
+          window.addEventListener('pointerup', finishDrag)
+          window.addEventListener('pointercancel', finishDrag)
+          return () => {
+            window.removeEventListener('pointerup', finishDrag)
+            window.removeEventListener('pointercancel', finishDrag)
+          }
+        }, [dragState])
+
+        const handleClose = React.useCallback(async () => {
+          stopPolling()
+          const pid = previewIdRef.current
+          previewIdRef.current = null
+          if (pid) {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+          }
+          onClose()
+        }, [sessionId, onClose, stopPolling])
+
+        // Escape key closes modal
+        React.useEffect(() => {
+          if (!open) return undefined
+          function onKeyDown(e) {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              void handleClose()
+            }
+          }
+          window.addEventListener('keydown', onKeyDown)
+          return () => window.removeEventListener('keydown', onKeyDown)
+        }, [open, handleClose])
+
+        if (!open) return null
+
+        const items = ruler?.items ?? []
+
+        // Build lookup from tick index -> { task, taskIndex, color }
+        const tickAssignment = new Map()
+        tasks.forEach((task, taskIndex) => {
+          const color = GROUP_COLORS[taskIndex % GROUP_COLORS.length]
+          for (let i = task.startIdx; i <= task.endIdx; i += 1) {
+            tickAssignment.set(i, { task, taskIndex, color })
+          }
+        })
+
+        const dragLo = dragState ? Math.min(dragState.anchorIdx, dragState.currentIdx) : -1
+        const dragHi = dragState ? Math.max(dragState.anchorIdx, dragState.currentIdx) : -1
+
+        function describeTask(task) {
+          const slice = items.slice(task.startIdx, task.endIdx + 1)
+          const first = slice[0]
+          const last = slice[slice.length - 1]
+          if (!first || !last) return null
+          const rangeLabel = formatRangeZh(first.startTurn, last.endTurn)
+          const isAll = task.kind === 'all' || (task.startIdx === 0 && task.endIdx === items.length - 1)
+          let typeLabel = '区间合并'
+          if (slice.length === 1 && first.kind === 'summary' && !(isAll && ruler?.hasMemory)) {
+            typeLabel = '摘要再压缩'
+          } else if (isAll) {
+            typeLabel = '全量压缩'
+          } else if (slice.length === 1) {
+            typeLabel = '单轮压缩'
+          }
+          let tokens = slice.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
+          if (isAll && ruler?.hasMemory) tokens += (ruler.memoryEstimatedTokens ?? 0)
+          return { rangeLabel, typeLabel, tokens, isAll, itemIds: slice.map(it => it.id) }
+        }
+
+        const describedTasks = tasks.map((task, idx) => ({
+          task,
+          color: GROUP_COLORS[idx % GROUP_COLORS.length],
+          info: describeTask(task),
+        })).filter(entry => entry.info !== null)
+
+        const totalSelectedTokens = describedTasks.reduce((sum, e) => sum + e.info.tokens, 0)
+
+        async function startGeneration() {
+          if (describedTasks.length === 0) return
+          setError(null)
+          setCommitError(null)
+          setPhase('generating')
+          try {
+            const groupsPayload = describedTasks.map((entry, idx) => ({
+              id: entry.task.id || ('group-' + (idx + 1)),
+              itemIds: entry.info.itemIds,
+              isFull: entry.info.isAll,
+            }))
+            const res = await ctx.connection.rpc.call('/dsh-slim', 'compactGenerate', {
+              sessionId,
+              groups: groupsPayload,
+            })
+            if (!res?.ok) throw new Error(res?.error?.message || '启动主动压缩失败')
+            const initial = res.value
+            previewIdRef.current = initial.previewId
+            setPreview(initial)
+
+            const applyReadyPreview = (snapshot) => {
+              setPreview(snapshot)
+              if (snapshot.status !== 'running') {
+                stopPolling()
+                if (snapshot.status === 'cancelled') {
+                  setPhase('select')
+                  return true
+                }
+                const defaults = new Set()
+                for (const g of snapshot.groups ?? []) {
+                  if (g.status === 'success' && g.defaultChecked) defaults.add(g.id)
+                }
+                setCheckedIds(defaults)
+                setExpandedIds(new Set())
+                setPhase('preview')
+                return true
+              }
+              return false
+            }
+
+            if (applyReadyPreview(initial)) return
+
+            const poll = async () => {
+              if (!previewIdRef.current) return
+              try {
+                const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
+                  sessionId,
+                  previewId: previewIdRef.current,
+                })
+                if (!pr?.ok) throw new Error(pr?.error?.message || '读取压缩进度失败')
+                if (!applyReadyPreview(pr.value)) {
+                  pollRef.current = setTimeout(poll, 350)
+                }
+              } catch (err) {
+                stopPolling()
+                setError(errorText(err))
+                setPhase('select')
+              }
+            }
+            pollRef.current = setTimeout(poll, 250)
+          } catch (err) {
+            setError(errorText(err))
+            setPhase('select')
+          }
+        }
+
+        async function cancelGeneration() {
+          stopPolling()
+          const pid = previewIdRef.current
+          previewIdRef.current = null
+          if (pid) {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+            void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+          }
+          setPreview(null)
+          setPhase('select')
+        }
+
+        async function confirmCommit() {
+          if (!previewIdRef.current || checkedIds.size === 0 || committing) return
+          setCommitting(true)
+          setCommitError(null)
+          try {
+            const res = await ctx.connection.rpc.call('/dsh-slim', 'compactCommit', {
+              sessionId,
+              previewId: previewIdRef.current,
+              selectedGroupIds: [...checkedIds],
+            })
+            if (!res?.ok) {
+              throw new Error(res?.error?.message || '替换失败，请重试')
+            }
+            previewIdRef.current = null
+            onClose()
+          } catch (err) {
+            setCommitError(errorText(err))
+          } finally {
+            setCommitting(false)
+          }
+        }
+
+        function shouldShowTickLabel(idx, item, isSelected) {
+          if (items.length <= 16) return true
+          if (idx === 0 || idx === items.length - 1) return true
+          if (item.kind === 'summary' || isSelected || hoveredIdx === idx) return true
+          const step = items.length > 40 ? 5 : 3
+          return idx % step === 0
+        }
+
+        const hoveredItem = hoveredIdx != null ? items[hoveredIdx] : null
+        const tickWidth = dense ? 30 : items.length > 12 ? 42 : 56
+
+        let headerTitle = '主动压缩 · 选择轮次'
+        let headerSubtitle = '点击刻度独立压缩，按住拖动合并为一份摘要；确认前不会改动原有历史。'
+        if (phase === 'generating') {
+          headerTitle = '正在生成压缩摘要'
+          headerSubtitle = '各选区正在独立生成候选摘要，生成完成后可逐条预览并决定是否替换。'
+        } else if (phase === 'preview') {
+          headerTitle = '压缩结果预览与确认'
+          headerSubtitle = '以下为候选摘要，尚未替换原有历史；Token 数为估算值，反映对后续主请求上下文的实际影响。'
+        }
+
+        const previewGroups = preview?.groups ?? []
+        const succeededGroups = previewGroups.filter(g => g.status === 'success')
+        const checkedGroups = succeededGroups.filter(g => checkedIds.has(g.id))
+        const totalSavedSelected = checkedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
+
+        return h('div', {
+          className: 'slim-cm-backdrop',
+          role: 'presentation',
+          onClick: e => { if (e.target === e.currentTarget) void handleClose() },
+        },
+        h('style', null, COMPACT_MODAL_STYLES),
+        h('div', {
+          className: 'slim-cm-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': headerTitle,
+        },
+        h('div', { className: 'slim-cm-header' },
+          h('div', null,
+            h('h2', { className: 'slim-cm-title' }, headerTitle),
+            h('p', { className: 'slim-cm-subtitle' }, headerSubtitle),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-close',
+            'aria-label': '关闭',
+            onClick: () => void handleClose(),
+          }, '×'),
+        ),
+        h('div', { className: 'slim-cm-body' },
+          error ? h('div', { className: 'slim-cv-error', role: 'alert' }, error) : null,
+
+          phase === 'select' && loading
+            ? h(LoadingLine, { label: '正在读取当前会话轮次…' })
+            : null,
+
+          phase === 'select' && !loading && items.length === 0
+            ? h(EmptyState, {
+                title: '当前还没有可压缩的已完成轮次',
+                body: '请先完成至少一轮对话后再使用 /compact 主动压缩。',
+              })
+            : null,
+
+          phase === 'select' && !loading && items.length > 0
+            ? h(React.Fragment, null,
+              h('div', { className: 'slim-cm-toolbar' },
+                h('div', { className: 'slim-cm-toolbar-group' },
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    onClick: () => setTasks([{ id: newTaskId(), startIdx: 0, endIdx: items.length - 1, kind: 'all' }]),
+                  }, '一键全选'),
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    disabled: tasks.length === 0,
+                    onClick: () => setTasks([]),
+                  }, '清空选择'),
+                  items.length > 14 ? h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-sm',
+                    onClick: () => setDense(d => !d),
+                  }, dense ? '舒适间距' : '紧凑刻度') : null,
+                ),
+                h('div', { className: 'slim-cm-legend' },
+                  h('span', { className: 'slim-cm-legend-item' },
+                    h('span', { className: 'slim-cm-legend-tick', 'aria-hidden': 'true' }),
+                    '单轮对话',
+                  ),
+                  h('span', { className: 'slim-cm-legend-item' },
+                    h('span', { className: 'slim-cm-legend-tick-summary', 'aria-hidden': 'true' }),
+                    '已有摘要',
+                  ),
+                ),
+              ),
+              h('div', { className: 'slim-cm-ruler-card' },
+                h('div', { className: 'slim-cm-tooltip-slot' },
+                  dragState
+                    ? h('div', { className: 'slim-cm-tooltip', role: 'status' },
+                        h('div', { className: 'slim-cm-tooltip-head' },
+                          '正在拖选：' + formatRangeZh(items[dragLo].startTurn, items[dragHi].endTurn),
+                          h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                            dragLo === dragHi ? '单击独立压缩' : '合并为 1 份摘要'),
+                        ),
+                      )
+                    : hoveredItem
+                      ? h('div', { className: 'slim-cm-tooltip' },
+                          h('div', { className: 'slim-cm-tooltip-head' },
+                            hoveredItem.label,
+                            hoveredItem.kind === 'summary'
+                              ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                                  hoveredItem.generation > 1 ? '已有摘要 · 第 ' + hoveredItem.generation + ' 代' : '已有摘要')
+                              : hoveredItem.deferred
+                                ? h('span', { className: 'slim-cv-kind' }, '延迟一轮 · 含工具记录')
+                                : !hoveredItem.coveredByMemory
+                                  ? h('span', { className: 'slim-cv-kind' }, '未自动压缩 · 含工具记录')
+                                  : h('span', { className: 'slim-cv-kind' }, '已自动压缩'),
+                            h('span', { className: 'slim-cm-task-meta' }, '约 ' + formatNumber(hoveredItem.estimatedMainTokens) + ' tokens'),
+                          ),
+                          hoveredItem.preview
+                            ? h('div', { className: 'slim-cm-tooltip-preview' }, hoveredItem.preview)
+                            : null,
+                        )
+                      : h('div', { className: 'slim-cm-tooltip-hint' }, '悬停刻度查看轮次预览 · 单击独立压缩 · 按住拖动合并区间'),
+                ),
+                h('div', { className: 'slim-cm-ruler-scroll' },
+                  h('div', { className: 'slim-cm-ruler-track', role: 'listbox', 'aria-label': '对话轮次刻度尺' },
+                    h('div', { className: 'slim-cm-ruler-baseline', 'aria-hidden': 'true' }),
+                    items.map((item, idx) => {
+                      const assigned = tickAssignment.get(idx)
+                      const isDragging = dragState && idx >= dragLo && idx <= dragHi
+                      const isSelected = Boolean(assigned)
+                      const joinLeft = assigned
+                        ? idx > assigned.task.startIdx
+                        : isDragging && idx > dragLo
+                      const joinRight = assigned
+                        ? idx < assigned.task.endIdx
+                        : isDragging && idx < dragHi
+                      const bandBg = isDragging
+                        ? 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 18%, transparent)'
+                        : assigned ? assigned.color.tint : 'transparent'
+                      const cellStyle = {
+                        minWidth: tickWidth + 'px',
+                        ...(assigned ? { '--slim-group-accent': assigned.color.accent } : {}),
+                      }
+                      return h('div', {
+                        key: item.id,
+                        className: 'slim-cm-tick-cell',
+                        style: cellStyle,
+                        role: 'option',
+                        'aria-selected': isSelected ? 'true' : 'false',
+                        'aria-label': item.label + (item.kind === 'summary' ? '（已有摘要）' : ''),
+                        'data-kind': item.kind,
+                        'data-selected': isSelected ? 'true' : 'false',
+                        'data-dragging': isDragging ? 'true' : 'false',
+                        'data-index': idx,
+                        onMouseEnter: () => setHoveredIdx(idx),
+                        onMouseLeave: () => setHoveredIdx(cur => cur === idx ? null : cur),
+                        onPointerDown: e => {
+                          if (e.button !== 0) return
+                          e.preventDefault()
+                          setDragState({ anchorIdx: idx, currentIdx: idx })
+                        },
+                        onPointerEnter: () => {
+                          setHoveredIdx(idx)
+                          setDragState(prev => prev ? { ...prev, currentIdx: idx } : null)
+                        },
+                      },
+                      (isSelected || isDragging)
+                        ? h('div', {
+                            className: 'slim-cm-tick-band',
+                            style: { background: bandBg },
+                            'data-join-left': joinLeft ? 'true' : 'false',
+                            'data-join-right': joinRight ? 'true' : 'false',
+                          })
+                        : null,
+                      item.kind === 'summary'
+                        ? h('span', { className: 'slim-cm-tick-crown', 'aria-hidden': 'true' })
+                        : null,
+                      h('div', { className: 'slim-cm-tick-stem', 'aria-hidden': 'true' }),
+                      h('div', { className: 'slim-cm-tick-notch', 'aria-hidden': 'true' }),
+                      shouldShowTickLabel(idx, item, isSelected)
+                        ? h('span', { className: 'slim-cm-tick-label' }, item.shortLabel)
+                        : null)
+                    }),
+                  ),
+                ),
+              ),
+              h('div', { className: 'slim-cm-tasks-section' },
+                h('div', { className: 'slim-cm-tasks-head' },
+                  h('span', null, describedTasks.length > 0
+                    ? '已选压缩任务（将生成 ' + describedTasks.length + ' 份独立摘要）'
+                    : '尚未选择任何轮次'),
+                  describedTasks.length > 0
+                    ? h('span', null, '压缩前预估占用约 ' + formatNumber(totalSelectedTokens) + ' tokens')
+                    : null,
+                ),
+                describedTasks.length > 0
+                  ? h('div', { className: 'slim-cm-tasks-list' },
+                      describedTasks.map(({ task, color, info }, idx) =>
+                        h('span', {
+                          key: task.id,
+                          className: 'slim-cm-task-chip',
+                          style: { '--slim-group-accent': color.accent },
+                        },
+                        h('span', { className: 'slim-cm-task-dot', 'aria-hidden': 'true' }),
+                        h('strong', null, '任务 ' + (idx + 1)),
+                        h('span', null, info.rangeLabel),
+                        h('span', { className: 'slim-cm-task-meta' }, info.typeLabel + ' · ~' + formatNumber(info.tokens)),
+                        h('button', {
+                          type: 'button',
+                          className: 'slim-cm-task-remove',
+                          'aria-label': '移除任务 ' + (idx + 1),
+                          onClick: () => setTasks(prev => prev.filter(t => t.id !== task.id)),
+                        }, '×')),
+                      ),
+                    )
+                  : null,
+              ),
+            )
+            : null,
+
+          phase === 'generating' && preview
+            ? h('div', { className: 'slim-cm-progress-wrap' },
+                h('div', { className: 'slim-cm-tasks-head' },
+                  h('span', null, '正在生成摘要（已完成 ' + preview.completedCount + ' / ' + preview.totalCount + '）'),
+                  h('span', null, Math.round((preview.completedCount / Math.max(1, preview.totalCount)) * 100) + '%'),
+                ),
+                h('div', { className: 'slim-cm-progress-bar', role: 'progressbar', 'aria-valuenow': preview.completedCount, 'aria-valuemax': preview.totalCount },
+                  h('div', {
+                    className: 'slim-cm-progress-fill',
+                    style: { width: Math.max(6, Math.round((preview.completedCount / Math.max(1, preview.totalCount)) * 100)) + '%' },
+                  }),
+                ),
+                h('div', { className: 'slim-cm-progress-rows' },
+                  previewGroups.map(g => {
+                    const statusText = g.status === 'running' ? '生成中…'
+                      : g.status === 'success' ? '已完成（~' + formatNumber(g.afterTokens) + ' tokens）'
+                        : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
+                          : g.status === 'cancelled' ? '已取消' : '等待中'
+                    const badgeStatus = g.status === 'running' ? 'compressing' : g.status === 'pending' ? 'waiting' : g.status
+                    return h('div', { key: g.id, className: 'slim-cm-progress-row' },
+                      h('span', null, h('strong', null, g.label), ' · 压缩前约 ', formatNumber(g.beforeTokens), ' tokens'),
+                      h(StatusPill, { status: badgeStatus, t: k => k.startsWith('status.') ? statusText : k }),
+                    )
+                  }),
+                ),
+              )
+            : null,
+
+          phase === 'preview' && preview
+            ? h(React.Fragment, null,
+              commitError ? h('div', { className: 'slim-cv-error', role: 'alert' }, commitError) : null,
+              h('div', { className: 'slim-cm-preview-table' },
+                h('div', { className: 'slim-cm-preview-head' },
+                  h('span', null, '替换'),
+                  h('span', null, '轮次'),
+                  h('span', { style: { textAlign: 'right' } }, '压缩前(估)'),
+                  h('span', { style: { textAlign: 'right' } }, '压缩后(估)'),
+                  h('span', { style: { textAlign: 'right' } }, '节省'),
+                  h('span', null),
+                ),
+                previewGroups.map(g => {
+                  const isSuccess = g.status === 'success'
+                  const isChecked = isSuccess && checkedIds.has(g.id)
+                  const isExpanded = expandedIds.has(g.id)
+                  let deltaText = '—'
+                  let deltaTone = 'saved'
+                  if (!isSuccess) {
+                    deltaText = '失败'
+                    deltaTone = 'error'
+                  } else if (g.savedTokens > 0) {
+                    deltaText = g.savedPercent + '%'
+                    deltaTone = 'saved'
+                  } else if (g.savedTokens === 0) {
+                    deltaText = '0%'
+                    deltaTone = 'warn'
+                  } else {
+                    deltaText = g.savedPercent + '%'
+                    deltaTone = 'warn'
+                  }
+                  const scopeBadge = g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null
+                  return h('div', { key: g.id, className: 'slim-cm-preview-row' },
+                    h('div', {
+                      className: 'slim-cm-preview-summary',
+                      onClick: () => setExpandedIds(prev => {
+                        const next = new Set(prev)
+                        if (next.has(g.id)) next.delete(g.id)
+                        else next.add(g.id)
+                        return next
+                      }),
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      className: 'slim-cm-checkbox',
+                      checked: isChecked,
+                      disabled: !isSuccess,
+                      'aria-label': '替换 ' + g.label,
+                      onClick: e => e.stopPropagation(),
+                      onChange: e => {
+                        const checked = e.target.checked
+                        setCheckedIds(prev => {
+                          const next = new Set(prev)
+                          if (checked) next.add(g.id)
+                          else next.delete(g.id)
+                          return next
+                        })
+                      },
+                    }),
+                    h('div', null,
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                        h('strong', null, '第 ' + g.label + ' 轮'),
+                        scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
+                      ),
+                      !isSuccess
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
+                        : g.uncheckedReason
+                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
+                          : null,
+                    ),
+                    h('span', { className: 'slim-cm-num' }, '~' + formatNumber(g.beforeTokens)),
+                    h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
+                    h('span', { className: 'slim-cm-delta', 'data-tone': deltaTone }, deltaText),
+                    h('span', { style: { display: 'inline-flex', justifyContent: 'center', transform: isExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 120ms ease' } }, h(Chevron))),
+                    isExpanded
+                      ? h('div', { className: 'slim-cm-diff' },
+                          h('div', { className: 'slim-cm-diff-grid' },
+                            h('div', { className: 'slim-cm-diff-pane' },
+                              h('div', { className: 'slim-cm-diff-pane-head' },
+                                h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
+                                h('span', null, '约 ' + formatNumber(g.beforeTokens) + ' tokens'),
+                              ),
+                              h('div', { className: 'slim-cm-diff-content' }, g.beforeContent || '（无内容）'),
+                            ),
+                            h('div', { className: 'slim-cm-diff-pane' },
+                              h('div', { className: 'slim-cm-diff-pane-head' },
+                                h('span', null, '新生成摘要'),
+                                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+                                  isSuccess ? '约 ' + formatNumber(g.afterTokens) + ' tokens' : '未生成',
+                                  isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
+                                ),
+                              ),
+                              h('div', { className: 'slim-cm-diff-content' },
+                                isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                            ),
+                          ),
+                        )
+                      : null,
+                  )
+                }),
+              ),
+            )
+            : null,
+        ),
+        h('div', { className: 'slim-cm-footer' },
+          phase === 'select'
+            ? h(React.Fragment, null,
+                h('div', { className: 'slim-cm-footer-info' },
+                  describedTasks.length > 0
+                    ? '已选 ' + describedTasks.length + ' 项任务 · 压缩前约 ' + formatNumber(totalSelectedTokens) + ' tokens（估算）'
+                    : '请选择至少一个刻度或拖动选择区间',
+                ),
+                h('div', { className: 'slim-cm-footer-actions' },
+                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: () => void handleClose() }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'slim-cm-btn slim-cm-btn-primary',
+                    disabled: loading || describedTasks.length === 0,
+                    onClick: () => void startGeneration(),
+                  }, '开始压缩'),
+                ),
+              )
+            : phase === 'generating'
+              ? h(React.Fragment, null,
+                  h('div', { className: 'slim-cm-footer-info' }, '正在调用压缩模型，尚未改动原有历史'),
+                  h('div', { className: 'slim-cm-footer-actions' },
+                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: () => void cancelGeneration() }, '取消生成'),
+                  ),
+                )
+              : h(React.Fragment, null,
+                  h('div', { className: 'slim-cm-footer-info' },
+                    checkedGroups.length > 0
+                      ? '已勾选 ' + checkedGroups.length + ' / ' + succeededGroups.length + ' 项 · '
+                        + (totalSavedSelected >= 0
+                          ? '预计释放约 ' + formatNumber(totalSavedSelected) + ' tokens'
+                          : '预计增加约 ' + formatNumber(Math.abs(totalSavedSelected)) + ' tokens')
+                      : '未勾选任何替换项（可勾选或放弃）',
+                  ),
+                  h('div', { className: 'slim-cm-footer-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn',
+                      disabled: committing,
+                      onClick: () => void handleClose(),
+                    }, '全部放弃'),
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn slim-cm-btn-primary',
+                      disabled: checkedGroups.length === 0 || committing,
+                      onClick: () => void confirmCommit(),
+                    }, committing ? '正在替换…' : '替换已勾选内容'),
+                  ),
+                ),
+        )))
+      }
+
+      function CompactDialogOverlay({ sessionId, useProjection }) {
+        const preset = useProjection('agentPreset')
+        React.useEffect(() => {
+          if (!sessionId) return undefined
+          sessionPresets.set(sessionId, preset)
+          return () => {
+            if (sessionPresets.get(sessionId) === preset) sessionPresets.delete(sessionId)
+          }
+        }, [sessionId, preset])
+
+        const [open, setOpen] = React.useState(false)
+        React.useEffect(() => {
+          if (!sessionId) return undefined
+          let set = dialogListeners.get(sessionId)
+          if (!set) {
+            set = new Set()
+            dialogListeners.set(sessionId, set)
+          }
+          const onOpen = () => setOpen(true)
+          set.add(onOpen)
+          return () => {
+            set.delete(onOpen)
+            if (set.size === 0) dialogListeners.delete(sessionId)
+          }
+        }, [sessionId])
+
+        if (!open || !isSlimPreset(preset)) return null
+        return h(CompactDialogModal, { sessionId, open, onClose: () => setOpen(false) })
+      }
+
       function WaitNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
         const latest = useProjection('turnOutline')?.at(-1)
-        // DSH opens the turn before pre-step, then publishes its prompt when
-        // pre-step returns. Confirm the actual wait with the host before showing it.
         const turn = running && isSlimPreset(preset) && latest?.prompt === '' ? latest.turn : null
         const [visible, setVisible] = React.useState(null)
         React.useEffect(() => {
@@ -546,7 +1431,6 @@ window.__ModuleLoader__.load({
         h('span', { className: 'slim-wait-text' }, WAIT_LABEL))
       }
 
-      // One-time conversation UI notice when automatic compression finally fails.
       function FailureNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
@@ -628,9 +1512,7 @@ window.__ModuleLoader__.load({
         }, t('notice.dismiss')))
       }
 
-      // A row sequence can be reused after withdrawal and regeneration.
-      // A numeric presentation revision alone is not a content identity.
-      const recordVersion = row => (row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision) + ':' + recordKind(row)
+      const recordVersion = row => (row.historyDigest ? row.historyDigest + ':' + row.revision : row.revision) + ':' + recordKind(row) + (row.recordId ? ':' + row.recordId : '')
 
       function CompressionView({ sessionId, useSession, useProjection, t }) {
         const preset = useProjection('agentPreset')
@@ -640,7 +1522,7 @@ window.__ModuleLoader__.load({
         runningRef.current = running
         const lifecycleRef = React.useRef(null)
         const [state, setState] = React.useState({
-          sessionId: null, loading: true, error: null, overview: null, current: null, compaction: null, records: [],
+          sessionId: null, loading: true, error: null, overview: null, current: null, compaction: null, compactions: [], records: [],
         })
         const [expanded, setExpanded] = React.useState(() => new Set())
         const [summaries, setSummaries] = React.useState({})
@@ -648,7 +1530,7 @@ window.__ModuleLoader__.load({
         const [now, setNow] = React.useState(Date.now())
 
         React.useEffect(() => {
-          setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, records: [] })
+          setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, compactions: [], records: [] })
           setExpanded(new Set())
           setSummaries({})
           setVisibleCount(PAGE_SIZE)
@@ -675,12 +1557,10 @@ window.__ModuleLoader__.load({
               active = overview.active === true
               const historyChanged = lastHistory !== overview.revision
               const memoryChanged = lastCurrent !== overview.currentRevision
-              // Don't keep displaying a retired value while its replacement
-              // RPC is pending or failing. Only discard the changed section.
               if ((lastHistory !== -1 && historyChanged) || (lastCurrent !== -1 && memoryChanged)) {
                 setState(previous => previous.sessionId !== sessionId ? previous : {
                   ...previous, ...(historyChanged ? { records: [] } : {}),
-                  ...(memoryChanged ? { current: null, compaction: null } : {}),
+                  ...(memoryChanged ? { current: null, compaction: null, compactions: [] } : {}),
                 })
               }
               let records
@@ -697,6 +1577,7 @@ window.__ModuleLoader__.load({
               }
               let current
               let compaction
+              let compactions
               let nextCurrent = lastCurrent
               if (memoryChanged) {
                 const currentResult = await call('compressionCurrent', { sessionId })
@@ -704,6 +1585,7 @@ window.__ModuleLoader__.load({
                 if (!currentResult?.ok) throw new Error(currentResult?.error?.message || t('error.unknown'))
                 current = currentResult.value.memory ?? null
                 compaction = currentResult.value.compaction ?? null
+                compactions = Array.isArray(currentResult.value.compactions) ? currentResult.value.compactions : []
                 nextCurrent = currentResult.value.revision
               }
               if (stopped) return
@@ -713,10 +1595,9 @@ window.__ModuleLoader__.load({
                 if (records !== undefined) next.records = records
                 if (current !== undefined) next.current = current
                 if (compaction !== undefined) next.compaction = compaction
+                if (compactions !== undefined) next.compactions = compactions
                 return next
               })
-              // Advance cursors only for a complete refresh. If the current
-              // memory read fails, the fetched list hasn't been published yet.
               lastHistory = nextHistory
               lastCurrent = nextCurrent
             } catch (error) {
@@ -744,6 +1625,21 @@ window.__ModuleLoader__.load({
         const records = ready ? state.records : []
         const current = ready ? state.current : null
         const compaction = ready ? state.compaction : null
+        const compactions = ready
+          ? (state.compactions && state.compactions.length > 0
+            ? state.compactions
+            : compaction ? [{
+                id: 'legacy:' + (compaction.coversThroughSeq ?? 0),
+                startTurn: 1,
+                endTurn: compaction.coversThroughTurn ?? 1,
+                mode: 'full',
+                generation: 1,
+                summary: compaction.summary,
+                updatedAt: compaction.updatedAt,
+                chars: compaction.chars,
+                generator: compaction.generator,
+              }] : [])
+          : []
         const overview = ready ? state.overview : null
         const hasActive = records.some(record => ACTIVE_STATUSES.has(record.status))
 
@@ -765,7 +1661,7 @@ window.__ModuleLoader__.load({
           }))
           try {
             const payload = kind === 'active'
-              ? { sessionId, seq: record.seq, kind: 'active' }
+              ? { sessionId, seq: record.seq, kind: 'active', ...(record.recordId ? { recordId: record.recordId } : {}) }
               : { sessionId, seq: record.seq }
             const result = await ctx.connection.rpc.call('/dsh-slim', 'compressionSummary', payload, signal)
             if (signal.aborted) return
@@ -802,7 +1698,6 @@ window.__ModuleLoader__.load({
         function toggle(record) {
           const key = recordKey(record)
           if (!expanded.has(key)) {
-            // A failed read stays visible until the user reopens this row.
             setSummaries(previous => {
               if (previous[key]?.status !== 'error') return previous
               const next = { ...previous }
@@ -816,6 +1711,13 @@ window.__ModuleLoader__.load({
             else next.add(key)
             return next
           })
+        }
+
+        function recordTitle(record) {
+          if (recordKind(record) === 'active' && Number.isInteger(record.startTurn) && Number.isInteger(record.endTurn) && record.startTurn !== record.endTurn) {
+            return t('record.range', { start: record.startTurn, end: record.endTurn })
+          }
+          return t('record.turn', { turn: record.turn })
         }
 
         function renderRecordBody(record) {
@@ -894,7 +1796,7 @@ window.__ModuleLoader__.load({
           const duration = formatDuration(elapsedOf(record, now), t)
           const retries = Math.max(0, (record.attempts || 0) - 1)
           const showInlineError = record.errorMessage && (record.status === 'failed' || record.status === 'retrying')
-          const bodyId = 'slim-cv-record-' + key.replace(':', '-')
+          const bodyId = 'slim-cv-record-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
           const expandKey = isActive ? 'record.activeToggleExpand' : 'record.toggleExpand'
           const collapseKey = isActive ? 'record.activeToggleCollapse' : 'record.toggleCollapse'
           return h('div', { className: 'slim-cv-card slim-cv-record', key },
@@ -906,8 +1808,15 @@ window.__ModuleLoader__.load({
             },
             h('span', { className: 'slim-cv-record-main' },
               h('span', { className: 'slim-cv-record-top' },
-                h('span', { className: 'slim-cv-turn' }, t('record.turn', { turn: record.turn })),
+                h('span', { className: 'slim-cv-turn' }, recordTitle(record)),
                 h(KindBadge, { kind, t }),
+                isActive && record.status === 'success' && typeof record.isCurrentActive === 'boolean'
+                  ? h('span', { className: 'slim-cv-kind', 'data-state': record.isCurrentActive ? 'current' : 'historical' },
+                      t(record.isCurrentActive ? 'kind.currentActive' : 'kind.historicalActive'))
+                  : null,
+                isActive && record.generation > 1
+                  ? h('span', { className: 'slim-cv-kind' }, t('compaction.generation', { gen: record.generation }))
+                  : null,
                 h(StatusPill, { status: record.status, t }),
               ),
               h('span', { className: 'slim-cv-metrics' },
@@ -925,6 +1834,7 @@ window.__ModuleLoader__.load({
 
         const visibleRecords = records.slice(0, visibleCount)
         const remaining = Math.max(0, records.length - visibleCount)
+        const fullCompaction = compactions.find(seg => seg.mode === 'full') ?? compaction
 
         return h('div', { className: 'slim-compression-view' },
           h('style', null, STYLES),
@@ -939,18 +1849,35 @@ window.__ModuleLoader__.load({
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-compaction-title' },
                   h('div', { className: 'slim-cv-section-head' },
                     h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-compaction-title' }, t('compaction.title')),
-                    compaction ? h(CopyButton, { text: compaction.summary, t }) : null,
+                    compactions.length === 1 ? h(CopyButton, { text: compactions[0].summary, t }) : null,
                   ),
-                  compaction
-                    ? h('div', { className: 'slim-cv-card slim-cv-current-card' },
-                        h('div', { className: 'slim-cv-meta' },
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.covers', { turn: compaction.coversThroughTurn ?? '—' })),
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(compaction.updatedAt) })),
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(compaction.chars) })),
-                        ),
-                        h('div', { className: 'slim-cv-memory-box' },
-                          h('div', { className: 'slim-cv-memory-text' }, compaction.summary),
-                        ),
+                  compactions.length > 0
+                    ? h('div', { className: 'slim-cv-segment-list' },
+                        compactions.map(seg => {
+                          const rangeTitle = seg.startTurn === seg.endTurn
+                            ? t('record.turn', { turn: seg.startTurn })
+                            : t('record.range', { start: seg.startTurn, end: seg.endTurn })
+                          return h('div', { key: seg.id, className: 'slim-cv-card slim-cv-current-card' },
+                            h('div', { className: 'slim-cv-segment-head' },
+                              h('div', { className: 'slim-cv-segment-title-wrap' },
+                                h('span', { className: 'slim-cv-segment-range' }, rangeTitle),
+                                h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
+                                  t(seg.mode === 'full' ? 'compaction.modeFull' : 'compaction.modePartial')),
+                                seg.generation > 1
+                                  ? h('span', { className: 'slim-cv-kind' }, t('compaction.generation', { gen: seg.generation }))
+                                  : null,
+                              ),
+                              compactions.length > 1 ? h(CopyButton, { text: seg.summary, t }) : null,
+                            ),
+                            h('div', { className: 'slim-cv-meta' },
+                              h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(seg.updatedAt) })),
+                              h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(seg.chars) })),
+                            ),
+                            h('div', { className: 'slim-cv-memory-box' },
+                              h('div', { className: 'slim-cv-memory-text' }, seg.summary),
+                            ),
+                          )
+                        }),
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
@@ -974,10 +1901,10 @@ window.__ModuleLoader__.load({
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
-                      : compaction
+                      : fullCompaction
                         ? h(EmptyState, {
                             title: t('current.emptyAfterCompactionTitle'),
-                            body: t('current.emptyAfterCompactionBody', { turn: compaction.coversThroughTurn ?? '—' }),
+                            body: t('current.emptyAfterCompactionBody', { turn: fullCompaction.endTurn ?? fullCompaction.coversThroughTurn ?? '—' }),
                           })
                         : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
                 ),
@@ -1005,6 +1932,10 @@ window.__ModuleLoader__.load({
           ),
         )
       }
+
+      ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+        name: 'conversation.input.overlay', id: 'slim-compact-dialog', order: 20,
+      }, CompactDialogOverlay))
 
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock', id: 'slim-wait', order: -10,
@@ -1174,6 +2105,11 @@ window.__ModuleLoader__.load({
       }, SlimSettingsIcon))
     }
 
-    return { name: 'dsh-slim-client', inject: ['locale', 'slots', 'connection'], apply }
+    return {
+      name: 'dsh-slim-client',
+      inject: ['locale', 'slots', 'connection'],
+      apply,
+      _testing: { toggleSingleTick, applyDragRange },
+    }
   },
 })

@@ -1,0 +1,730 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { captureEffective } from '../src/effective.js'
+import { loadPackage } from './helpers/host.mjs'
+import test from 'node:test'
+import { textOf } from '../src/events.js'
+import { SlimStore } from '../src/store.js'
+import * as statusPlugin from '../src/status.js'
+import { createHost, tempDir } from './helpers/host.mjs'
+
+function echoTools(echoImpl) {
+  return [{
+    name: 'echo',
+    description: 'Echo.',
+    parameters: { text: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: echoImpl ?? (async args => `echo:${args.text}`),
+  }]
+}
+
+const contentsOf = call => call.messages.map(textOf).join('\n---\n')
+const mainCalls = host => host.adapter.calls.filter(call => call.purpose !== 'compaction')
+
+async function createInteractiveHost(opts = {}) {
+  const host = await createHost(opts)
+  let rpcHandler = null
+  if (opts.slimConfig?.storageDir) {
+    host.ctx.provide('dshHomePath', (...parts) => join(opts.slimConfig.storageDir, '_dsh_home', ...parts))
+  }
+  host.ctx.provide('webServer', {})
+  host.ctx.provide('connection', {
+    rpc: {
+      handle(channel, fn) {
+        if (channel === '/dsh-slim') rpcHandler = fn
+        return { dispose() {} }
+      },
+    },
+  })
+  await host.ctx.plugin(statusPlugin)
+  if (opts.slimConfig?.storageDir) {
+    host.ctx.get('slimHistory')?.setDirectory?.(opts.slimConfig.storageDir)
+  }
+  if (opts.slimConfig?.delayCompressionByOneTurn) {
+    host.ctx.get('slimSettings')?.update({ delayCompressionByOneTurn: true })
+  }
+  const callRpc = (method, payload, peer = { principal: { kind: 'owner' } }) => {
+    if (!rpcHandler) throw new Error('RPC handler not registered')
+    return rpcHandler(method, payload, new AbortController().signal, peer)
+  }
+  const bridge = sessionId => {
+    const b = host.ctx.get('slimCompactBridge')?.get(sessionId)
+    if (!b) throw new Error(`No slimCompactBridge for session ${sessionId}`)
+    return b
+  }
+  return { ...host, callRpc, bridge }
+}
+
+async function waitForPreviewDone(bridge, previewId, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const progress = bridge.progress(previewId)
+    if (progress && progress.status !== 'running') return progress
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  throw new Error(`Timed out waiting for preview ${previewId}`)
+}
+
+async function runTurns(host, handle, sessionId, count, { withToolOn = new Set(), waitAuto = true, delay = false } = {}) {
+  for (let i = 1; i <= count; i += 1) {
+    if (withToolOn.has(i)) {
+      host.adapter.pending.push(
+        {
+          kind: 'tool-call',
+          reasoning: `SECRET-THINKING-TURN-${i}`,
+          calls: [{ name: 'echo', args: { text: `TOOL-ARG-T${i}-${'X'.repeat(80)}` }, id: `t${i}-echo` }],
+        },
+        { kind: 'text', reasoning: `SECRET-FINAL-THINKING-${i}`, text: `第${i}轮助手完整回答-A${i}。` },
+      )
+    } else {
+      host.adapter.pending.push({ kind: 'text', text: `第${i}轮助手完整回答-A${i}。` })
+    }
+    host.followup(handle.agent, `第${i}轮用户提问-Q${i}。`)
+    await handle.agent.whenIdle()
+    if (waitAuto) {
+      const expected = delay ? i - 1 : i
+      if (expected >= 1) await host.waitMemory(sessionId, expected)
+    }
+  }
+}
+
+test('interactive compaction: click vs drag grouping (Cases A, B, C), recursive compaction, and chronological main context', async t => {
+  const dir = tempDir(t, 'dsh-slim-interactive-groups-')
+  const sessionId = 'session-interactive-groups'
+  const store = new SlimStore(dir)
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  const activeCalls = []
+  host.adapter.compressionHandler = async options => {
+    const sys = textOf(options.messages[0])
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeCalls.push({ sys, user })
+      return { kind: 'text', text: `SUMMARY-${activeCalls.length}` }
+    }
+    return { kind: 'text', text: `AUTO-MEM-${host.adapter.calls.length}` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  // Build 8 turns
+  await runTurns(host, handle, sessionId, 8, { withToolOn: new Set([1, 3]) })
+
+  // First compact 3~5 into a single summary segment
+  const ruler0 = b.inspect()
+  assert.equal(ruler0.items.length, 8)
+  assert.equal(ruler0.totalClosedRounds, 8)
+
+  const job35 = b.generate({
+    groups: [{ id: 'g-35', itemIds: [ruler0.items[2].id, ruler0.items[3].id, ruler0.items[4].id] }],
+  })
+  const done35 = await waitForPreviewDone(b, job35.previewId)
+  assert.equal(done35.status, 'ready')
+  assert.equal(done35.groups.length, 1)
+  assert.equal(done35.groups[0].label, '3–5')
+  assert.equal(done35.groups[0].scopeKind, 'range')
+
+  const callsBeforeCommit = activeCalls.length
+  const commit35 = await b.commit({ previewId: job35.previewId, selectedGroupIds: ['g-35'] })
+  assert.equal(commit35.committedCount, 1)
+  assert.equal(activeCalls.length, callsBeforeCommit, 'commit must NOT invoke compaction model again')
+
+  // Ruler now has 6 ticks: [1] [2] [3~5 summary] [6] [7] [8]
+  const ruler1 = b.inspect()
+  assert.equal(ruler1.items.length, 6)
+  assert.deepEqual(
+    ruler1.items.map(i => ({ kind: i.kind, start: i.startTurn, end: i.endTurn })),
+    [
+      { kind: 'round', start: 1, end: 1 },
+      { kind: 'round', start: 2, end: 2 },
+      { kind: 'summary', start: 3, end: 5 },
+      { kind: 'round', start: 6, end: 6 },
+      { kind: 'round', start: 7, end: 7 },
+      { kind: 'round', start: 8, end: 8 },
+    ],
+  )
+
+  // Case A: independent clicks on [1], [3~5 summary], [6] -> 3 independent summaries (even though 3~5 and 6 are adjacent!)
+  const jobA = b.generate({
+    groups: [
+      { id: 'click-1', itemIds: [ruler1.items[0].id] },
+      { id: 'click-35', itemIds: [ruler1.items[2].id] },
+      { id: 'click-6', itemIds: [ruler1.items[3].id] },
+    ],
+  })
+  const doneA = await waitForPreviewDone(b, jobA.previewId)
+  assert.equal(doneA.status, 'ready')
+  assert.equal(doneA.groups.length, 3)
+  assert.equal(doneA.groups[0].scopeKind, 'single-turn')
+  assert.equal(doneA.groups[1].scopeKind, 'recompact-summary')
+  assert.equal(doneA.groups[1].nextGeneration, 2)
+  assert.equal(doneA.groups[2].scopeKind, 'single-turn')
+
+  // Verify recompact-summary sent ONLY the existing summary text, never raw turns 3-5
+  const recompactCall = activeCalls[activeCalls.length - 2]
+  assert.match(recompactCall.user, /SUMMARY-1/)
+  assert.doesNotMatch(recompactCall.user, /第3轮用户提问-Q3/)
+  assert.doesNotMatch(recompactCall.user, /TOOL-ARG-T3/)
+
+  // Commit all 3 from Case A
+  await b.commit({
+    previewId: jobA.previewId,
+    selectedGroupIds: ['click-1', 'click-35', 'click-6'],
+  })
+
+  // Ruler should now be: [1 summary] [2] [3~5 gen-2 summary] [6 summary] [7] [8]
+  const ruler2 = b.inspect()
+  assert.equal(ruler2.items.length, 6)
+  assert.deepEqual(
+    ruler2.items.map(i => ({ kind: i.kind, start: i.startTurn, end: i.endTurn, gen: i.generation ?? 0 })),
+    [
+      { kind: 'summary', start: 1, end: 1, gen: 1 },
+      { kind: 'round', start: 2, end: 2, gen: 0 },
+      { kind: 'summary', start: 3, end: 5, gen: 2 },
+      { kind: 'summary', start: 6, end: 6, gen: 1 },
+      { kind: 'round', start: 7, end: 7, gen: 0 },
+      { kind: 'round', start: 8, end: 8, gen: 0 },
+    ],
+  )
+
+  // Verify main-model context places all 3 summaries in exact chronological positions & preserves auto-memory!
+  host.adapter.pending.push({ kind: 'text', text: '第9轮回答-A9。' })
+  host.followup(handle.agent, '第9轮问题-Q9。')
+  await handle.agent.whenIdle()
+  const turn9Main = contentsOf(mainCalls(host).at(-1))
+  const pSum1 = turn9Main.indexOf('[Slim 历史摘要 · 已替代第 1 轮原始问答]')
+  const pTurn2 = turn9Main.indexOf('[第 2 轮 · 工具调用 0 次]')
+  const pSum35 = turn9Main.indexOf('[Slim 历史摘要 · 已替代第 3–5 轮原始问答]')
+  const pSum6 = turn9Main.indexOf('[Slim 历史摘要 · 已替代第 6 轮原始问答]')
+  const pTurn7 = turn9Main.indexOf('[第 7 轮 · 工具调用 0 次]')
+  const pTurn8 = turn9Main.indexOf('[第 8 轮 · 工具调用 0 次]')
+  const pMem = turn9Main.indexOf('[Slim 补充记忆')
+  assert.ok(pSum1 >= 0 && pTurn2 > pSum1 && pSum35 > pTurn2 && pSum6 > pSum35 && pTurn7 > pSum6 && pTurn8 > pTurn7 && pMem > pTurn8,
+    'chronological order of segmented summaries, remaining Q&A, and auto-memory must be strictly preserved')
+  assert.doesNotMatch(turn9Main, /第1轮用户提问-Q1/)
+  assert.doesNotMatch(turn9Main, /第3轮用户提问-Q3/)
+  assert.doesNotMatch(turn9Main, /第6轮用户提问-Q6/)
+
+  // Case B: Drag across [1 summary, 2, 3~5 gen-2 summary, 6 summary] -> merges into 1 summary [1~6] with gen 3
+  const ruler3 = b.inspect()
+  const jobB = b.generate({
+    groups: [{
+      id: 'drag-16',
+      itemIds: [ruler3.items[0].id, ruler3.items[1].id, ruler3.items[2].id, ruler3.items[3].id],
+    }],
+  })
+  const doneB = await waitForPreviewDone(b, jobB.previewId)
+  assert.equal(doneB.groups.length, 1)
+  assert.equal(doneB.groups[0].label, '1–6')
+  assert.equal(doneB.groups[0].nextGeneration, 3)
+  await b.commit({ previewId: jobB.previewId, selectedGroupIds: ['drag-16'] })
+
+  const ruler4 = b.inspect()
+  assert.deepEqual(
+    ruler4.items.map(i => ({ kind: i.kind, start: i.startTurn, end: i.endTurn })),
+    [
+      { kind: 'summary', start: 1, end: 6 },
+      { kind: 'round', start: 7, end: 7 },
+      { kind: 'round', start: 8, end: 8 },
+      { kind: 'round', start: 9, end: 9 },
+    ],
+  )
+
+  // Case C: adjacent separate groups (click [1~6 summary], drag [7~8], click [9]) -> 3 separate summaries, NEVER merged
+  const jobC = b.generate({
+    groups: [
+      { id: 'c1', itemIds: [ruler4.items[0].id] },
+      { id: 'c2', itemIds: [ruler4.items[1].id, ruler4.items[2].id] },
+      { id: 'c3', itemIds: [ruler4.items[3].id] },
+    ],
+  })
+  const doneC = await waitForPreviewDone(b, jobC.previewId)
+  assert.equal(doneC.groups.length, 3)
+  await b.commit({ previewId: jobC.previewId, selectedGroupIds: ['c1', 'c2', 'c3'] })
+
+  const saved = store.load(sessionId)
+  assert.equal(saved.compactions.length, 3)
+  assert.deepEqual(saved.compactions.map(s => [s.startTurn, s.endTurn]), [[1, 6], [7, 8], [9, 9]])
+})
+
+test('interactive compaction: material selection (covered Q&A vs uncovered full work records vs summary vs selectAll)', async t => {
+  const dir = tempDir(t, 'dsh-slim-material-')
+  const sessionId = 'session-material'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+      delayCompressionByOneTurn: true,
+    },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  const activeCalls = []
+  host.adapter.compressionHandler = async options => {
+    const sys = textOf(options.messages[0])
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeCalls.push({ sys, user })
+      return { kind: 'text', text: `COMPACT-OUT-${activeCalls.length}` }
+    }
+    return { kind: 'text', text: `AUTO-MEM-ONLY-T1` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  // With delayCompressionByOneTurn=true, after 2 turns:
+  // Turn 1 is covered by auto-memory (tool output should NOT be sent in active compaction)
+  // Turn 2 is deferred/uncovered (full tool call + output MUST be sent, reasoning MUST be excluded)
+  await runTurns(host, handle, sessionId, 2, { withToolOn: new Set([1, 2]), waitAuto: true, delay: true })
+
+  const ruler = b.inspect()
+  assert.equal(ruler.items.length, 2)
+  assert.equal(ruler.items[0].coveredByMemory, true)
+  assert.equal(ruler.items[1].coveredByMemory, false)
+  assert.equal(ruler.items[1].deferred, true)
+
+  // Compact Turn 1 (covered) and Turn 2 (uncovered) as two independent partial tasks
+  const job = b.generate({
+    groups: [
+      { id: 't1', itemIds: [ruler.items[0].id] },
+      { id: 't2', itemIds: [ruler.items[1].id] },
+    ],
+  })
+  const done = await waitForPreviewDone(b, job.previewId)
+  assert.equal(done.status, 'ready')
+
+  // Turn 1 (covered): Q&A only, NO tool payload, NO cross-turn auto-memory
+  const call1 = activeCalls[0]
+  assert.match(call1.user, /第1轮用户提问-Q1/)
+  assert.match(call1.user, /第1轮助手完整回答-A1/)
+  assert.doesNotMatch(call1.user, /TOOL-ARG-T1/, 'covered round must NOT resend tool call args/results')
+  assert.doesNotMatch(call1.user, /AUTO-MEM-ONLY-T1/, 'partial compaction must NOT dump cross-turn state.memory')
+
+  // Turn 2 (uncovered/deferred): full work records including tool args/output, NO hidden reasoning, NO state.memory
+  const call2 = activeCalls[1]
+  assert.match(call2.user, /第2轮用户提问-Q2/)
+  assert.match(call2.user, /TOOL-ARG-T2/, 'uncovered round MUST include tool call args/output')
+  assert.doesNotMatch(call2.user, /SECRET-THINKING-TURN-2/, 'must exclude hidden reasoning')
+  assert.doesNotMatch(call2.user, /SECRET-FINAL-THINKING-2/, 'must exclude hidden reasoning')
+  assert.doesNotMatch(call2.user, /AUTO-MEM-ONLY-T1/, 'partial compaction must NOT dump cross-turn state.memory')
+
+  b.discard(job.previewId)
+
+  // Select-all: MUST consolidate covered Q&A + auto-memory + uncovered full work records
+  const fullJob = b.generate({ selectAll: true })
+  const fullDone = await waitForPreviewDone(b, fullJob.previewId)
+  assert.equal(fullDone.groups.length, 1)
+  assert.equal(fullDone.groups[0].scopeKind, 'full')
+  const fullCall = activeCalls.at(-1)
+  assert.match(fullCall.user, /第1轮用户提问-Q1/)
+  assert.doesNotMatch(fullCall.user, /TOOL-ARG-T1/)
+  assert.match(fullCall.user, /TOOL-ARG-T2/)
+  assert.match(fullCall.user, /AUTO-MEM-ONLY-T1/)
+  b.discard(fullJob.previewId)
+})
+
+test('interactive compaction: token accounting, defaultChecked rules, partial failure isolation, and discard hygiene', async t => {
+  const dir = tempDir(t, 'dsh-slim-preview-rules-')
+  const sessionId = 'session-preview-rules'
+  const store = new SlimStore(dir)
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  let activeIdx = 0
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeIdx += 1
+      if (activeIdx === 1) return { kind: 'text', text: '短摘要。' } // shorter -> defaultChecked: true
+      if (activeIdx === 2) return { kind: 'text', text: '这是一段比原文更长的冗长摘要。'.repeat(40) } // longer -> defaultChecked: false
+      throw new Error('simulated model timeout on group 3') // failed -> isolated
+    }
+    return { kind: 'text', text: 'AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  // Turn 1: long Q&A + huge tool output (already auto-compressed, so tool output is NOT in main request!)
+  host.adapter.pending.push(
+    { kind: 'tool-call', calls: [{ name: 'echo', args: { text: 'HUGE-TOOL-'.repeat(400) }, id: 'huge-1' }] },
+    { kind: 'text', text: '第1轮较长回复内容。'.repeat(25) },
+  )
+  host.followup(handle.agent, '第1轮较长问题内容。'.repeat(20))
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 1)
+
+  // Turn 2 & Turn 3: short turns
+  for (const n of [2, 3]) {
+    host.adapter.pending.push({ kind: 'text', text: `简短回答${n}` })
+    host.followup(handle.agent, `简短问题${n}`)
+    await handle.agent.whenIdle()
+    await host.waitMemory(sessionId, n)
+  }
+
+  const ruler = b.inspect()
+  // Turn 1's estimatedMainTokens must NOT include the 4000-char tool output!
+  assert.ok(ruler.items[0].estimatedMainTokens < 800,
+    `expected main-only token estimate < 800 (excluding tool output), got ${ruler.items[0].estimatedMainTokens}`)
+
+  const job = b.generate({
+    groups: [
+      { id: 'g1', itemIds: [ruler.items[0].id] },
+      { id: 'g2', itemIds: [ruler.items[1].id] },
+      { id: 'g3', itemIds: [ruler.items[2].id] },
+    ],
+  })
+  const done = await waitForPreviewDone(b, job.previewId)
+  assert.equal(done.status, 'ready')
+  assert.equal(done.succeededCount, 2)
+  assert.equal(done.failedCount, 1)
+
+  const [g1, g2, g3] = done.groups
+  assert.equal(g1.status, 'success')
+  assert.equal(g1.defaultChecked, true)
+  assert.ok(g1.afterTokens < g1.beforeTokens)
+  assert.ok(g1.savedPercent > 0)
+
+  assert.equal(g2.status, 'success')
+  assert.equal(g2.defaultChecked, false)
+  assert.ok(g2.afterTokens >= g2.beforeTokens)
+  assert.ok(g2.uncheckedReason && g2.uncheckedReason.length > 0)
+
+  assert.equal(g3.status, 'failed')
+  assert.equal(g3.defaultChecked, false)
+  assert.match(g3.errorMessage, /simulated model timeout/)
+
+  // Before commit, state & Compression tab MUST NOT contain any unconfirmed previews
+  assert.equal(store.load(sessionId).compactions.length, 0)
+  const historySvc = host.ctx.get('slimHistory')
+  const histBefore = await historySvc.records(sessionId)
+  assert.equal(histBefore.records.filter(r => r.kind === 'active').length, 0)
+
+  // Commit g1 AND manually override g2 (user checked longer summary) while g3 failed
+  const committed = await b.commit({
+    previewId: job.previewId,
+    selectedGroupIds: ['g1', 'g2'],
+  })
+  assert.equal(committed.committedCount, 2)
+  assert.equal(store.load(sessionId).compactions.length, 2)
+
+  // Verify discard hygiene on a new preview for Turn 3
+  activeIdx = 0
+  const rulerAfter = b.inspect()
+  const jobDiscard = b.generate({
+    groups: [{ id: 'g3-retry', itemIds: [rulerAfter.items[2].id] }],
+  })
+  await waitForPreviewDone(b, jobDiscard.previewId)
+  b.discard(jobDiscard.previewId)
+  assert.equal(store.load(sessionId).compactions.length, 2, 'discard must not alter saved compactions')
+  const histAfter = await historySvc.records(sessionId)
+  assert.equal(histAfter.records.filter(r => r.kind === 'active').length, 2, 'discarded preview must not appear in history')
+})
+
+test('interactive compaction: concurrency — new turn during preview allowed; retraction during preview blocks commit atomically', async t => {
+  const dir = tempDir(t, 'dsh-slim-concurrency-')
+  const sessionId = 'session-concurrency'
+  const store = new SlimStore(dir)
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'CONCURRENT-SUMMARY' }
+    }
+    return { kind: 'text', text: `AUTO-MEM-${host.adapter.calls.length}` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  await runTurns(host, handle, sessionId, 3)
+
+  // Generate preview for Turn 1
+  const ruler = b.inspect()
+  const job = b.generate({ groups: [{ id: 'g1', itemIds: [ruler.items[0].id] }] })
+  const done = await waitForPreviewDone(b, job.previewId)
+  assert.equal(done.status, 'ready')
+
+  // While preview is open, user continues chatting (Turn 4)! Session must NOT be locked.
+  host.adapter.pending.push({ kind: 'text', text: '第4轮新回答-A4。' })
+  host.followup(handle.agent, '第4轮新问题-Q4。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 4)
+
+  // Commit Turn 1 preview -> MUST succeed and preserve Turn 4 & auto-memory!
+  const res = await b.commit({ previewId: job.previewId, selectedGroupIds: ['g1'] })
+  assert.equal(res.committedCount, 1)
+  const saved = store.load(sessionId)
+  assert.equal(saved.compactions.length, 1)
+  assert.equal(saved.compactions[0].startTurn, 1)
+  assert.equal(saved.memory.coversThroughTurn, 4, 'newly appended turn memory must be preserved')
+
+  // Now generate preview for Turn 3, then simulate retraction of Turn 3 before commit
+  const ruler2 = b.inspect()
+  const turn3Item = ruler2.items.find(i => i.startTurn === 3)
+  const jobStale = b.generate({ groups: [{ id: 'g3', itemIds: [turn3Item.id] }] })
+  await waitForPreviewDone(b, jobStale.previewId)
+
+  // Retract Turn 3 natively using real DSH surfaceOp replace
+  const session = handle.agent.session
+  const nodes = [...session.surface.nodes]
+  const round3 = captureEffective(session).transcript.byTurn.get(3)
+  const seqs3 = round3.events.filter(e => nodes.includes(e.seq)).map(e => e.seq)
+  const first3 = nodes.indexOf(seqs3[0]), last3 = nodes.indexOf(seqs3.at(-1))
+  session.append('user/message', host.createUserMessage({ source: { kind: 'test-retraction' }, content: [] }),
+    { surfaceOp: { op: 'replace', startSeq: seqs3[0], endSeq: seqs3.at(-1) }, sourceEventSeqs: nodes.slice(first3, last3 + 1) })
+
+  await assert.rejects(
+    () => b.commit({ previewId: jobStale.previewId, selectedGroupIds: ['g3'] }),
+    err => err?.code === 'PREVIEW_STALE',
+    'commit must fail atomically with PREVIEW_STALE when selected history changed',
+  )
+  // State must remain unchanged (still only Turn 1 compacted)
+  assert.equal(store.load(sessionId).compactions.length, 1)
+})
+
+test('interactive compaction: auto-compression skips compacted rounds without skipping uncompacted middle rounds, and history lookup works after recursive compaction', async t => {
+  const dir = tempDir(t, 'dsh-slim-auto-skip-')
+  const sessionId = 'session-auto-skip'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+      delayCompressionByOneTurn: true,
+    },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  const autoSeqs = []
+  host.adapter.compressionHandler = async options => {
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'COMPACT-SEG' }
+    }
+    autoSeqs.push(user)
+    return { kind: 'text', text: `AUTO-MEM-${autoSeqs.length}` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  // 3 turns with delay=1: turns 1 & 2 auto-compressed, turn 3 deferred
+  await runTurns(host, handle, sessionId, 3, { withToolOn: new Set([1]), waitAuto: true, delay: true })
+
+  // Compact turn 1 twice (recursive gen 2), and compact turn 3 (deferred)
+  const r0 = b.inspect()
+  const j1 = b.generate({
+    groups: [
+      { id: 'g1', itemIds: [r0.items[0].id] },
+      { id: 'g3', itemIds: [r0.items[2].id] },
+    ],
+  })
+  await waitForPreviewDone(b, j1.previewId)
+  await b.commit({ previewId: j1.previewId, selectedGroupIds: ['g1', 'g3'] })
+
+  // Re-compact turn 1 summary -> generation 2
+  const r1 = b.inspect()
+  const j1b = b.generate({ groups: [{ id: 'g1b', itemIds: [r1.items[0].id] }] })
+  await waitForPreviewDone(b, j1b.previewId)
+  await b.commit({ previewId: j1b.previewId, selectedGroupIds: ['g1b'] })
+
+  // Send Turn 4 -> with delay=1, Turn 3 is already compacted so auto-compression must NOT re-run on Turn 3!
+  const autoCountBeforeT4 = autoSeqs.length
+  host.adapter.pending.push({ kind: 'text', text: '第4轮回答-A4。' })
+  host.followup(handle.agent, '第4轮问题-Q4。')
+  await handle.agent.whenIdle()
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(autoSeqs.length, autoCountBeforeT4, 'auto-compression should skip already-compacted Turn 3')
+
+  // Send Turn 5 -> Turn 4 becomes eligible and MUST be auto-compressed!
+  host.adapter.pending.push({ kind: 'text', text: '第5轮回答-A5。' })
+  host.followup(handle.agent, '第5轮问题-Q5。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 4)
+  assert.equal(autoSeqs.length, autoCountBeforeT4 + 1)
+  assert.match(autoSeqs.at(-1), /第4轮用户提问-Q4|第4轮问题-Q4/)
+
+  // Verify history lookup tools (read_chat_turn & read_tool_call) still return original Turn 1 after 2 generations of compaction!
+  const turn1Lookup = await host.ctx.tools.get('read_chat_turn').execute({ turn: 1 }, { agent: handle.agent })
+  const tool1Lookup = await host.ctx.tools.get('read_tool_call').execute({ turn: 1, call: '001' }, { agent: handle.agent })
+  assert.ok(JSON.stringify(turn1Lookup).includes('第1轮用户提问-Q1'))
+  assert.ok(JSON.stringify(tool1Lookup).includes('TOOL-ARG-T1'))
+
+  // Verify Compression tab (`SlimHistoryService`) shows active segmented summaries & active vs superseded badges
+  const historySvc = host.ctx.get('slimHistory')
+  const current = await historySvc.current(sessionId)
+  assert.equal(current.compactions.length, 2)
+  assert.equal(current.compactions[0].generation, 2)
+  assert.equal(current.compactions[0].startTurn, 1)
+  assert.equal(current.compactions[1].startTurn, 3)
+  assert.ok(current.memory && current.memory.coversThroughTurn >= 4)
+
+  const records = await historySvc.records(sessionId)
+  const activeRecords = records.records.filter(r => r.kind === 'active')
+  assert.equal(activeRecords.length, 3, '3 active commits: g1 gen1, g3 gen1, g1b gen2')
+  assert.equal(activeRecords.filter(r => r.isCurrentActive).length, 2, 'only g1b and g3 are currently active')
+  assert.equal(activeRecords.filter(r => !r.isCurrentActive).length, 1, 'g1 gen1 is superseded')
+})
+
+test('interactive compaction: dual preset RPC (slim-standard), legacy state upgrade, and client commandUi.decorate scoping', async t => {
+  const dir = tempDir(t, 'dsh-slim-dual-rpc-')
+  const sessionId = 'session-std-rpc'
+  const store = new SlimStore(dir)
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      mode: 'standard',
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+    },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'STD-SUMMARY' }
+    }
+    return { kind: 'text', text: 'STD-AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({
+    sessionId,
+    agentOptions: { provider: 'fake', model: 'fake-1' },
+  })
+  t.after(async () => { await handle.dispose() })
+
+  await runTurns(host, handle, sessionId, 2)
+
+  // Verify RPC bridge works for slim-standard mode (and rejects non-owner)
+  const nonOwner = await host.callRpc('compactInspect', { sessionId }, { principal: { kind: 'guest' } })
+  assert.equal(nonOwner.ok, false)
+  assert.equal(nonOwner.error.code, 'forbidden')
+
+  const inspectRes = await host.callRpc('compactInspect', { sessionId })
+  assert.equal(inspectRes.ok, true)
+  assert.equal(inspectRes.value.items.length, 2)
+
+  const genRes = await host.callRpc('compactGenerate', {
+    sessionId,
+    groups: [{ id: 'std-1', itemIds: [inspectRes.value.items[0].id] }],
+  })
+  assert.equal(genRes.ok, true)
+  const previewId = genRes.value.previewId
+
+  const b = host.bridge(sessionId)
+  await waitForPreviewDone(b, previewId)
+
+  const progRes = await host.callRpc('compactProgress', { sessionId, previewId })
+  assert.equal(progRes.ok, true)
+  assert.equal(progRes.value.status, 'ready')
+
+  const commitRes = await host.callRpc('compactCommit', {
+    sessionId,
+    previewId,
+    selectedGroupIds: ['std-1'],
+  })
+  assert.equal(commitRes.ok, true)
+  assert.equal(commitRes.value.committedCount, 1)
+
+  // Legacy state.compaction upgrade check: save legacy-only shape and inspect via bridge
+  const raw = store.load(sessionId)
+  const legacyOnly = {
+    ...raw,
+    compactions: undefined,
+    compaction: {
+      summary: 'LEGACY-PREFIX-SUMMARY',
+      coversThroughSeq: raw.compactions[0].endSeq,
+      coversThroughTurn: 1,
+      historyDigest: raw.compactions[0].historyDigest,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  }
+  delete legacyOnly.compactions
+  store.save(sessionId, legacyOnly)
+
+  const inspectedLegacy = b.inspect()
+  assert.equal(inspectedLegacy.items[0].kind, 'summary')
+  assert.equal(inspectedLegacy.items[0].startTurn, 1)
+  assert.equal(inspectedLegacy.items[0].endTurn, 1)
+
+  // Verify client commandUi.decorate scoping: hijacks /compact ONLY on slim & slim-standard, NOT on native ptc/standard
+  let bundle
+  runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
+    AbortController, setTimeout, clearTimeout,
+  })
+  const mockReact = { createElement: () => null, Fragment: 'fragment', useState: v => [v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useMemo: f => f(), useCallback: f => f }
+  const client = bundle.factory(() => mockReact)
+  const { Context } = await loadPackage('cordis')
+  const cctx = new Context()
+  t.after(() => cctx.fiber.dispose())
+  let compactDecorator = null
+  let overlayComponent = null
+  const mockReactWithEffect = {
+    createElement: () => null,
+    Fragment: 'fragment',
+    useState: v => [typeof v === 'function' ? v() : v, () => {}],
+    useEffect: fn => { fn() },
+    useRef: v => ({ current: v }),
+    useMemo: f => f(),
+    useCallback: f => f,
+  }
+  const clientWithEffect = bundle.factory(() => mockReactWithEffect)
+  cctx.provide('locale', { register: () => () => {}, bind: () => k => k })
+  cctx.provide('slots', {
+    inject: (_n, fn) => fn(),
+    register: (opts, comp) => {
+      if (opts?.name === 'conversation.input.overlay') overlayComponent = comp
+      return () => {}
+    },
+  })
+  cctx.provide('connection', { rpc: { call: async () => ({ ok: true }) } })
+  cctx.provide('commandUi', {
+    decorate(def) {
+      if (def?.name === 'compact') compactDecorator = def
+      return () => {}
+    },
+  })
+  await cctx.plugin(clientWithEffect)
+  assert.ok(compactDecorator, 'client must decorate compact via commandUi.decorate')
+  assert.equal(compactDecorator.ui?.kind, 'action')
+  assert.ok(overlayComponent, 'client must register conversation.input.overlay')
+
+  // Simulate session preset registration via the overlay slot for all 4 presets
+  overlayComponent({ sessionId: 's1', useProjection: () => 'slim' })
+  overlayComponent({ sessionId: 's2', useProjection: () => 'slim-standard' })
+  overlayComponent({ sessionId: 's3', useProjection: () => 'ptc' })
+  overlayComponent({ sessionId: 's4', useProjection: () => 'standard' })
+
+  assert.equal(compactDecorator.available({ sessionId: 's1' }), true)
+  assert.equal(compactDecorator.available({ sessionId: 's2' }), true)
+  assert.equal(compactDecorator.available({ sessionId: 's3' }), false)
+  assert.equal(compactDecorator.available({ sessionId: 's4' }), false)
+})
