@@ -1469,4 +1469,25 @@ test('interactive compaction ruler click vs drag commit: drag-and-return-to-anch
   const validDrag = { anchorIdx: 2, currentIdx: 4, hasDragged: true, baseTasks: base }
   assert.deepEqual(spans(previewDragTasks(base, validDrag)), [[0, 0], [2, 4], [9, 9]])
   assert.deepEqual(spans(commitDragInteraction(base, validDrag)), [[0, 0], [2, 4], [9, 9]])
+
+  // 5. Crossing adjacent tick boundary with < 6px horizontal movement must NOT bypass threshold
+  const { advanceDragOnPointerEnter } = exported._testing
+  const pressNearEdge = { anchorIdx: 33, currentIdx: 33, anchorClientX: 740, hasDragged: false, baseTasks: [] }
+  const jitterRight = advanceDragOnPointerEnter(pressNearEdge, 34, 743) // +3px across right boundary
+  assert.equal(jitterRight.hasDragged, false, '+3px cross-boundary jitter must NOT confirm drag')
+  assert.equal(jitterRight.currentIdx, 33, '+3px cross-boundary jitter must keep anchorIdx')
+  assert.deepEqual(spans(commitDragInteraction([], jitterRight)), [[33, 33]], 'releasing after +3px cross-boundary jitter must click original pressed tick')
+
+  const jitterLeft = advanceDragOnPointerEnter(pressNearEdge, 32, 737) // -3px across left boundary
+  assert.equal(jitterLeft.hasDragged, false, '-3px cross-boundary jitter must NOT confirm drag')
+  assert.equal(jitterLeft.currentIdx, 33)
+
+  // 6. Crossing >= 6px confirms drag; once confirmed, entering ticks updates currentIdx without re-checking threshold
+  const confirmed = advanceDragOnPointerEnter(pressNearEdge, 34, 746) // +6px
+  assert.equal(confirmed.hasDragged, true)
+  assert.equal(confirmed.currentIdx, 34)
+  const returnedClose = advanceDragOnPointerEnter(confirmed, 33, 741) // back within 1px of anchorClientX
+  assert.equal(returnedClose.hasDragged, true, 'once confirmed, returning near anchorClientX keeps hasDragged=true')
+  assert.equal(returnedClose.currentIdx, 33, 'once confirmed, entering anchor tick immediately tracks back to anchorIdx')
+  assert.deepEqual(spans(commitDragInteraction([], returnedClose)), [], 'releasing at anchor after confirmed drag restores baseTasks')
 })

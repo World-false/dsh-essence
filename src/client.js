@@ -617,6 +617,24 @@ window.__ModuleLoader__.load({
 
     const DRAG_MOVE_THRESHOLD_PX = 6
 
+    function hasCrossedDragThreshold(dragState, clientX) {
+      if (!dragState) return false
+      if (dragState.hasDragged) return true
+      if (typeof clientX !== 'number' || typeof dragState.anchorClientX !== 'number') return false
+      return Math.abs(clientX - dragState.anchorClientX) >= DRAG_MOVE_THRESHOLD_PX
+    }
+
+    function advanceDragOnPointerEnter(dragState, idx, clientX) {
+      if (!dragState) return null
+      if (dragState.hasDragged) {
+        return dragState.currentIdx === idx ? dragState : { ...dragState, currentIdx: idx }
+      }
+      if (!hasCrossedDragThreshold(dragState, clientX)) {
+        return dragState
+      }
+      return { ...dragState, currentIdx: idx, hasDragged: true }
+    }
+
     function previewDragTasks(baseTasks, dragState) {
       if (!dragState || !dragState.hasDragged || dragState.anchorIdx === dragState.currentIdx) {
         return baseTasks
@@ -1254,12 +1272,18 @@ window.__ModuleLoader__.load({
             dragPointerXRef.current = e.clientX
             const ds = dragStateRef.current
             if (!ds) return
-            const movedEnough = Math.abs(e.clientX - ds.anchorClientX) >= DRAG_MOVE_THRESHOLD_PX
-            if (movedEnough && !ds.hasDragged) {
-              updateDragState(prev => (prev && !prev.hasDragged) ? { ...prev, hasDragged: true } : prev)
+            const wasDragging = ds.hasDragged
+            const nowDragging = hasCrossedDragThreshold(ds, e.clientX)
+            if (!nowDragging) return
+            if (!wasDragging) {
+              const idx = pickTickIndexAtClientX(e.clientX)
+              if (idx != null) setHoveredIdx(idx)
+              updateDragState(prev => (prev && !prev.hasDragged)
+                ? { ...prev, hasDragged: true, currentIdx: idx != null ? idx : prev.currentIdx }
+                : prev)
             }
             const scroller = rulerScrollRef.current
-            if (scroller && (ds.hasDragged || movedEnough)) {
+            if (scroller) {
               const rect = scroller.getBoundingClientRect()
               if (e.clientX < rect.left || e.clientX > rect.right) {
                 const idx = pickTickIndexAtClientX(e.clientX)
@@ -1707,11 +1731,9 @@ window.__ModuleLoader__.load({
                           dragPointerXRef.current = e.clientX
                           updateDragState({ anchorIdx: idx, currentIdx: idx, anchorClientX: e.clientX, anchorClientY: e.clientY, hasDragged: false, baseTasks: tasks })
                         },
-                        onPointerEnter: () => {
+                        onPointerEnter: e => {
                           setHoveredIdx(idx)
-                          updateDragState(prev => prev
-                            ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
-                            : null)
+                          updateDragState(prev => advanceDragOnPointerEnter(prev, idx, e.clientX))
                         },
                       },
                       bandPos
@@ -2999,7 +3021,7 @@ window.__ModuleLoader__.load({
       name: 'dsh-slim-client',
       inject: ['locale', 'slots', 'connection'],
       apply,
-      _testing: { toggleSingleTick, applyDragRange, previewDragTasks, commitDragInteraction },
+      _testing: { toggleSingleTick, applyDragRange, previewDragTasks, commitDragInteraction, advanceDragOnPointerEnter },
     }
   },
 })
