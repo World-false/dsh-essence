@@ -18,12 +18,12 @@ window.__ModuleLoader__.load({
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
 
     const GROUP_COLORS = [
-      { accent: 'var(--dsw-alias-brand-primary, #3b82f6)', tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 14%, transparent)' },
-      { accent: 'var(--dsw-alias-state-success-primary, #10b981)', tint: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 14%, transparent)' },
-      { accent: 'var(--dsw-alias-state-warn-primary, #f59e0b)', tint: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 15%, transparent)' },
-      { accent: '#8b5cf6', tint: 'color-mix(in srgb, #8b5cf6 15%, transparent)' },
-      { accent: '#06b6d4', tint: 'color-mix(in srgb, #06b6d4 15%, transparent)' },
-      { accent: '#ec4899', tint: 'color-mix(in srgb, #ec4899 14%, transparent)' },
+      { accent: 'var(--dsw-alias-brand-primary, #2563eb)', tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 14%, transparent)' },
+      { accent: '#6366f1', tint: 'color-mix(in srgb, #6366f1 14%, transparent)' },
+      { accent: '#0d9488', tint: 'color-mix(in srgb, #0d9488 14%, transparent)' },
+      { accent: '#9333ea', tint: 'color-mix(in srgb, #9333ea 13%, transparent)' },
+      { accent: '#0284c7', tint: 'color-mix(in srgb, #0284c7 14%, transparent)' },
+      { accent: '#be185d', tint: 'color-mix(in srgb, #be185d 13%, transparent)' },
     ]
 
     const STYLES = [
@@ -117,141 +117,244 @@ window.__ModuleLoader__.load({
     ].join('\n')
 
     const SETTINGS_STYLES = [
-      '.slim-settings { display: flex; flex-direction: column; gap: 20px; color: var(--dsw-alias-label-primary); max-width: 680px; }',
+      '.slim-settings { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); display: flex; flex-direction: column; gap: 20px; color: var(--dsw-alias-label-primary); max-width: 680px; }',
       '.slim-settings-header { margin: 0; }',
-      '.slim-settings-title { margin: 0; font: var(--dsw-font-m-18); color: var(--dsw-alias-label-primary); }',
+      '.slim-settings-title { margin: 0; font: var(--dsw-font-m-18); color: var(--dsw-alias-label-primary); letter-spacing: -0.01em; }',
       '.slim-settings-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.6; }',
       '.slim-settings-group { display: flex; flex-direction: column; gap: 8px; }',
       '.slim-settings-group-title { margin: 0; font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
       '.slim-settings-card { box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
-      '.slim-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; }',
+      '.slim-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; transition: background-color 140ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-settings-row:hover { background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)) 65%, transparent); } }',
       '.slim-settings-row + .slim-settings-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
       '.slim-settings-row-text { flex: 1; min-width: 0; }',
+      '.slim-settings-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.slim-settings-row-label { font: var(--dsw-font-s-14); font-weight: 500; color: var(--dsw-alias-label-primary); }',
-      '.slim-settings-row-desc { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
+      '.slim-settings-mode-tag { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); font-size: 11px; line-height: 1.4; transition: background-color 180ms var(--slim-ease-out), border-color 180ms var(--slim-ease-out), color 180ms var(--slim-ease-out); }',
+      '.slim-settings-mode-tag[data-active="true"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }',
+      '.slim-settings-row-desc { margin-top: 4px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
+      '.slim-settings-rule-live { display: block; animation: slim-rule-swap 180ms var(--slim-ease-out); }',
+      '@keyframes slim-rule-swap { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }',
+      '.slim-settings-row-note { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.5; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
       '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
-      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 180ms ease; }',
+      '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 200ms var(--slim-ease-out), border-color 200ms var(--slim-ease-out); }',
       '.slim-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, transparent); }',
       '.slim-switch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 2px; }',
       '.slim-switch:disabled { opacity: 0.55; cursor: not-allowed; }',
-      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--dsw-alias-switch-thumb, #ffffff); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1), background-color 200ms ease, width 140ms ease, left 140ms ease; }',
+      '.slim-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--dsw-alias-switch-thumb, #ffffff); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 220ms cubic-bezier(0.34, 1.35, 0.64, 1), background-color 180ms var(--slim-ease-out), width 130ms var(--slim-ease-out); }',
       '.slim-switch[aria-checked="true"] .slim-switch-thumb { transform: translateX(18px); background: var(--dsw-alias-label-primary-foreground, #ffffff); }',
       '.slim-switch:not(:disabled):active .slim-switch-thumb { width: 19px; }',
       '.slim-switch[aria-checked="true"]:not(:disabled):active .slim-switch-thumb { transform: translateX(15px); }',
-      '@media (prefers-reduced-motion: reduce) { .slim-switch, .slim-switch-thumb { transition: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-settings-row, .slim-settings-mode-tag, .slim-switch, .slim-switch-thumb { transition: none; } .slim-settings-rule-live { animation: none; } }',
     ].join('\n')
 
     const COMPACT_MODAL_STYLES = [
-      '.slim-cm-backdrop { box-sizing: border-box; position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.44); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms ease; }',
+      // Self-contained base tokens, keyframes, and shared helpers (works even when CompressionView was never mounted)
+      '.slim-cm-backdrop { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); --slim-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1); box-sizing: border-box; position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms var(--slim-ease-out); transition: opacity 150ms var(--slim-ease-out); }',
+      '.slim-cm-backdrop[data-closing="true"] { opacity: 0; pointer-events: none; }',
       '@keyframes slim-cm-fade { from { opacity: 0; } to { opacity: 1; } }',
-      '.slim-cm-dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(calc(100vw - 32px), 800px); max-height: min(calc(100vh - 32px), 740px); min-height: 0; border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.24), 0 4px 14px rgba(0, 0, 0, 0.12); overflow: hidden; animation: slim-cm-rise 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
-      '@keyframes slim-cm-rise { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }',
-      '.slim-cm-header { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 20px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
-      '.slim-cm-title { margin: 0; font: var(--dsw-font-m-18, 600 17px/1.35 system-ui); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(calc(100vw - 32px), 820px); max-height: min(calc(100vh - 32px), 760px); min-height: 0; border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 22px 54px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.10); overflow: hidden; animation: slim-cm-rise 200ms var(--slim-ease-out); transition: opacity 150ms var(--slim-ease-out), transform 150ms var(--slim-ease-out); }',
+      '.slim-cm-backdrop[data-closing="true"] .slim-cm-dialog { opacity: 0; transform: translateY(4px) scale(0.985); }',
+      '@keyframes slim-cm-rise { from { opacity: 0; transform: translateY(8px) scale(0.975); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '@keyframes slim-cm-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-cv-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-copy-pop { 0% { transform: scale(0.75); opacity: 0.45; } 100% { transform: scale(1); opacity: 1; } }',
+      '@keyframes slim-cm-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }',
+      '@keyframes slim-cm-check-pop { 0% { transform: scale(0.8); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }',
+      // Shared helper classes scoped to modal so standalone /compact is 100% self-contained
+      '.slim-cm-dialog .slim-cv-loading { display: flex; align-items: center; gap: 8px; padding: 18px 4px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-dialog .slim-cv-spinner { width: 14px; height: 14px; flex: none; box-sizing: border-box; border: 1.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-dialog .slim-cv-empty { box-sizing: border-box; padding: 32px 20px; border: 0.5px dashed var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); text-align: center; }',
+      '.slim-cm-dialog .slim-cv-empty-title { margin: 0 0 4px; font: var(--dsw-font-s-strong-14, 600 14px/1.4 system-ui); color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-dialog .slim-cv-empty-body { margin: 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-dialog .slim-cv-error { box-sizing: border-box; padding: 9px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 32%, transparent); border-radius: var(--dsw-radius-sm, 8px); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 8%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); white-space: pre-wrap; overflow-wrap: anywhere; }',
+      '.slim-cm-dialog .slim-cv-kind { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); white-space: nowrap; }',
+      '.slim-cm-dialog .slim-cv-kind[data-kind="active"] { color: var(--dsw-alias-brand-primary, #2563eb); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 8%, transparent); }',
+      '.slim-cm-dialog .slim-cv-chevron { flex: none; width: 15px; height: 15px; color: var(--dsw-alias-label-tertiary, #94a3b8); transition: transform 180ms var(--slim-ease-out), color 140ms var(--slim-ease-out); }',
+      '.slim-cm-dialog .slim-cv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }',
+      '.slim-cm-dialog .slim-cv-copy-wrap { display: inline-flex; align-items: center; gap: 4px; }',
+      '.slim-cm-dialog .slim-cv-button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 11.5px/1 system-ui); cursor: pointer; transition: background-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-dialog .slim-cv-button:active { transform: scale(0.97); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dialog .slim-cv-button:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); color: var(--dsw-alias-label-primary); } }',
+      '.slim-cm-dialog .slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: block; }',
+      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary, #10b981); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 10%, transparent); }',
+      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: slim-copy-pop 200ms var(--slim-ease-out); }',
+      // Header
+      '.slim-cm-header { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 20px 13px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
+      '.slim-cm-header-text { min-width: 0; }',
+      '.slim-cm-title { margin: 0; font: var(--dsw-font-m-18, 600 17px/1.35 system-ui); color: var(--dsw-alias-label-primary); letter-spacing: -0.01em; }',
       '.slim-cm-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary, #6b7280); }',
-      '.slim-cm-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 18px; line-height: 1; transition: background-color 140ms ease, color 140ms ease; }',
-      '.slim-cm-close:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); }',
-      '.slim-cm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 20px; display: flex; flex-direction: column; gap: 14px; }',
+      '.slim-cm-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 18px; line-height: 1; transition: background-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-close:active { transform: scale(0.94); }',
+      '.slim-cm-close:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 1px; }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-close:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); } }',
+      // Body
+      '.slim-cm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 16px; display: flex; flex-direction: column; gap: 14px; }',
       '.slim-cm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
-      '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
-      '.slim-cm-legend { display: inline-flex; align-items: center; gap: 12px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
-      '.slim-cm-legend-item { display: inline-flex; align-items: center; gap: 5px; }',
-      '.slim-cm-legend-tick { width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-label-tertiary, #9ca3af); display: inline-block; }',
-      '.slim-cm-legend-tick-summary { width: 5px; height: 18px; border-radius: 2.5px; background: var(--dsw-alias-brand-primary, #3b82f6); display: inline-block; }',
-      '.slim-cm-ruler-card { position: relative; border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); padding: 12px 14px 14px; }',
-      '.slim-cm-tooltip-slot { min-height: 54px; display: flex; align-items: flex-end; justify-content: center; margin-bottom: 6px; }',
-      '.slim-cm-tooltip { max-width: 100%; padding: 7px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.26)); background: var(--dsw-alias-bg-layer-1, #ffffff); box-shadow: 0 4px 12px rgba(0,0,0,0.08); display: flex; flex-direction: column; gap: 2px; }',
-      '.slim-cm-tooltip-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-weight: 600; color: var(--dsw-alias-label-primary); }',
-      '.slim-cm-tooltip-preview { font: var(--dsw-font-xxs-12, 12px/1.45 system-ui); color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 620px; }',
-      '.slim-cm-tooltip-hint { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-tertiary, #9ca3af); padding-bottom: 8px; }',
-      '.slim-cm-ruler-scroll { overflow-x: auto; overflow-y: hidden; padding: 10px 6px 8px; user-select: none; -webkit-user-select: none; }',
-      '.slim-cm-ruler-track { position: relative; display: flex; align-items: flex-end; min-width: 100%; width: max-content; height: 90px; padding: 0 10px; box-sizing: border-box; }',
-      '.slim-cm-ruler-baseline { position: absolute; left: 0; right: 0; bottom: 26px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.34)); pointer-events: none; }',
-      '.slim-cm-tick-cell { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 90px; cursor: pointer; touch-action: none; }',
-      '.slim-cm-tick-band { position: absolute; left: 2px; right: 2px; bottom: 27px; top: 8px; border-radius: 6px 6px 2px 2px; pointer-events: none; transition: background-color 120ms ease, opacity 120ms ease; }',
-      '.slim-cm-tick-band[data-join-left="true"] { left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }',
-      '.slim-cm-tick-band[data-join-right="true"] { right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }',
-      '.slim-cm-tick-stem { position: relative; z-index: 2; width: 3px; height: 30px; border-radius: 2px 2px 0 0; margin-bottom: 27px; background: var(--dsw-alias-label-tertiary, #94a3b8); transition: height 140ms ease, width 140ms ease, background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease; }',
-      '.slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-stem { width: 6px; height: 48px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 68%, var(--dsw-alias-label-secondary, #64748b)); }',
-      '.slim-cm-tick-cell:hover .slim-cm-tick-stem { background: var(--dsw-alias-label-primary); transform: scaleY(1.06); transform-origin: bottom; }',
-      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-stem { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #3b82f6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--slim-group-accent, #3b82f6) 24%, transparent); }',
-      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { background: var(--dsw-alias-brand-primary, #3b82f6); transform: scaleY(1.08); transform-origin: bottom; }',
-      '.slim-cm-tick-crown { position: absolute; top: 10px; z-index: 3; width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #3b82f6); pointer-events: none; transition: background-color 140ms ease; }',
-      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-crown { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #3b82f6)); }',
-      '.slim-cm-tick-notch { position: absolute; bottom: 23px; z-index: 2; width: 9px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.4)); pointer-events: none; }',
-      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-notch { background: var(--slim-group-accent, var(--dsw-alias-brand-primary)); height: 3px; }',
-      '.slim-cm-tick-label { position: absolute; bottom: 4px; z-index: 2; font: var(--dsw-font-xxs-12, 11px/1.2 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-tertiary, #94a3b8); white-space: nowrap; pointer-events: none; }',
+      '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.slim-cm-legend { display: inline-flex; align-items: center; gap: 14px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-legend-item { display: inline-flex; align-items: center; gap: 6px; }',
+      '.slim-cm-legend-tick { width: 3px; height: 12px; border-radius: 2px; background: var(--dsw-alias-label-tertiary, #94a3b8); display: inline-block; }',
+      '.slim-cm-legend-summary-icon { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: flex-end; width: 8px; height: 16px; }',
+      '.slim-cm-legend-summary-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #2563eb); margin-bottom: 1.5px; }',
+      '.slim-cm-legend-tick-summary { width: 4px; height: 10px; border-radius: 2px; background: var(--dsw-alias-brand-primary, #2563eb); display: inline-block; }',
+      // Ruler Card & Fixed Tooltip Slot (zero layout shift on hover)
+      '.slim-cm-ruler-card { position: relative; border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); padding: 12px 14px 12px; }',
+      '.slim-cm-tooltip-slot { height: 58px; display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }',
+      '.slim-cm-tooltip { box-sizing: border-box; max-width: 100%; padding: 7px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); background: var(--dsw-alias-bg-layer-1, #ffffff); box-shadow: 0 3px 10px rgba(0,0,0,0.06); display: flex; flex-direction: column; gap: 3px; }',
+      '.slim-cm-tooltip-head { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow: hidden; font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-weight: 600; color: var(--dsw-alias-label-primary); }',
+      '.slim-cm-tooltip-preview { font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 620px; }',
+      '.slim-cm-tooltip-hint { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-tertiary, #94a3b8); }',
+      '.slim-cm-ruler-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding: 6px 4px 6px; user-select: none; -webkit-user-select: none; }',
+      '.slim-cm-ruler-track { position: relative; display: flex; align-items: flex-end; min-width: 100%; width: max-content; height: 94px; padding: 0 8px; box-sizing: border-box; }',
+      '.slim-cm-ruler-baseline { position: absolute; left: 0; right: 0; bottom: 26px; height: 1.5px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.34)); pointer-events: none; }',
+      '.slim-cm-tick-cell { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 94px; cursor: pointer; touch-action: none; }',
+      // Calendar-style continuous range selection bands
+      '.slim-cm-tick-band { position: absolute; bottom: 27px; top: 8px; left: 3px; right: 3px; border-radius: 7px; pointer-events: none; box-sizing: border-box; border: 1px solid transparent; transition: background-color 130ms var(--slim-ease-out), border-color 130ms var(--slim-ease-out); }',
+      '.slim-cm-tick-band[data-pos="single"] { left: 3px; right: 3px; border-radius: 7px; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 16%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 46%, transparent); }',
+      '.slim-cm-tick-band[data-pos="start"] { left: 3px; right: 0; border-radius: 7px 0 0 7px; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 21%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 44%, transparent); border-right-width: 0; }',
+      '.slim-cm-tick-band[data-pos="middle"] { left: 0; right: 0; border-radius: 0; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 10%, transparent); border-top-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 24%, transparent); border-bottom-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 24%, transparent); border-left-width: 0; border-right-width: 0; }',
+      '.slim-cm-tick-band[data-pos="end"] { left: 0; right: 3px; border-radius: 0 7px 7px 0; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 21%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 44%, transparent); border-left-width: 0; }',
+      // Instant zero-lag response during active drag
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band, .slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { transition: none; }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="single"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 22%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 55%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="start"], .slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="end"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 24%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 52%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-band[data-pos="middle"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 13%, transparent); border-top-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 32%, transparent); border-bottom-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 32%, transparent); }',
+      // Tick stems & summary crown
+      '.slim-cm-tick-stem { position: relative; z-index: 2; width: 3px; height: 28px; border-radius: 2px 2px 0 0; margin-bottom: 27px; background: var(--dsw-alias-label-tertiary, #94a3b8); transform-origin: bottom; transition: background-color 140ms var(--slim-ease-out), transform 130ms var(--slim-ease-out), box-shadow 140ms var(--slim-ease-out); }',
+      '.slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-stem { width: 5px; height: 48px; border-radius: 2.5px 2.5px 0 0; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 72%, var(--dsw-alias-label-secondary, #64748b)); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-tick-cell:hover .slim-cm-tick-stem { background: var(--dsw-alias-label-primary); transform: scaleY(1.07); } }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-stem { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--slim-group-accent, #2563eb) 22%, transparent); }',
+      '.slim-cm-tick-cell[data-kind="summary"][data-selected="true"] .slim-cm-tick-stem { box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--slim-group-accent, #2563eb) 28%, transparent); }',
+      '.slim-cm-tick-cell[data-dragging="true"] .slim-cm-tick-stem { background: var(--dsw-alias-brand-primary, #2563eb); transform: scaleY(1.08); }',
+      '.slim-cm-tick-crown { position: absolute; top: 10px; z-index: 3; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-brand-primary, #2563eb); box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-2, #f8fafc); pointer-events: none; transition: background-color 140ms var(--slim-ease-out), transform 130ms var(--slim-ease-out); }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-crown { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); transform: scale(1.1); }',
+      '.slim-cm-tick-notch { position: absolute; bottom: 23px; z-index: 2; width: 8px; height: 2px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.4)); pointer-events: none; }',
+      '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-notch { background: var(--slim-group-accent, var(--dsw-alias-brand-primary, #2563eb)); height: 2.5px; }',
+      '.slim-cm-tick-label { position: absolute; bottom: 4px; z-index: 2; font: var(--dsw-font-xxs-12, 11px/1.2 ui-monospace, SFMono-Regular, monospace); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #94a3b8); white-space: nowrap; pointer-events: none; }',
       '.slim-cm-tick-cell[data-selected="true"] .slim-cm-tick-label, .slim-cm-tick-cell:hover .slim-cm-tick-label, .slim-cm-tick-cell[data-kind="summary"] .slim-cm-tick-label { color: var(--dsw-alias-label-primary); font-weight: 500; }',
+      // Cross-stage Group Tag (#1, #2, #3)
+      '.slim-cm-group-tag { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 18px; padding: 0 5px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 16%, transparent); color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 78%, var(--dsw-alias-label-primary, #0f172a)); border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #2563eb) 38%, transparent); flex: none; }',
+      // Storage-style Segmented Token Proportion Bar
+      '.slim-cm-segbar-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); background: var(--dsw-alias-bg-layer-2, #f8fafc); }',
+      '.slim-cm-segbar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-segbar-strong { color: var(--dsw-alias-label-primary); font-weight: 600; }',
+      '.slim-cm-segbar-track { display: flex; align-items: stretch; gap: 2px; width: 100%; height: 9px; padding: 1.5px; box-sizing: border-box; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128,128,128,0.24)) 55%, var(--dsw-alias-bg-layer-1, #ffffff)); overflow: hidden; }',
+      '.slim-cm-segbar-seg { height: 100%; border-radius: 999px; background: var(--slim-group-accent, #2563eb); min-width: 6px; transition: width 220ms var(--slim-ease-out), opacity 160ms var(--slim-ease-out); }',
+      // Selected Task Chips
       '.slim-cm-tasks-section { display: flex; flex-direction: column; gap: 8px; }',
-      '.slim-cm-tasks-head { display: flex; align-items: center; justify-content: space-between; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
-      '.slim-cm-tasks-list { display: flex; flex-wrap: wrap; gap: 8px; }',
-      '.slim-cm-task-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px 5px 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #3b82f6) 40%, transparent); background: color-mix(in srgb, var(--slim-group-accent, #3b82f6) 9%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); }',
-      '.slim-cm-task-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--slim-group-accent, #3b82f6); flex: none; }',
-      '.slim-cm-task-meta { color: var(--dsw-alias-label-secondary); }',
-      '.slim-cm-task-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 13px; line-height: 1; padding: 0; }',
-      '.slim-cm-task-remove:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
-      '.slim-cm-progress-wrap { display: flex; flex-direction: column; gap: 14px; padding: 10px 0; }',
-      '.slim-cm-progress-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l1); }',
-      '.slim-cm-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #3b82f6); transition: width 260ms ease; }',
-      '.slim-cm-progress-rows { display: flex; flex-direction: column; gap: 8px; }',
-      '.slim-cm-progress-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-tasks-list { display: flex; flex-wrap: wrap; gap: 7px; }',
+      '.slim-cm-task-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 5px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--slim-group-accent, #2563eb) 36%, transparent); background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 7%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); font-variant-numeric: tabular-nums; transition: border-color 140ms var(--slim-ease-out), background-color 140ms var(--slim-ease-out); }',
+      '.slim-cm-task-meta { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-task-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 13px; line-height: 1; padding: 0; transition: background-color 120ms var(--slim-ease-out), color 120ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-task-remove:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.14)); color: var(--dsw-alias-label-primary); } }',
+      // Agent-style Generation Progress
+      '.slim-cm-progress-wrap { display: flex; flex-direction: column; gap: 12px; padding: 4px 0; }',
+      '.slim-cm-progress-bar { position: relative; width: 100%; height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-cm-progress-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2563eb); transition: width 240ms var(--slim-ease-out); }',
+      '.slim-cm-progress-fill[data-indeterminate="true"] { width: 34%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary, #2563eb) 45%, var(--dsw-alias-brand-primary, #2563eb) 55%, transparent); animation: slim-cm-indeterminate 1.35s var(--slim-ease-in-out) infinite; transition: none; }',
+      '.slim-cm-progress-rows { display: flex; flex-direction: column; gap: 7px; }',
+      '.slim-cm-progress-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--dsw-radius-sm, 8px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); transition: border-color 180ms var(--slim-ease-out), background-color 180ms var(--slim-ease-out); }',
+      '.slim-cm-progress-row[data-state="running"] { border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 36%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 5%, var(--dsw-alias-bg-layer-2)); }',
+      '.slim-cm-progress-left { display: flex; align-items: center; gap: 8px; min-width: 0; }',
+      '.slim-cm-task-icon-slot { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; }',
+      '.slim-cm-ring-spinner { width: 14px; height: 14px; box-sizing: border-box; border: 1.75px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 24%, transparent); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-progress-status { flex: none; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-progress-status[data-tone="running"] { color: var(--dsw-alias-brand-primary, #2563eb); font-weight: 500; }',
+      '.slim-cm-progress-status[data-tone="success"] { color: var(--dsw-alias-state-success-primary, #10b981); font-weight: 500; }',
+      '.slim-cm-progress-status[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); font-weight: 500; }',
+      // Preview KPI Strip
+      '.slim-cm-kpi-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }',
+      '.slim-cm-kpi-card { padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); display: flex; flex-direction: column; gap: 3px; }',
+      '.slim-cm-kpi-label { font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-tertiary, #94a3b8); }',
+      '.slim-cm-kpi-value { font: var(--dsw-font-s-strong-14, 600 15px/1.3 ui-monospace, SFMono-Regular, monospace); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary); display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }',
+      '.slim-cm-kpi-value[data-tone="saved"] { color: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-kpi-value[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-kpi-sub { font: var(--dsw-font-xxs-12, 11.5px/1.2 ui-monospace, SFMono-Regular, monospace); font-weight: 500; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      // Preview Table & Smooth CSS Grid Accordion
       '.slim-cm-preview-table { display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 10px); overflow: hidden; background: var(--dsw-alias-bg-layer-2); }',
-      '.slim-cm-preview-head { display: grid; grid-template-columns: 44px minmax(120px, 1.5fr) 92px 92px 104px 28px; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); color: var(--dsw-alias-label-tertiary); font-weight: 500; }',
+      '.slim-cm-preview-head { display: grid; grid-template-columns: 40px minmax(140px, 1.6fr) 88px 88px 102px 26px; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-tertiary); font-weight: 500; }',
       '.slim-cm-preview-row { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
       '.slim-cm-preview-row:first-of-type { border-top: 0; }',
-      '.slim-cm-preview-summary { display: grid; grid-template-columns: 44px minmax(120px, 1.5fr) 92px 92px 104px 28px; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; transition: background-color 120ms ease; }',
-      '.slim-cm-preview-summary:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)); }',
-      '.slim-cm-checkbox { width: 16px; height: 16px; margin: 0; accent-color: var(--dsw-alias-brand-primary, #3b82f6); cursor: pointer; }',
-      '.slim-cm-checkbox:disabled { cursor: not-allowed; opacity: 0.45; }',
+      '.slim-cm-preview-summary { display: grid; grid-template-columns: 40px minmax(140px, 1.6fr) 88px 88px 102px 26px; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; transition: background-color 140ms var(--slim-ease-out); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-preview-summary:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.06)); } }',
+      '.slim-cm-checkbox { appearance: none; -webkit-appearance: none; position: relative; width: 16px; height: 16px; margin: 0; border-radius: 4.5px; border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.38)); background: var(--dsw-alias-bg-layer-1, #ffffff); cursor: pointer; flex: none; transition: background-color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-checkbox:active:not(:disabled) { transform: scale(0.92); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-checkbox:hover:not(:disabled):not(:checked) { border-color: var(--dsw-alias-brand-primary, #2563eb); } }',
+      '.slim-cm-checkbox:checked { background: var(--dsw-alias-brand-primary, #2563eb); border-color: var(--dsw-alias-brand-primary, #2563eb); }',
+      '.slim-cm-checkbox:checked::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4.5px; height: 8px; border: solid var(--dsw-alias-label-primary-foreground, #ffffff); border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }',
+      '.slim-cm-checkbox:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 2px; }',
+      '.slim-cm-checkbox:disabled { cursor: not-allowed; opacity: 0.38; }',
       '.slim-cm-num { font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-secondary); text-align: right; font-variant-numeric: tabular-nums; }',
-      '.slim-cm-delta { display: inline-flex; justify-content: flex-end; font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; }',
+      '.slim-cm-delta { display: inline-flex; justify-content: flex-end; font: var(--dsw-font-xxs-12, 12px/1.3 ui-monospace, SFMono-Regular, monospace); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }',
       '.slim-cm-delta[data-tone="saved"] { color: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-delta[data-tone="neutral"] { color: var(--dsw-alias-label-secondary); }',
       '.slim-cm-delta[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
       '.slim-cm-delta[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
-      '.slim-cm-row-sub { margin-top: 2px; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-row-sub { margin-top: 3px; font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); color: var(--dsw-alias-label-secondary); }',
       '.slim-cm-row-sub[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #dc2626); }',
       '.slim-cm-row-sub[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #d97706); }',
+      '.slim-cm-accordion { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 200ms var(--slim-ease-out); }',
+      '.slim-cm-accordion[data-open="true"] { grid-template-rows: 1fr; }',
+      '.slim-cm-accordion-inner { overflow: hidden; min-height: 0; }',
       '.slim-cm-diff { padding: 12px 14px 14px; border-top: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 10px; }',
       '.slim-cm-diff-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }',
       '.slim-cm-diff-pane { display: flex; flex-direction: column; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm, 8px); background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
-      '.slim-cm-diff-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); font: var(--dsw-font-xxs-12, 12px/1.3 system-ui); color: var(--dsw-alias-label-secondary); }',
-      '.slim-cm-diff-content { max-height: 220px; overflow-y: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 12.5px/1.6 system-ui); color: var(--dsw-alias-label-primary); user-select: text; }',
-      '.slim-cm-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); background: var(--dsw-alias-bg-layer-1); flex-wrap: wrap; }',
-      '.slim-cm-footer-info { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
+      '.slim-cm-diff-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); font: var(--dsw-font-xxs-12, 11.5px/1.3 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
+      '.slim-cm-diff-content { max-height: 220px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 12.5px/1.6 system-ui); color: var(--dsw-alias-label-primary); user-select: text; }',
+      // Footer & Morphing Commit Button
+      '.slim-cm-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 20px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); background: var(--dsw-alias-bg-layer-1); flex-wrap: wrap; }',
+      '.slim-cm-footer-info { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }',
       '.slim-cm-footer-actions { display: flex; align-items: center; gap: 8px; }',
-      '.slim-cm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: var(--dsw-radius-sm, 7px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); background: transparent; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 13px/1 system-ui); font-weight: 500; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 100ms ease; }',
-      '.slim-cm-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); }',
-      '.slim-cm-btn:active:not(:disabled) { transform: scale(0.98); }',
+      '.slim-cm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: var(--dsw-radius-sm, 7px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); background: transparent; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 13px/1 system-ui); font-weight: 500; cursor: pointer; transition: background-color 140ms var(--slim-ease-out), border-color 140ms var(--slim-ease-out), color 140ms var(--slim-ease-out), opacity 140ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-btn:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: 1px; }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.1)); } }',
+      '.slim-cm-btn:active:not(:disabled) { transform: scale(0.97); }',
       '.slim-cm-btn:disabled { opacity: 0.45; cursor: not-allowed; }',
-      '.slim-cm-btn-primary { border-color: transparent; background: var(--dsw-alias-brand-primary, #3b82f6); color: var(--dsw-alias-label-primary-foreground, #ffffff); }',
-      '.slim-cm-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 88%, #000000); }',
+      '.slim-cm-btn-primary { border-color: transparent; background: var(--dsw-alias-brand-primary, #2563eb); color: var(--dsw-alias-label-primary-foreground, #ffffff); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 88%, #000000); } }',
+      '.slim-cm-btn-commit { min-width: 148px; }',
+      '.slim-cm-btn-commit[data-commit-state="processing"] { opacity: 0.92; cursor: wait; }',
+      '.slim-cm-btn-commit[data-commit-state="done"] { opacity: 1; background: var(--dsw-alias-state-success-primary, #10b981); color: #ffffff; cursor: default; }',
+      '.slim-cm-btn-spinner { width: 13px; height: 13px; flex: none; box-sizing: border-box; border: 1.75px solid rgba(255, 255, 255, 0.34); border-top-color: currentColor; border-radius: 50%; animation: slim-cm-spin 720ms linear infinite; }',
+      '.slim-cm-btn-check { width: 14px; height: 14px; flex: none; animation: slim-cm-check-pop 200ms var(--slim-ease-out); }',
       '.slim-cm-btn-sm { min-height: 26px; padding: 0 10px; font-size: 12px; }',
-      '@media (max-width: 680px) { .slim-cm-diff-grid { grid-template-columns: 1fr; } .slim-cm-preview-head, .slim-cm-preview-summary { grid-template-columns: 36px 1fr 70px 70px 76px 24px; padding: 9px 8px; } }',
-      '.slim-cm-dialog .slim-cv-button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12, 12px/1 system-ui); cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }',
-      '.slim-cm-dialog .slim-cv-button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
-      '.slim-cm-dialog .slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: block; }',
-      '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary, #10b981); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 8%, transparent); }',
-      '.slim-cm-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 11%, transparent); color: var(--dsw-alias-brand-primary, #3b82f6); }',
+      '.slim-cm-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 11%, transparent); color: var(--dsw-alias-brand-primary, #2563eb); }',
       '.slim-cm-badge[data-tone="error"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 11%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); }',
       '.slim-cm-btn-danger { color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 34%, transparent); }',
-      '.slim-cm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent); } }',
       '.slim-cm-details { margin-top: 8px; border-top: 0.5px dashed var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); padding-top: 8px; }',
-      '.slim-cm-details > summary { cursor: pointer; font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-brand-primary, #3b82f6); user-select: none; }',
+      '.slim-cm-details > summary { cursor: pointer; font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-brand-primary, #2563eb); user-select: none; }',
       '.slim-cm-details-list { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }',
       '.slim-cm-details-label { font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); font-weight: 600; color: var(--dsw-alias-label-secondary); margin-bottom: 4px; }',
-      '.slim-cm-details-pre { margin: 0; padding: 8px 10px; border-radius: var(--dsw-radius-sm, 6px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 11.5px/1.5 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-primary); max-height: 200px; overflow-y: auto; user-select: text; }',
+      '.slim-cm-details-pre { margin: 0; padding: 8px 10px; border-radius: var(--dsw-radius-sm, 6px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 11.5px/1.5 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-primary); max-height: 200px; overflow-y: auto; overscroll-behavior: contain; user-select: text; }',
+      '@media (max-width: 680px) { .slim-cm-kpi-strip { grid-template-columns: 1fr; } .slim-cm-diff-grid { grid-template-columns: 1fr; } .slim-cm-preview-head, .slim-cm-preview-summary { grid-template-columns: 32px 1fr 68px 68px 80px 22px; padding: 9px 8px; } }',
       '@media (max-height: 640px) { .slim-cm-backdrop { padding: 10px; } .slim-cm-dialog { max-height: calc(100vh - 20px); } .slim-cm-header { padding: 12px 16px 10px; } .slim-cm-body { padding: 10px 16px; gap: 10px; } .slim-cm-footer { padding: 10px 16px; } .slim-cm-diff-content { max-height: 150px; } }',
-      '@media (prefers-reduced-motion: reduce) { .slim-cm-backdrop, .slim-cm-dialog { animation: none; } .slim-cm-tick-stem, .slim-cm-tick-band, .slim-cm-progress-fill, .slim-cm-btn { transition: none; } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cm-backdrop, .slim-cm-dialog, .slim-cm-progress-fill[data-indeterminate="true"], .slim-cm-btn-check, .slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cm-backdrop, .slim-cm-dialog, .slim-cm-tick-stem, .slim-cm-tick-band, .slim-cm-tick-crown, .slim-cm-segbar-seg, .slim-cm-progress-fill, .slim-cm-progress-row, .slim-cm-accordion, .slim-cm-btn, .slim-cm-close, .slim-cm-dialog .slim-cv-chevron, .slim-cm-dialog .slim-cv-button { transition: none; } .slim-cm-progress-fill[data-indeterminate="true"] { width: 100%; opacity: 0.4; } }',
     ].join('\n')
 
     const COMPACT_DOCK_STYLES = [
-      '.slim-cm-dock-pill { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 3px 8px 3px 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 32%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 9%, var(--dsw-alias-bg-layer-1, #ffffff)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-dock-pill { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); display: inline-flex; align-items: center; gap: 7px; height: 28px; box-sizing: border-box; max-width: 100%; padding: 0 6px 0 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1 system-ui); font-variant-numeric: tabular-nums; animation: slim-dock-in 180ms var(--slim-ease-out); }',
+      '.slim-cm-dock-pill[data-tone="ready"] { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 34%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); }',
+      '.slim-cm-dock-pill[data-tone="warn"] { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 7%, var(--dsw-alias-bg-layer-1, #ffffff)); }',
+      '@keyframes slim-dock-in { from { opacity: 0; transform: translateY(3px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '@keyframes slim-dock-spin { to { transform: rotate(360deg); } }',
+      '@keyframes slim-dock-indet { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }',
+      '.slim-cm-dock-spinner { width: 11px; height: 11px; flex: none; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 28%, transparent); border-top-color: var(--dsw-alias-brand-primary, #2563eb); border-radius: 50%; animation: slim-dock-spin 720ms linear infinite; }',
+      '.slim-cm-dock-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--dsw-alias-state-success-primary, #10b981); }',
+      '.slim-cm-dock-dot[data-tone="warn"] { background: var(--dsw-alias-state-warn-primary, #d97706); }',
       '.slim-cm-dock-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-      '.slim-cm-dock-btn { flex: none; padding: 2px 8px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 40%, transparent); background: var(--dsw-alias-brand-primary, #3b82f6); color: var(--dsw-alias-label-primary-foreground, #ffffff); font-size: 11px; line-height: 1.4; cursor: pointer; }',
-      '.slim-cm-dock-btn:hover { opacity: 0.9; }',
-      '.slim-cm-dock-btn-ghost { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2, rgba(128,128,128,0.3)); }',
-      '.slim-cm-dock-btn-ghost:hover { color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); }',
+      '.slim-cm-dock-bar { position: relative; width: 42px; height: 4px; flex: none; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 18%, transparent); overflow: hidden; }',
+      '.slim-cm-dock-bar-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2563eb); transition: width 220ms var(--slim-ease-out); }',
+      '.slim-cm-dock-bar-fill[data-indeterminate="true"] { width: 42%; animation: slim-dock-indet 1.25s cubic-bezier(0.77, 0, 0.175, 1) infinite; transition: none; }',
+      '.slim-cm-dock-btn { flex: none; height: 20px; padding: 0 8px; border-radius: 999px; border: 0.5px solid transparent; background: var(--dsw-alias-brand-primary, #2563eb); color: var(--dsw-alias-label-primary-foreground, #ffffff); font-size: 11px; font-weight: 500; line-height: 1; cursor: pointer; transition: opacity 130ms var(--slim-ease-out), transform 110ms var(--slim-ease-out); }',
+      '.slim-cm-dock-btn:active { transform: scale(0.96); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dock-btn:hover { opacity: 0.9; } }',
+      '.slim-cm-dock-btn-ghost { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); }',
+      '@media (hover: hover) and (pointer: fine) { .slim-cm-dock-btn-ghost:hover { opacity: 1; color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); } }',
+      '@media (prefers-reduced-motion: reduce) { .slim-cm-dock-pill, .slim-cm-dock-bar-fill[data-indeterminate="true"] { animation: none; } .slim-cm-dock-bar-fill, .slim-cm-dock-btn { transition: none; } .slim-cm-dock-bar-fill[data-indeterminate="true"] { width: 100%; opacity: 0.4; } }',
     ].join('\n')
 
     const ZH = {
@@ -356,7 +459,11 @@ window.__ModuleLoader__.load({
       'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Slim 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
       'settings.delayLabel': '延迟一轮再压缩',
-      'settings.delayDesc': '开启后，始终多保留最近 1 个已结束有效轮次的完整工具过程，直到下一有效轮次结束后再后台压缩它。手动执行 /compact 不受影响。',
+      'settings.delayTagOn': '延迟一轮',
+      'settings.delayTagOff': '即时压缩',
+      'settings.delayDescOn': '保留最近一轮的完整工具过程，等下一轮结束后再进行后台压缩。',
+      'settings.delayDescOff': '每轮对话结束后，立即在后台更新补充记忆。',
+      'settings.delayNote': '手动 /compact 主动压缩不受此设置影响。',
       'settings.loading': '正在读取 Slim 设置…',
       'settings.loadError': '读取 Slim 设置失败，当前显示默认值。',
       'settings.saveError': '保存 Slim 设置失败，请稍后重试。',
@@ -464,7 +571,11 @@ window.__ModuleLoader__.load({
       'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Slim preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
       'settings.delayLabel': 'Delay compression by one turn',
-      'settings.delayDesc': 'Keep the most recent completed effective turn intact in full until the next effective turn finishes, then compress it in the background. Manual /compact is unaffected.',
+      'settings.delayTagOn': '1-turn delay',
+      'settings.delayTagOff': 'Immediate',
+      'settings.delayDescOn': 'Keep the most recent completed turn’s full tool trace intact, then compress it in the background after the next turn finishes.',
+      'settings.delayDescOff': 'Update automatic working memory in the background immediately after each completed turn.',
+      'settings.delayNote': 'Manual /compact active compaction is unaffected by this setting.',
       'settings.loading': 'Loading Slim settings…',
       'settings.loadError': 'Could not load Slim settings; showing defaults.',
       'settings.saveError': 'Could not save Slim settings. Please try again.',
@@ -687,6 +798,86 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function prefersReducedMotion() {
+      try {
+        return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      } catch {
+        return false
+      }
+    }
+
+    function AnimatedNumber({ value, format = formatNumber, duration = 200 }) {
+      const target = Number.isFinite(value) ? Number(value) : 0
+      const [display, setDisplay] = React.useState(target)
+      const currentRef = React.useRef(target)
+
+      React.useEffect(() => {
+        if (!Number.isFinite(target)) return undefined
+        const from = currentRef.current
+        if (from === target || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+          currentRef.current = target
+          setDisplay(target)
+          return undefined
+        }
+        let rafId = null
+        let startTs = null
+        function step(ts) {
+          if (startTs === null) startTs = ts
+          const t = Math.min(1, (ts - startTs) / duration)
+          const eased = 1 - Math.pow(1 - t, 3)
+          const next = Math.round(from + (target - from) * eased)
+          currentRef.current = next
+          setDisplay(next)
+          if (t < 1) {
+            rafId = requestAnimationFrame(step)
+          } else {
+            currentRef.current = target
+            setDisplay(target)
+          }
+        }
+        rafId = requestAnimationFrame(step)
+        return () => {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+        }
+      }, [target, duration])
+
+      return format(display)
+    }
+
+    function TaskStatusIcon({ status, stale }) {
+      if (stale) {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M8 2.2L14.2 13H1.8L8 2.2Z', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.4, strokeLinejoin: 'round' }),
+          h('path', { d: 'M8 6.2v3.3M8 11.4h.01', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        )
+      }
+      if (status === 'running') {
+        return h('span', { className: 'slim-cm-ring-spinner', 'aria-hidden': 'true' })
+      }
+      if (status === 'success') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.5, fill: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 14%, transparent)', stroke: 'var(--dsw-alias-state-success-primary, #10b981)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.2 8.2l1.9 1.9 3.8-4', stroke: 'var(--dsw-alias-state-success-primary, #10b981)', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        )
+      }
+      if (status === 'failed') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.5, fill: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 12%, transparent)', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4', stroke: 'var(--dsw-alias-state-error-primary, #dc2626)', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        )
+      }
+      if (status === 'cancelled') {
+        return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          h('circle', { cx: 8, cy: 8, r: 6.2, stroke: 'var(--dsw-alias-label-tertiary, #94a3b8)', strokeWidth: 1.3 }),
+          h('path', { d: 'M5.5 8h5', stroke: 'var(--dsw-alias-label-tertiary, #94a3b8)', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        )
+      }
+      return h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('circle', { cx: 8, cy: 8, r: 5.8, stroke: 'var(--dsw-alias-border-l2, #94a3b8)', strokeWidth: 1.3, strokeDasharray: '2.5 2.5' }),
+      )
+    }
+
     function readDismissedLocal(sessionId) {
       try {
         const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('slim:dismissed:' + sessionId) : null
@@ -871,7 +1062,14 @@ window.__ModuleLoader__.load({
         const [hoveredIdx, setHoveredIdx] = React.useState(null)
         const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
         const [dense, setDense] = React.useState(false)
-        const [committing, setCommitting] = React.useState(false)
+        const [commitPhase, setCommitPhase] = React.useState('idle') // 'idle' | 'processing' | 'done'
+        const [closing, setClosing] = React.useState(false)
+        const closeTimersRef = React.useRef([])
+
+        React.useEffect(() => () => {
+          for (const id of closeTimersRef.current) clearTimeout(id)
+          closeTimersRef.current = []
+        }, [])
 
         const setTasks = React.useCallback((updater) => {
           setCompactState(sessionId, prev => ({
@@ -886,7 +1084,8 @@ window.__ModuleLoader__.load({
           setLoading(true)
           setHoveredIdx(null)
           setDragState(null)
-          setCommitting(false)
+          setCommitPhase('idle')
+          setClosing(false)
 
           const controller = new AbortController()
           let active = true
@@ -949,8 +1148,7 @@ window.__ModuleLoader__.load({
                 }
               })
             } catch {
-              // Ignore transient polling errors while preview is open; keep refreshingPreview gate
-              // until a live snapshot confirms validity so stale cached content is never flashed.
+              // Keep refreshingPreview gate until a live snapshot confirms validity so stale cached content is never flashed.
             } finally {
               if (!stopped) timer = setTimeout(refreshLive, 2500)
             }
@@ -977,14 +1175,15 @@ window.__ModuleLoader__.load({
           }
         }, [dragState, setTasks])
 
-        // Ordinary close / backdrop click / Escape: minimize if generating or previewing (never discard generated results!)
         const handleMinimizeOrClose = React.useCallback(() => {
+          if (commitPhase !== 'idle') return
           minimizeCompactDialog(sessionId)
-        }, [sessionId])
+        }, [sessionId, commitPhase])
 
         const handleDiscardAll = React.useCallback(() => {
+          if (commitPhase !== 'idle') return
           discardCompactDialog(sessionId)
-        }, [sessionId])
+        }, [sessionId, commitPhase])
 
         React.useEffect(() => {
           if (!open) return undefined
@@ -1036,11 +1235,17 @@ window.__ModuleLoader__.load({
 
         const describedTasks = tasks.map((task, idx) => ({
           task,
+          idx,
           color: GROUP_COLORS[idx % GROUP_COLORS.length],
           info: describeTask(task),
         })).filter(entry => entry.info !== null)
 
+        const totalVisibleContextTokens = items.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
+          + (ruler?.hasMemory ? (ruler.memoryEstimatedTokens ?? 0) : 0)
         const totalSelectedTokens = describedTasks.reduce((sum, e) => sum + e.info.tokens, 0)
+        const selectedSharePercent = totalVisibleContextTokens > 0
+          ? Math.min(100, Math.round((totalSelectedTokens / totalVisibleContextTokens) * 100))
+          : 0
 
         async function startGeneration() {
           if (describedTasks.length === 0) return
@@ -1051,7 +1256,6 @@ window.__ModuleLoader__.load({
             phase: 'generating',
           }))
           try {
-            // Send exact selected itemIds; backend derives full vs partial strictly against live closed rounds.
             const groupsPayload = describedTasks.map((entry, idx) => ({
               id: entry.task.id || ('group-' + (idx + 1)),
               itemIds: entry.info.itemIds,
@@ -1118,8 +1322,8 @@ window.__ModuleLoader__.load({
             const g = (preview?.groups ?? []).find(item => item.id === id)
             return g && g.status === 'success' && !g.stale
           })
-          if (!previewId || committableIds.length === 0 || committing) return
-          setCommitting(true)
+          if (!previewId || committableIds.length === 0 || commitPhase !== 'idle') return
+          setCommitPhase('processing')
           setCompactState(sessionId, prev => ({ ...prev, commitError: null }))
           try {
             const res = await ctx.connection.rpc.call('/dsh-slim', 'compactCommit', {
@@ -1130,11 +1334,24 @@ window.__ModuleLoader__.load({
             if (!res?.ok) {
               throw new Error(res?.error?.message || '替换失败，请重试')
             }
-            setCompactState(sessionId, createEmptyCompactState())
+            setCommitPhase('done')
+            const reduced = prefersReducedMotion()
+            const holdMs = reduced ? 120 : 480
+            const fadeMs = reduced ? 0 : 160
+            const t1 = setTimeout(() => {
+              setClosing(true)
+              const t2 = setTimeout(() => {
+                setCompactState(sessionId, createEmptyCompactState())
+                setCommitPhase('idle')
+                setClosing(false)
+              }, fadeMs)
+              closeTimersRef.current.push(t2)
+            }, holdMs)
+            closeTimersRef.current.push(t1)
           } catch (err) {
+            setCommitPhase('idle')
+            setClosing(false)
             setCompactState(sessionId, prev => ({ ...prev, commitError: errorText(err) }))
-          } finally {
-            setCommitting(false)
           }
         }
 
@@ -1162,10 +1379,22 @@ window.__ModuleLoader__.load({
         const previewGroups = preview?.groups ?? []
         const succeededGroups = previewGroups.filter(g => g.status === 'success' && !g.stale)
         const checkedGroups = succeededGroups.filter(g => checkedIds.has(g.id))
+        const totalBeforeSelected = checkedGroups.reduce((sum, g) => sum + (g.beforeTokens ?? 0), 0)
+        const totalAfterSelected = checkedGroups.reduce((sum, g) => sum + (g.afterTokens ?? 0), 0)
         const totalSavedSelected = checkedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
+        const totalNetPercent = totalBeforeSelected > 0
+          ? Math.round((Math.abs(totalSavedSelected) / totalBeforeSelected) * 100)
+          : 0
+        const netTone = totalSavedSelected > 0 ? 'saved' : totalSavedSelected < 0 ? 'warn' : 'neutral'
+
+        const completedCount = preview?.completedCount ?? 0
+        const totalCount = Math.max(1, preview?.totalCount ?? (previewGroups.length || 1))
+        const isProgressIndeterminate = completedCount === 0 || totalCount <= 1
+        const exactProgressPct = Math.round((completedCount / totalCount) * 100)
 
         const modalNode = h('div', {
           className: 'slim-cm-backdrop',
+          'data-closing': closing ? 'true' : 'false',
           role: 'presentation',
           onClick: e => { if (e.target === e.currentTarget) handleMinimizeOrClose() },
         },
@@ -1177,13 +1406,14 @@ window.__ModuleLoader__.load({
           'aria-label': headerTitle,
         },
         h('div', { className: 'slim-cm-header' },
-          h('div', null,
+          h('div', { className: 'slim-cm-header-text' },
             h('h2', { className: 'slim-cm-title' }, headerTitle),
             h('p', { className: 'slim-cm-subtitle' }, headerSubtitle),
           ),
           h('button', {
             type: 'button',
             className: 'slim-cm-close',
+            disabled: commitPhase !== 'idle',
             'aria-label': phase === 'select' ? '关闭' : '暂时收起',
             title: phase === 'select' ? '关闭' : '暂时收起（保留当前进度/预览）',
             onClick: handleMinimizeOrClose,
@@ -1230,7 +1460,10 @@ window.__ModuleLoader__.load({
                     '单轮对话',
                   ),
                   h('span', { className: 'slim-cm-legend-item' },
-                    h('span', { className: 'slim-cm-legend-tick-summary', 'aria-hidden': 'true' }),
+                    h('span', { className: 'slim-cm-legend-summary-icon', 'aria-hidden': 'true' },
+                      h('span', { className: 'slim-cm-legend-summary-dot' }),
+                      h('span', { className: 'slim-cm-legend-tick-summary' }),
+                    ),
                     '已有摘要',
                   ),
                 ),
@@ -1248,7 +1481,7 @@ window.__ModuleLoader__.load({
                     : hoveredItem
                       ? h('div', { className: 'slim-cm-tooltip' },
                           h('div', { className: 'slim-cm-tooltip-head' },
-                            hoveredItem.label,
+                            h('span', null, hoveredItem.label),
                             hoveredItem.kind === 'summary'
                               ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
                                   hoveredItem.generation > 1 ? '已有摘要 · 第 ' + hoveredItem.generation + ' 代' : '已有摘要')
@@ -1272,15 +1505,16 @@ window.__ModuleLoader__.load({
                       const assigned = tickAssignment.get(idx)
                       const isDragging = dragState && idx >= dragLo && idx <= dragHi
                       const isSelected = Boolean(assigned)
-                      const joinLeft = assigned
-                        ? idx > assigned.task.startIdx
-                        : isDragging && idx > dragLo
-                      const joinRight = assigned
-                        ? idx < assigned.task.endIdx
-                        : isDragging && idx < dragHi
-                      const bandBg = isDragging
-                        ? 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 18%, transparent)'
-                        : assigned ? assigned.color.tint : 'transparent'
+                      let bandPos = null
+                      if (isDragging) {
+                        bandPos = dragLo === dragHi ? 'single'
+                          : idx === dragLo ? 'start'
+                            : idx === dragHi ? 'end' : 'middle'
+                      } else if (assigned) {
+                        bandPos = assigned.task.startIdx === assigned.task.endIdx ? 'single'
+                          : idx === assigned.task.startIdx ? 'start'
+                            : idx === assigned.task.endIdx ? 'end' : 'middle'
+                      }
                       const cellStyle = {
                         minWidth: tickWidth + 'px',
                         ...(assigned ? { '--slim-group-accent': assigned.color.accent } : {}),
@@ -1308,12 +1542,10 @@ window.__ModuleLoader__.load({
                           setDragState(prev => prev ? { ...prev, currentIdx: idx } : null)
                         },
                       },
-                      (isSelected || isDragging)
+                      bandPos
                         ? h('div', {
                             className: 'slim-cm-tick-band',
-                            style: { background: bandBg },
-                            'data-join-left': joinLeft ? 'true' : 'false',
-                            'data-join-right': joinRight ? 'true' : 'false',
+                            'data-pos': bandPos,
                           })
                         : null,
                       item.kind === 'summary'
@@ -1328,31 +1560,61 @@ window.__ModuleLoader__.load({
                   ),
                 ),
               ),
+              // Storage-style segmented token proportion bar (honest current visible context share)
+              h('div', { className: 'slim-cm-segbar-card' },
+                h('div', { className: 'slim-cm-segbar-head' },
+                  h('span', null,
+                    '当前可见上下文约 ',
+                    h('span', { className: 'slim-cm-segbar-strong' }, formatNumber(totalVisibleContextTokens)),
+                    ' tokens（估算）',
+                  ),
+                  h('span', null,
+                    describedTasks.length > 0
+                      ? h(React.Fragment, null,
+                          '已选约 ',
+                          h('span', { className: 'slim-cm-segbar-strong' }, h(AnimatedNumber, { value: totalSelectedTokens })),
+                          ' tokens（占 ',
+                          h(AnimatedNumber, { value: selectedSharePercent, format: v => v + '%' }),
+                          '）',
+                        )
+                      : '点击或拖选刻度以查看占比',
+                  ),
+                ),
+                h('div', { className: 'slim-cm-segbar-track', 'aria-hidden': 'true' },
+                  describedTasks.map(({ task, idx, color, info }) => {
+                    const pct = totalVisibleContextTokens > 0
+                      ? Math.max(0.5, (info.tokens / totalVisibleContextTokens) * 100)
+                      : 0
+                    return h('div', {
+                      key: task.id,
+                      className: 'slim-cm-segbar-seg',
+                      style: { width: pct + '%', '--slim-group-accent': color.accent },
+                      title: '#' + (idx + 1) + ' ' + info.rangeLabel + ' · 约 ' + formatNumber(info.tokens) + ' tokens',
+                    })
+                  }),
+                ),
+              ),
               h('div', { className: 'slim-cm-tasks-section' },
                 h('div', { className: 'slim-cm-tasks-head' },
                   h('span', null, describedTasks.length > 0
                     ? '已选压缩任务（将生成 ' + describedTasks.length + ' 份独立摘要）'
                     : '尚未选择任何轮次'),
-                  describedTasks.length > 0
-                    ? h('span', null, '压缩前预估占用约 ' + formatNumber(totalSelectedTokens) + ' tokens')
-                    : null,
                 ),
                 describedTasks.length > 0
                   ? h('div', { className: 'slim-cm-tasks-list' },
-                      describedTasks.map(({ task, color, info }, idx) =>
+                      describedTasks.map(({ task, idx, color, info }) =>
                         h('span', {
                           key: task.id,
                           className: 'slim-cm-task-chip',
                           style: { '--slim-group-accent': color.accent },
                         },
-                        h('span', { className: 'slim-cm-task-dot', 'aria-hidden': 'true' }),
-                        h('strong', null, '任务 ' + (idx + 1)),
-                        h('span', null, info.rangeLabel),
+                        h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                        h('strong', null, info.rangeLabel),
                         h('span', { className: 'slim-cm-task-meta' }, info.typeLabel + ' · ~' + formatNumber(info.tokens)),
                         h('button', {
                           type: 'button',
                           className: 'slim-cm-task-remove',
-                          'aria-label': '移除任务 ' + (idx + 1),
+                          'aria-label': '移除任务 #' + (idx + 1),
                           onClick: () => setTasks(prev => prev.filter(t => t.id !== task.id)),
                         }, '×')),
                       ),
@@ -1365,27 +1627,48 @@ window.__ModuleLoader__.load({
           phase === 'generating' && preview
             ? h('div', { className: 'slim-cm-progress-wrap' },
                 h('div', { className: 'slim-cm-tasks-head' },
-                  h('span', null, '正在生成摘要（已完成 ' + preview.completedCount + ' / ' + preview.totalCount + '）'),
-                  h('span', null, Math.round((preview.completedCount / Math.max(1, preview.totalCount)) * 100) + '%'),
+                  h('span', null, '正在生成摘要（已完成 ' + completedCount + ' / ' + totalCount + '）'),
+                  h('span', null, isProgressIndeterminate ? '生成中…' : exactProgressPct + '%'),
                 ),
-                h('div', { className: 'slim-cm-progress-bar', role: 'progressbar', 'aria-valuenow': preview.completedCount, 'aria-valuemax': preview.totalCount },
-                  h('div', {
-                    className: 'slim-cm-progress-fill',
-                    style: { width: Math.max(6, Math.round((preview.completedCount / Math.max(1, preview.totalCount)) * 100)) + '%' },
-                  }),
-                ),
+                h('div', {
+                  className: 'slim-cm-progress-bar',
+                  role: 'progressbar',
+                  'aria-valuenow': isProgressIndeterminate ? undefined : completedCount,
+                  'aria-valuemax': totalCount,
+                },
+                h('div', {
+                  className: 'slim-cm-progress-fill',
+                  'data-indeterminate': isProgressIndeterminate ? 'true' : 'false',
+                  style: isProgressIndeterminate ? undefined : { width: exactProgressPct + '%' },
+                })),
                 h('div', { className: 'slim-cm-progress-rows' },
-                  previewGroups.map(g => {
-                    const statusText = g.status === 'running' ? '生成中…'
-                      : g.stale ? '已过期：' + (g.staleReason || '历史已变化')
-                        : g.status === 'success' ? '已完成（~' + formatNumber(g.afterTokens) + ' tokens）'
+                  previewGroups.map((g, idx) => {
+                    const color = GROUP_COLORS[idx % GROUP_COLORS.length]
+                    const statusText = g.stale ? '已过期：' + (g.staleReason || '历史已变化')
+                      : g.status === 'running' ? '生成中…'
+                        : g.status === 'success' ? '已完成 · ~' + formatNumber(g.afterTokens) + ' tokens'
                           : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
                             : g.status === 'cancelled' ? '已取消' : '等待中'
-                    const badgeStatus = g.stale ? 'failed' : g.status === 'running' ? 'compressing' : g.status === 'pending' ? 'waiting' : g.status
-                    return h('div', { key: g.id, className: 'slim-cm-progress-row' },
-                      h('span', null, h('strong', null, g.label), g.stale || g.beforeTokens == null ? ' · 已失效' : ' · 压缩前约 ' + formatNumber(g.beforeTokens) + ' tokens'),
-                      h(StatusPill, { status: badgeStatus, t: k => k.startsWith('status.') ? statusText : k }),
-                    )
+                    const statusTone = g.stale || g.status === 'failed' ? 'error'
+                      : g.status === 'running' ? 'running'
+                        : g.status === 'success' ? 'success' : 'pending'
+                    return h('div', {
+                      key: g.id,
+                      className: 'slim-cm-progress-row',
+                      'data-state': g.stale ? 'stale' : g.status,
+                      style: { '--slim-group-accent': color.accent },
+                    },
+                    h('div', { className: 'slim-cm-progress-left' },
+                      h('span', { className: 'slim-cm-task-icon-slot' }, h(TaskStatusIcon, { status: g.status, stale: g.stale })),
+                      h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                      h('span', null,
+                        h('strong', null, '第 ' + g.label + ' 轮'),
+                        g.stale || g.beforeTokens == null
+                          ? ' · 已失效'
+                          : ' · 压缩前约 ' + formatNumber(g.beforeTokens) + ' tokens',
+                      ),
+                    ),
+                    h('span', { className: 'slim-cm-progress-status', 'data-tone': statusTone }, statusText))
                   }),
                 ),
               )
@@ -1398,21 +1681,53 @@ window.__ModuleLoader__.load({
           phase === 'preview' && !refreshingPreview && preview
             ? h(React.Fragment, null,
               commitError ? h('div', { className: 'slim-cv-error', role: 'alert' }, commitError) : null,
+              // Compact 3-column KPI summary strip for currently checked groups
+              h('div', { className: 'slim-cm-kpi-strip' },
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换前估算'),
+                  h('div', { className: 'slim-cm-kpi-value' },
+                    checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalBeforeSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
+                ),
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换后估算'),
+                  h('div', { className: 'slim-cm-kpi-value' },
+                    checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalAfterSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
+                ),
+                h('div', { className: 'slim-cm-kpi-card' },
+                  h('span', { className: 'slim-cm-kpi-label' }, '预计净变化'),
+                  h('div', { className: 'slim-cm-kpi-value', 'data-tone': checkedGroups.length > 0 ? netTone : 'neutral' },
+                    checkedGroups.length === 0
+                      ? '未勾选'
+                      : totalSavedSelected > 0
+                        ? h(React.Fragment, null,
+                            '节省 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                            h('span', { className: 'slim-cm-kpi-sub' }, '-', h(AnimatedNumber, { value: totalSavedSelected })),
+                          )
+                        : totalSavedSelected === 0
+                          ? h(React.Fragment, null, '持平 0%', h('span', { className: 'slim-cm-kpi-sub' }, '0'))
+                          : h(React.Fragment, null,
+                              '增加 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                              h('span', { className: 'slim-cm-kpi-sub' }, '+', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) })),
+                            ),
+                  ),
+                ),
+              ),
               h('div', { className: 'slim-cm-preview-table' },
                 h('div', { className: 'slim-cm-preview-head' },
                   h('span', null, '替换'),
                   h('span', null, '轮次'),
                   h('span', { style: { textAlign: 'right' } }, '压缩前(估)'),
                   h('span', { style: { textAlign: 'right' } }, '压缩后(估)'),
-                  h('span', { style: { textAlign: 'right' } }, '节省'),
+                  h('span', { style: { textAlign: 'right' } }, '变化'),
                   h('span', null),
                 ),
-                previewGroups.map(g => {
+                previewGroups.map((g, idx) => {
+                  const color = GROUP_COLORS[idx % GROUP_COLORS.length]
                   const isSuccess = g.status === 'success' && !g.stale
                   const isChecked = isSuccess && checkedIds.has(g.id)
                   const isExpanded = expandedIds.has(g.id)
                   let deltaText = '—'
-                  let deltaTone = 'saved'
+                  let deltaTone = 'neutral'
                   if (g.stale) {
                     deltaText = '已过期'
                     deltaTone = 'error'
@@ -1420,67 +1735,80 @@ window.__ModuleLoader__.load({
                     deltaText = '失败'
                     deltaTone = 'error'
                   } else if (g.savedTokens > 0) {
-                    deltaText = g.savedPercent + '%'
+                    deltaText = '节省 ' + Math.abs(g.savedPercent ?? 0) + '%'
                     deltaTone = 'saved'
                   } else if (g.savedTokens === 0) {
-                    deltaText = '0%'
-                    deltaTone = 'warn'
+                    deltaText = '持平 0%'
+                    deltaTone = 'neutral'
                   } else {
-                    deltaText = g.savedPercent + '%'
+                    deltaText = '增加 ' + Math.abs(g.savedPercent ?? 0) + '%'
                     deltaTone = 'warn'
                   }
                   const scopeBadge = g.stale ? null : (g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null)
-                  const beforeDetails = Array.isArray(g.beforeDetails) ? g.beforeDetails : []
+                  const beforeDetails = !g.stale && Array.isArray(g.beforeDetails) ? g.beforeDetails : []
                   const totalDetailChars = beforeDetails.reduce((sum, d) => sum + (d.chars || d.content?.length || 0), 0)
-                  return h('div', { key: g.id, className: 'slim-cm-preview-row' },
-                    h('div', {
-                      className: 'slim-cm-preview-summary',
-                      onClick: () => setCompactState(sessionId, prev => {
-                        const next = new Set(prev.expandedIds)
-                        if (next.has(g.id)) next.delete(g.id)
-                        else next.add(g.id)
-                        return { ...prev, expandedIds: next }
-                      }),
-                    },
-                    h('input', {
-                      type: 'checkbox',
-                      className: 'slim-cm-checkbox',
-                      checked: isChecked,
-                      disabled: !isSuccess,
-                      'aria-label': '替换 ' + g.label,
-                      onClick: e => e.stopPropagation(),
-                      onChange: e => {
-                        const checked = e.target.checked
-                        setCompactState(sessionId, prev => {
-                          const nextChecked = new Set(prev.checkedIds)
-                          if (checked) nextChecked.add(g.id)
-                          else nextChecked.delete(g.id)
-                          const nextToggled = new Set(prev.userToggledIds)
-                          nextToggled.add(g.id)
-                          return { ...prev, checkedIds: nextChecked, userToggledIds: nextToggled }
-                        })
-                      },
+                  return h('div', {
+                    key: g.id,
+                    className: 'slim-cm-preview-row',
+                    style: { '--slim-group-accent': color.accent },
+                  },
+                  h('div', {
+                    className: 'slim-cm-preview-summary',
+                    onClick: () => setCompactState(sessionId, prev => {
+                      const next = new Set(prev.expandedIds)
+                      if (next.has(g.id)) next.delete(g.id)
+                      else next.add(g.id)
+                      return { ...prev, expandedIds: next }
                     }),
-                    h('div', null,
-                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                        h('strong', null, '第 ' + g.label + ' 轮'),
-                        g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已过期') : null,
-                        scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
-                      ),
-                      g.stale
-                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || '历史已变化，无法替换')
-                        : !isSuccess
-                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
-                          : g.uncheckedReason
-                            ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
-                            : null,
+                  },
+                  h('input', {
+                    type: 'checkbox',
+                    className: 'slim-cm-checkbox',
+                    checked: isChecked,
+                    disabled: !isSuccess || commitPhase !== 'idle',
+                    'aria-label': '替换 ' + g.label,
+                    onClick: e => e.stopPropagation(),
+                    onChange: e => {
+                      const checked = e.target.checked
+                      setCompactState(sessionId, prev => {
+                        const nextChecked = new Set(prev.checkedIds)
+                        if (checked) nextChecked.add(g.id)
+                        else nextChecked.delete(g.id)
+                        const nextToggled = new Set(prev.userToggledIds)
+                        nextToggled.add(g.id)
+                        return { ...prev, checkedIds: nextChecked, userToggledIds: nextToggled }
+                      })
+                    },
+                  }),
+                  h('div', null,
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                      h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
+                      h('strong', null, '第 ' + g.label + ' 轮'),
+                      g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已过期') : null,
+                      scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
                     ),
-                    h('span', { className: 'slim-cm-num' }, g.stale || g.beforeTokens == null ? '—' : '~' + formatNumber(g.beforeTokens)),
-                    h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
-                    h('span', { className: 'slim-cm-delta', 'data-tone': deltaTone }, deltaText),
-                    h('span', { style: { display: 'inline-flex', justifyContent: 'center', transform: isExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 120ms ease' } }, h(Chevron))),
-                    isExpanded
-                      ? g.stale
+                    g.stale
+                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || '历史已变化，无法替换')
+                      : !isSuccess
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
+                        : g.uncheckedReason
+                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
+                          : null,
+                  ),
+                  h('span', { className: 'slim-cm-num' }, g.stale || g.beforeTokens == null ? '—' : '~' + formatNumber(g.beforeTokens)),
+                  h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
+                  h('span', { className: 'slim-cm-delta', 'data-tone': deltaTone }, deltaText),
+                  h('span', {
+                    style: {
+                      display: 'inline-flex',
+                      justifyContent: 'center',
+                      transform: isExpanded ? 'rotate(180deg)' : 'none',
+                      transition: 'transform 180ms cubic-bezier(0.23, 1, 0.32, 1)',
+                    },
+                  }, h(Chevron))),
+                  h('div', { className: 'slim-cm-accordion', 'data-open': isExpanded ? 'true' : 'false' },
+                    h('div', { className: 'slim-cm-accordion-inner' },
+                      g.stale
                         ? h('div', { className: 'slim-cm-diff' },
                             h('div', { className: 'slim-cm-diff-pane' },
                               h('div', { className: 'slim-cm-diff-pane-head' },
@@ -1532,9 +1860,9 @@ window.__ModuleLoader__.load({
                                   isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
                               ),
                             ),
-                          )
-                      : null,
-                  )
+                          ),
+                    ),
+                  ))
                 }),
               ),
             )
@@ -1545,7 +1873,11 @@ window.__ModuleLoader__.load({
             ? h(React.Fragment, null,
                 h('div', { className: 'slim-cm-footer-info' },
                   describedTasks.length > 0
-                    ? '已选 ' + describedTasks.length + ' 项任务 · 压缩前约 ' + formatNumber(totalSelectedTokens) + ' tokens（估算）'
+                    ? h(React.Fragment, null,
+                        '已选 ', describedTasks.length, ' 项任务 · 压缩前约 ',
+                        h(AnimatedNumber, { value: totalSelectedTokens }),
+                        ' tokens（估算）',
+                      )
                     : '请选择至少一个刻度或拖动选择区间',
                 ),
                 h('div', { className: 'slim-cm-footer-actions' },
@@ -1571,31 +1903,44 @@ window.__ModuleLoader__.load({
                     refreshingPreview
                       ? '正在校验当前历史，请稍候…'
                       : checkedGroups.length > 0
-                        ? '已勾选 ' + checkedGroups.length + ' / ' + succeededGroups.length + ' 项 · '
-                          + (totalSavedSelected >= 0
-                            ? '预计释放约 ' + formatNumber(totalSavedSelected) + ' tokens'
-                            : '预计增加约 ' + formatNumber(Math.abs(totalSavedSelected)) + ' tokens')
+                        ? h(React.Fragment, null,
+                            '已勾选 ', checkedGroups.length, ' / ', succeededGroups.length, ' 项 · ',
+                            totalSavedSelected >= 0
+                              ? h(React.Fragment, null, '预计释放约 ', h(AnimatedNumber, { value: totalSavedSelected }), ' tokens')
+                              : h(React.Fragment, null, '预计增加约 ', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) }), ' tokens'),
+                          )
                         : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
                   ),
                   h('div', { className: 'slim-cm-footer-actions' },
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn',
-                      disabled: committing,
+                      disabled: commitPhase !== 'idle',
                       onClick: handleMinimizeOrClose,
                     }, '暂时收起'),
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn slim-cm-btn-danger',
-                      disabled: committing,
+                      disabled: commitPhase !== 'idle',
                       onClick: handleDiscardAll,
                     }, '全部放弃'),
                     h('button', {
                       type: 'button',
-                      className: 'slim-cm-btn slim-cm-btn-primary',
-                      disabled: refreshingPreview || checkedGroups.length === 0 || committing,
+                      className: 'slim-cm-btn slim-cm-btn-primary slim-cm-btn-commit',
+                      'data-commit-state': commitPhase,
+                      disabled: refreshingPreview || checkedGroups.length === 0 || commitPhase !== 'idle',
                       onClick: () => void confirmCommit(),
-                    }, committing ? '正在替换…' : '替换已勾选内容'),
+                    },
+                    commitPhase === 'processing'
+                      ? h(React.Fragment, null, h('span', { className: 'slim-cm-btn-spinner', 'aria-hidden': 'true' }), '正在替换…')
+                      : commitPhase === 'done'
+                        ? h(React.Fragment, null,
+                            h('svg', { className: 'slim-cm-btn-check', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+                              h('path', { d: 'M3.2 8.4l3.1 3.1 6.5-6.6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                            ),
+                            '已替换',
+                          )
+                        : '替换已勾选内容'),
                   ),
                 ),
         )))
@@ -1689,13 +2034,32 @@ window.__ModuleLoader__.load({
 
         const preview = compactState.preview
         const isGenerating = compactState.phase === 'generating'
+        const completed = preview?.completedCount ?? 0
+        const total = Math.max(1, preview?.totalCount ?? 1)
+        const dockIndet = completed === 0 || total <= 1
+        const dockPct = Math.round((completed / total) * 100)
+        const groups = preview?.groups ?? []
+        const hasIssues = !isGenerating && groups.some(g => g.stale || g.status === 'failed')
+        const pillTone = isGenerating ? 'running' : hasIssues ? 'warn' : 'ready'
         const label = isGenerating
-          ? '主动压缩生成中（' + (preview?.completedCount ?? 0) + '/' + (preview?.totalCount ?? 0) + '）'
-          : '主动压缩预览待确认（' + (preview?.succeededCount ?? 0) + ' 项可用）'
+          ? '主动压缩中 ' + completed + '/' + total
+          : '预览待确认 · ' + (preview?.succeededCount ?? 0) + ' 项可用'
 
-        return h('span', { className: 'slim-cm-dock-pill', role: 'status' },
+        return h('span', { className: 'slim-cm-dock-pill', 'data-tone': pillTone, role: 'status' },
           h('style', null, COMPACT_DOCK_STYLES),
+          isGenerating
+            ? h('span', { className: 'slim-cm-dock-spinner', 'aria-hidden': 'true' })
+            : h('span', { className: 'slim-cm-dock-dot', 'data-tone': hasIssues ? 'warn' : 'ready', 'aria-hidden': 'true' }),
           h('span', { className: 'slim-cm-dock-text' }, label),
+          isGenerating
+            ? h('span', { className: 'slim-cm-dock-bar', 'aria-hidden': 'true' },
+                h('span', {
+                  className: 'slim-cm-dock-bar-fill',
+                  'data-indeterminate': dockIndet ? 'true' : 'false',
+                  style: dockIndet ? undefined : { width: dockPct + '%' },
+                }),
+              )
+            : null,
           h('button', {
             type: 'button',
             className: 'slim-cm-dock-btn',
@@ -1705,7 +2069,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'slim-cm-dock-btn slim-cm-dock-btn-ghost',
             onClick: () => discardCompactDialog(sessionId),
-          }, isGenerating ? '取消生成' : '放弃'),
+          }, isGenerating ? '取消' : '放弃'),
         )
       }
 
@@ -2396,8 +2760,20 @@ window.__ModuleLoader__.load({
             h('div', { className: 'slim-settings-card' },
               h('div', { className: 'slim-settings-row' },
                 h('div', { className: 'slim-settings-row-text' },
-                  h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
-                  h('div', { className: 'slim-settings-row-desc' }, t('settings.delayDesc')),
+                  h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
+                    h('span', {
+                      className: 'slim-settings-mode-tag',
+                      'data-active': settings.delayCompressionByOneTurn ? 'true' : 'false',
+                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayTagOn' : 'settings.delayTagOff')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' },
+                    h('span', {
+                      key: settings.delayCompressionByOneTurn ? 'delay-on' : 'delay-off',
+                      className: 'slim-settings-rule-live',
+                    }, t(settings.delayCompressionByOneTurn ? 'settings.delayDescOn' : 'settings.delayDescOff')),
+                  ),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.delayNote')),
                 ),
                 h(ToggleSwitch, {
                   checked: settings.delayCompressionByOneTurn,
