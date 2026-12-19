@@ -23,6 +23,17 @@ function recordKindOf(value) {
   return value === 'active' ? 'active' : 'auto'
 }
 
+function isHistoryRecordValid(record, digests, transcript) {
+  if (!record) return false
+  if (recordKindOf(record.kind) === 'active'
+    && typeof record.rangeDigest === 'string' && record.rangeDigest.length > 0
+    && Array.isArray(record.roundEndSeqs) && record.roundEndSeqs.length > 0
+    && transcript) {
+    return matchesRangeDigest(transcript, record.roundEndSeqs, record.rangeDigest)
+  }
+  return matchesDigest(digests, record.seq, record.historyDigest)
+}
+
 function recordKey(seq, kind = 'auto', recordId = null) {
   if (recordKindOf(kind) === 'active' && typeof recordId === 'string' && recordId.length > 0) {
     return `active-id:${recordId}`
@@ -76,6 +87,12 @@ function normalizeRecord(raw) {
   const status = raw.status
   const kind = recordKindOf(raw.kind ?? (raw.reason === 'active' ? 'active' : 'auto'))
   const recordId = typeof raw.recordId === 'string' && raw.recordId.length > 0 ? raw.recordId : null
+  const roundEndSeqs = Array.isArray(raw.roundEndSeqs)
+    && raw.roundEndSeqs.length > 0
+    && raw.roundEndSeqs.every(s => Number.isSafeInteger(s) && s >= 0)
+    ? [...raw.roundEndSeqs]
+    : null
+  const rangeDigest = typeof raw.rangeDigest === 'string' && raw.rangeDigest.length > 0 ? raw.rangeDigest : null
   return {
     kind,
     recordId,
@@ -83,6 +100,8 @@ function normalizeRecord(raw) {
     seq: raw.seq,
     startTurn: optionalInteger(raw.startTurn, 1),
     endTurn: optionalInteger(raw.endTurn, 1),
+    roundEndSeqs,
+    rangeDigest,
     mode: raw.mode === 'full' || raw.mode === 'partial' ? raw.mode : null,
     generation: optionalInteger(raw.generation, 1),
     summaryDigest: typeof raw.summaryDigest === 'string' ? raw.summaryDigest : null,
@@ -374,7 +393,7 @@ export class SlimHistoryService {
     const transcript = this.getTranscript?.(sessionId) ?? null
     const saved = this.store.load(sessionId)
     const history = interruptTransientForDisplay({ ...saved,
-      records: saved.records.filter(r => matchesDigest(digests, r.seq, r.historyDigest)) })
+      records: saved.records.filter(r => isHistoryRecordValid(r, digests, transcript)) })
     const rawState = this.stateStore.load(sessionId)
     const c = rawState?.compaction
     const compaction = matchesDigest(digests, c?.coversThroughSeq, c?.historyDigest) ? c : null
@@ -526,7 +545,7 @@ export class SlimHistoryService {
  * view update never reaches compression.
  */
 export class CompressionHistoryRecorder {
-  constructor(store, sessionId, logger, getMemory = () => null, getDigests = () => new Map(), getCompaction = () => null, getCompactions = () => []) {
+  constructor(store, sessionId, logger, getMemory = () => null, getDigests = () => new Map(), getCompaction = () => null, getCompactions = () => [], getTranscript = () => null) {
     this.store = store
     this.sessionId = sessionId
     this.logger = logger
@@ -534,6 +553,7 @@ export class CompressionHistoryRecorder {
     this.getDigests = getDigests
     this.getCompaction = getCompaction
     this.getCompactions = getCompactions
+    this.getTranscript = getTranscript
     this.owner = Symbol('compression-history-owner')
     const key = store.indexPath(sessionId)
     const inFlight = latestHistoryByPath.get(key)
@@ -580,9 +600,10 @@ export class CompressionHistoryRecorder {
     return { history: this.history, memory: validMemory, compaction: validCompaction, compactions }
   }
 
-  reconcile(digests) {
+  reconcile(digests, view = null) {
     if (this.disposed) return
-    const invalid = this.history.records.filter(r => !matchesDigest(digests, r.seq, r.historyDigest))
+    const transcript = view?.transcript ?? this.getTranscript?.() ?? null
+    const invalid = this.history.records.filter(r => !isHistoryRecordValid(r, digests, transcript))
     if (!invalid.length) return
     const removedKeys = new Set(invalid.map(r => recordKey(r.seq, r.kind, r.recordId)))
     const removedItems = invalid.map(r => ({ seq: r.seq, kind: recordKindOf(r.kind), recordId: r.recordId ?? null }))
@@ -678,7 +699,7 @@ export class CompressionHistoryRecorder {
         if (!isOwner()) return
         const kind = recordKindOf(summary.kind)
         const sKey = recordKey(summary.seq, kind, summary.recordId ?? null)
-        if (matchesDigest(this.getDigests(), summary.seq, summary.historyDigest)) {
+        if (isHistoryRecordValid(summary, this.getDigests(), this.getTranscript?.() ?? null)) {
           try {
             const saved = await this.store.saveSummary(sessionId, summary.seq, summary.summary, summary.historyDigest, isOwner, kind, summary.recordId ?? null)
             if (saved) {
@@ -736,6 +757,14 @@ export class CompressionHistoryRecorder {
     if (!historyDigest) return
     const recordId = typeof details.segmentId === 'string' && details.segmentId.length > 0 ? details.segmentId : `seg:${randomUUID()}`
     const revision = this.history.revision + 1
+    const roundEndSeqs = Array.isArray(details.roundEndSeqs)
+      && details.roundEndSeqs.length > 0
+      && details.roundEndSeqs.every(s => Number.isSafeInteger(s) && s >= 0)
+      ? [...details.roundEndSeqs]
+      : null
+    const rangeDigest = typeof details.rangeDigest === 'string' && details.rangeDigest.length > 0
+      ? details.rangeDigest
+      : null
     const record = {
       kind: 'active',
       recordId,
@@ -743,6 +772,8 @@ export class CompressionHistoryRecorder {
       seq,
       startTurn: optionalInteger(details.startTurn, 1) ?? turn,
       endTurn: turn,
+      roundEndSeqs,
+      rangeDigest,
       mode: details.mode === 'full' ? 'full' : 'partial',
       generation: optionalInteger(details.generation, 1) ?? 1,
       summaryDigest: summaryDigestFor(details.summary),
@@ -775,7 +806,7 @@ export class CompressionHistoryRecorder {
       record,
     ].sort(compareRecords)
     this.history = { ...this.history, revision, records }
-    this._enqueueSave(this.history, { seq, kind: 'active', recordId, summary: details.summary, historyDigest })
+    this._enqueueSave(this.history, { seq, kind: 'active', recordId, summary: details.summary, historyDigest, roundEndSeqs, rangeDigest })
   }
 
   markWaiting(turn, seq, reason, now = Date.now(), kind = 'auto') {

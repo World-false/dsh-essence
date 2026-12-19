@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { createHost, loadPackage, tempDir, textChunks, toolCallChunks } from './helpers/host.mjs'
 import { DEFAULT_SLIM_SETTINGS, SlimSettingsStore } from '../src/settings.js'
 import { SlimHistoryService } from '../src/compression-history.js'
+import { SlimStore } from '../src/store.js'
 import * as statusPlugin from '../src/status.js'
 import { buildSlimMessages } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
@@ -209,7 +210,9 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
     host.adapter.mainQueue.push({ text: 'TURN-1-OK' })
     agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 1 question' }], source: { kind: 'user' } }))
     await agent.whenIdle()
-    await waitFor(() => host.adapter.compressionCount === 1)
+    const sidecarStore = new SlimStore(storageDir)
+    await waitFor(() => sidecarStore.load(sessionId)?.memory?.coversThroughTurn === 1
+      && !host.ctx.get('slimHistory').overview(sessionId).active)
 
     // Hide slim-standard from new-session list
     host.ctx.get('slimSettings').update({ enableSlimStandard: false })
@@ -225,7 +228,8 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
     )
     agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 2 question' }], source: { kind: 'user' } }))
     await agent.whenIdle()
-    await waitFor(() => host.adapter.compressionCount === 2)
+    await waitFor(() => sidecarStore.load(sessionId)?.memory?.coversThroughTurn === 2
+      && !host.ctx.get('slimHistory').overview(sessionId).active)
 
     const turn2Calls = host.adapter.calls.filter(c => c.purpose === undefined)
     assert.match(contentsOf(turn2Calls[1]), /TOGGLE-MEMORY-1/)
@@ -252,7 +256,8 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
     host.adapter.mainQueue.push({ text: 'TURN-3-AFTER-RESTART' })
     reopenedHandle.agent.followup(host.createUserMessage({ content: [{ type: 'text', text: 'Turn 3 question' }], source: { kind: 'user' } }))
     await reopenedHandle.agent.whenIdle()
-    await waitFor(() => host.adapter.compressionCount === 1)
+    await waitFor(() => sidecarStore.load(sessionId)?.memory?.coversThroughTurn === 3
+      && !host.ctx.get('slimHistory').overview(sessionId).active)
     const turn3Req = host.adapter.calls.find(c => c.purpose === undefined)
     assert.match(contentsOf(turn3Req), /TOGGLE-MEMORY-2/)
     assert.equal(contentsOf(turn3Req).match(/\[第 1 轮/g)?.length ?? 0, 1, 'no duplicate turn labels / double attachment')

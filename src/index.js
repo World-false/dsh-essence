@@ -262,6 +262,7 @@ export function apply(ctx, inputConfig = {}) {
       () => ctl.digests(),
       () => ctl.refresh().compaction,
       () => getCompactionSegments(ctl.refresh(), ctl.view().transcript),
+      () => ctl.view().transcript,
     )
     if (!adopted && raw?.memory && !state.memory) ctl.refresh()
     ctl.unregisterHistoryLive = history.registerLive(session.id, {

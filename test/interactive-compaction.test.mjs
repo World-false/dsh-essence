@@ -728,3 +728,380 @@ test('interactive compaction: dual preset RPC (slim-standard), legacy state upgr
   assert.equal(compactDecorator.available({ sessionId: 's3' }), false)
   assert.equal(compactDecorator.available({ sessionId: 's4' }), false)
 })
+
+test('interactive compaction regression (Issue 3): live token recalculation & defaultChecked flip after new turn updates auto-memory, and stale isFull never mixes unseen turn memory', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue3-')
+  const sessionId = 'session-issue3'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  const activePrompts = []
+  let autoCount = 0
+  host.adapter.compressionHandler = async options => {
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activePrompts.push(user)
+      // Return a summary slightly longer than the 2 short Q&A rounds alone,
+      // but much shorter than Q&A + long auto-memory.
+      return { kind: 'text', text: '摘要结论：' + '保留要点。'.repeat(28) }
+    }
+    autoCount += 1
+    if (autoCount === 3) {
+      return { kind: 'text', text: 'AUTO-MEM-T3-SECRET ' + '第三轮最新自动补充记忆。'.repeat(60) }
+    }
+    return { kind: 'text', text: `AUTO-MEM-${autoCount} ` + '很长的自动补充记忆内容。'.repeat(90) }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  // 2 short turns with a long auto-memory
+  await runTurns(host, handle, sessionId, 2, { waitAuto: true })
+  const r0 = b.inspect()
+  assert.equal(r0.items.length, 2)
+  assert.ok(r0.memoryEstimatedTokens > 400)
+
+  // Generate full preview at Turn 2: initially beforeTokens includes auto-memory -> net savings -> defaultChecked=true
+  const jFull = b.generate({ selectAll: true })
+  const readyBeforeT3 = await waitForPreviewDone(b, jFull.previewId)
+  assert.equal(readyBeforeT3.groups[0].mode, 'full')
+  assert.ok(readyBeforeT3.groups[0].savedTokens > 0, 'initially saves tokens when auto-memory would be reset')
+  assert.equal(readyBeforeT3.groups[0].defaultChecked, true)
+
+  // Keep preview alive, continue Turn 3, wait for auto-memory to advance to Turn 3
+  host.adapter.pending.push({ kind: 'text', text: '第3轮回复-A3。' })
+  host.followup(handle.agent, '第3轮提问-Q3。')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 3)
+
+  // Live refresh of preview must no longer count auto-memory as freed -> net increase -> defaultChecked=false!
+  const refreshed = b.progress(jFull.previewId)
+  assert.equal(refreshed.groups[0].memoryPreserved, true)
+  assert.ok(refreshed.groups[0].beforeTokens < readyBeforeT3.groups[0].beforeTokens, 'beforeTokens dropped preserved auto-memory')
+  assert.ok(refreshed.groups[0].savedTokens < 0, 'actual delta is now a net increase')
+  assert.equal(refreshed.groups[0].defaultChecked, false, 'defaultChecked flipped to false')
+  assert.match(refreshed.groups[0].uncheckedReason ?? '', /保留|增加/)
+  b.discard(jFull.previewId)
+
+  // Subcase B: stale isFull: true from old 2-turn ruler must NOT pull Turn 3 auto-memory into Turns 1-2
+  activePrompts.length = 0
+  const jStaleFull = b.generate({
+    groups: [{ id: 'g12', itemIds: [r0.items[0].id, r0.items[1].id], isFull: true }],
+  })
+  const staleRes = await waitForPreviewDone(b, jStaleFull.previewId)
+  assert.equal(staleRes.groups[0].mode, 'partial', 'stale isFull flag must be downgraded to partial when Turn 3 exists')
+  assert.ok(!activePrompts[0].includes('AUTO-MEM-T3-SECRET'), 'Turn 3 auto-memory must never leak into Turns 1-2 compaction')
+  b.discard(jStaleFull.previewId)
+})
+
+test('interactive compaction regression (Issue 4): commit while resumed auto-compression is running (late success, late failure, and partial uncovered continuation)', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue4-')
+  const sessionId = 'session-issue4'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  let autoGate = null
+  let autoMode = 'normal' // 'normal' | 'gate-succeed' | 'gate-fail'
+  let autoStarted = null
+  const autoPrompts = []
+  host.adapter.compressionHandler = async options => {
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'ACTIVE-SUMMARY-OK' }
+    }
+    autoPrompts.push(user)
+    if (autoMode === 'gate-succeed' || autoMode === 'gate-fail') {
+      const mode = autoMode
+      autoMode = 'normal'
+      autoStarted?.()
+      await new Promise(resolve => { autoGate = resolve })
+      if (mode === 'gate-fail') {
+        throw Object.assign(new Error('late network error'), { code: 'NETWORK_ERROR' })
+      }
+      return { kind: 'text', text: 'LATE-AUTO-MEMORY' }
+    }
+    return { kind: 'text', text: `AUTO-MEM-${autoPrompts.length}` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+  const historySvc = host.ctx.get('slimHistory')
+
+  // Subcase A: late success after full commit must not leave overview.active=true or stuck compressing
+  autoMode = 'gate-succeed'
+  let startedP = new Promise(resolve => { autoStarted = resolve })
+  host.adapter.pending.push({ kind: 'text', text: '第1轮回答-A1。' })
+  host.followup(handle.agent, '第1轮提问-Q1。')
+  await handle.agent.whenIdle()
+  await startedP
+
+  // Start preview (supersedes gated auto-compression). Arm gate again for the resumed auto-compression after preview finishes!
+  autoMode = 'gate-succeed'
+  let resumedP = new Promise(resolve => { autoStarted = resolve })
+  const j1 = b.generate({ selectAll: true })
+  // Unblock the first superseded auto call if needed
+  autoGate?.()
+  await waitForPreviewDone(b, j1.previewId)
+  await resumedP
+
+  // Commit Turn 1 while resumed auto-compression is in-flight, then release gate to succeed
+  await b.commit({ previewId: j1.previewId, selectedGroupIds: [j1.groups[0].id] })
+  autoGate?.()
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(historySvc.overview(sessionId).active, false, 'overview.active must be false after commit + late auto success')
+  assert.equal(historySvc.failureNotice(sessionId), null)
+
+  // Subcase B: Turn 2 arrives, auto-compression starts and will late-fail after Turn 2 active commit
+  autoMode = 'gate-fail'
+  startedP = new Promise(resolve => { autoStarted = resolve })
+  host.adapter.pending.push({ kind: 'text', text: '第2轮回答-A2。' })
+  host.followup(handle.agent, '第2轮提问-Q2。')
+  await handle.agent.whenIdle()
+  await startedP
+
+  const r2 = b.inspect()
+  autoMode = 'gate-fail'
+  resumedP = new Promise(resolve => { autoStarted = resolve })
+  const j2 = b.generate({ groups: [{ id: 'g2', itemIds: [r2.items[1].id] }] })
+  autoGate?.()
+  await waitForPreviewDone(b, j2.previewId)
+  await resumedP
+
+  await b.commit({ previewId: j2.previewId, selectedGroupIds: ['g2'] })
+  autoGate?.()
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(historySvc.overview(sessionId).active, false, 'overview.active must be false after commit + late auto failure')
+  assert.equal(historySvc.failureNotice(sessionId), null, 'late auto failure on compacted turn must not raise failureNotice')
+  const failedAutoOnT2 = historySvc.records(sessionId).records.filter(r => r.kind === 'auto' && r.turn === 2 && r.status === 'failed')
+  assert.equal(failedAutoOnT2.length, 0, 'late auto failure must not pollute Turn 2 auto history')
+})
+
+function retractTurn(host, session, turn) {
+  const nodes = [...session.surface.nodes]
+  const round = captureEffective(session).transcript.byTurn.get(turn)
+  const seqs = round.events.filter(e => nodes.includes(e.seq)).map(e => e.seq)
+  const first = nodes.indexOf(seqs[0]), last = nodes.indexOf(seqs.at(-1))
+  session.append('user/message', host.createUserMessage({ source: { kind: 'test-retraction' }, content: [] }),
+    { surfaceOp: { op: 'replace', startSeq: seqs[0], endSeq: seqs.at(-1) }, sourceEventSeqs: nodes.slice(first, last + 1) })
+}
+
+test('interactive compaction regression (Issue 5.1): retracting Turn 3 mid-generation skips LLM call for Group 2 and marks it stale', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue51-')
+  const sessionId = 'session-issue51'
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+  })
+  t.after(async () => { await host.dispose() })
+
+  let releaseG1 = null
+  let g1Started = null
+  const activeSent = []
+  host.adapter.compressionHandler = async options => {
+    const user = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeSent.push(user)
+      if (activeSent.length === 1) {
+        g1Started?.()
+        await new Promise(resolve => { releaseG1 = resolve })
+      }
+      return { kind: 'text', text: `SEG-OUT-${activeSent.length}` }
+    }
+    return { kind: 'text', text: 'AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  await runTurns(host, handle, sessionId, 3, { waitAuto: true })
+  const r0 = b.inspect()
+  assert.equal(r0.items.length, 3)
+
+  const g1Ready = new Promise(resolve => { g1Started = resolve })
+  const job = b.generate({
+    groups: [
+      { id: 'g1', itemIds: [r0.items[0].id] },
+      { id: 'g3', itemIds: [r0.items[2].id] },
+    ],
+  })
+  await g1Ready
+
+  // Retract Turn 3 while Group 1 is still generating
+  retractTurn(host, handle.agent.session, 3)
+
+  releaseG1()
+  const finalSnap = await waitForPreviewDone(b, job.previewId)
+  assert.equal(activeSent.length, 1, 'Group 2 must NOT be sent to the LLM after Turn 3 was retracted')
+  const g1 = finalSnap.groups.find(g => g.id === 'g1')
+  const g3 = finalSnap.groups.find(g => g.id === 'g3')
+  assert.equal(g1.status, 'success')
+  assert.equal(g3.status, 'failed')
+  assert.equal(g3.stale, true)
+  assert.equal(g3.errorCode, 'PREVIEW_STALE')
+  assert.equal(g3.defaultChecked, false)
+
+  // Group 1 can still be committed cleanly
+  const res = await b.commit({ previewId: job.previewId, selectedGroupIds: ['g1'] })
+  assert.equal(res.committedCount, 1)
+})
+
+test('interactive compaction regression (Issue 5.2): retraction during store.save rejects entire multi-segment commit atomically with zero partial write', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue52-')
+  const sessionId = 'session-issue52'
+  const store = new SlimStore(dir)
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+  })
+  t.after(async () => { await host.dispose() })
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'ATOMIC-SEG' }
+    }
+    return { kind: 'text', text: 'AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  await runTurns(host, handle, sessionId, 3, { waitAuto: true })
+  const r0 = b.inspect()
+  const job = b.generate({
+    groups: [
+      { id: 'g1', itemIds: [r0.items[0].id] },
+      { id: 'g3', itemIds: [r0.items[2].id] },
+    ],
+  })
+  await waitForPreviewDone(b, job.previewId)
+
+  // Intercept SlimStore.prototype.save once to retract Turn 3 mid-save right before canPublish()
+  const origSave = SlimStore.prototype.save
+  let intercepted = false
+  SlimStore.prototype.save = async function patchedSave(sid, state, canPublish) {
+    if (!intercepted && sid === sessionId && Array.isArray(state?.compactions) && state.compactions.length === 2) {
+      intercepted = true
+      retractTurn(host, handle.agent.session, 3)
+    }
+    return origSave.call(this, sid, state, canPublish)
+  }
+  t.after(() => { SlimStore.prototype.save = origSave })
+
+  await assert.rejects(
+    () => b.commit({ previewId: job.previewId, selectedGroupIds: ['g1', 'g3'] }),
+    err => err?.code === 'PREVIEW_STALE',
+  )
+  assert.equal(intercepted, true)
+
+  // Verify ZERO partial write on disk and in live state!
+  const persisted = store.load(sessionId)
+  assert.equal(persisted?.compactions?.length ?? 0, 0, 'disk must not have partial Turn 1 segment')
+  const historySvc = host.ctx.get('slimHistory')
+  assert.equal(historySvc.current(sessionId).compactions.length, 0, 'live state must not have partial Turn 1 segment')
+})
+
+test('interactive compaction regression (Issue 5.3): retracting Turn 2 preserves Turn 3 active history record and summary readability', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue53-')
+  const sessionId = 'session-issue53'
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 60000 },
+  })
+  t.after(async () => { await host.dispose() })
+
+  let activeIdx = 0
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeIdx += 1
+      return { kind: 'text', text: `ACTIVE-SEG-BODY-${activeIdx}` }
+    }
+    return { kind: 'text', text: 'AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+  const historySvc = host.ctx.get('slimHistory')
+
+  await runTurns(host, handle, sessionId, 3, { waitAuto: true })
+  const r0 = b.inspect()
+  const job = b.generate({
+    groups: [
+      { id: 'g2', itemIds: [r0.items[1].id] },
+      { id: 'g3', itemIds: [r0.items[2].id] },
+    ],
+  })
+  await waitForPreviewDone(b, job.previewId)
+  const committed = await b.commit({ previewId: job.previewId, selectedGroupIds: ['g2', 'g3'] })
+  const seg3Id = committed.segments.find(s => s.startTurn === 3).id
+  await new Promise(resolve => setTimeout(resolve, 60))
+
+  // Retract Turn 2
+  retractTurn(host, handle.agent.session, 2)
+
+  // Live check: Turn 2 active record dropped, Turn 3 active record preserved & readable!
+  const liveCurrent = historySvc.current(sessionId)
+  assert.equal(liveCurrent.compactions.length, 1)
+  assert.equal(liveCurrent.compactions[0].id, seg3Id)
+
+  const liveRecords = historySvc.records(sessionId).records.filter(r => r.kind === 'active')
+  assert.equal(liveRecords.length, 1, 'Turn 3 active history record must survive Turn 2 retraction')
+  assert.equal(liveRecords[0].recordId, seg3Id)
+  assert.equal(historySvc.summary(sessionId, liveRecords[0].seq, 'active', seg3Id), 'ACTIVE-SEG-BODY-2')
+})
+
+test('interactive compaction regression (Issue 6.1): deferred round with tool calls exposes full work records in beforeDetails while keeping beforeTokens separate from inputChars', async t => {
+  const dir = tempDir(t, 'dsh-slim-issue61-')
+  const sessionId = 'session-issue61'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+      delayCompressionByOneTurn: true,
+    },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'DEFERRED-SUMMARY' }
+    }
+    return { kind: 'text', text: 'AUTO-MEM' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  await runTurns(host, handle, sessionId, 1, { withToolOn: new Set([1]), waitAuto: false, delay: true })
+  const r0 = b.inspect()
+  assert.equal(r0.items[0].deferred, true)
+
+  const job = b.generate({ groups: [{ id: 'g1', itemIds: [r0.items[0].id] }] })
+  const ready = await waitForPreviewDone(b, job.previewId)
+  const g1 = ready.groups[0]
+  assert.equal(g1.status, 'success')
+  assert.ok(g1.inputChars > 0, 'inputChars should reflect actual compression prompt input length')
+  assert.ok(Array.isArray(g1.beforeDetails) && g1.beforeDetails.length === 1, 'beforeDetails must expose full tool records for deferred round')
+  assert.match(g1.beforeDetails[0].content, /Tool call.*echo/)
+  assert.match(g1.beforeDetails[0].content, /TOOL-ARG-T1/)
+  b.discard(job.previewId)
+})

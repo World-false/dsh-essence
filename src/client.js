@@ -3,6 +3,13 @@ window.__ModuleLoader__.load({
   id: 'dsh-slim',
   factory(require) {
     const React = require('react')
+    let createPortal = null
+    try {
+      const ReactDOM = require('react-dom')
+      createPortal = typeof ReactDOM?.createPortal === 'function' ? ReactDOM.createPortal : (typeof ReactDOM?.default?.createPortal === 'function' ? ReactDOM.default.createPortal : null)
+    } catch {
+      // Fallback when react-dom is unavailable in minimal test runners.
+    }
     const h = React.createElement
     const NS = 'slim'
     const isSlimPreset = preset => preset === 'slim-standard' || preset === 'slim'
@@ -136,16 +143,16 @@ window.__ModuleLoader__.load({
     ].join('\n')
 
     const COMPACT_MODAL_STYLES = [
-      '.slim-cm-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(15, 23, 42, 0.44); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms ease; }',
+      '.slim-cm-backdrop { box-sizing: border-box; position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.44); backdrop-filter: blur(4px); animation: slim-cm-fade 160ms ease; }',
       '@keyframes slim-cm-fade { from { opacity: 0; } to { opacity: 1; } }',
-      '.slim-cm-dialog { display: flex; flex-direction: column; width: min(94vw, 780px); max-height: min(88vh, 740px); border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.24), 0 4px 14px rgba(0, 0, 0, 0.12); overflow: hidden; animation: slim-cm-rise 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
+      '.slim-cm-dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(calc(100vw - 32px), 800px); max-height: min(calc(100vh - 32px), 740px); min-height: 0; border-radius: var(--dsw-radius-lg, 14px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #111827); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.24), 0 4px 14px rgba(0, 0, 0, 0.12); overflow: hidden; animation: slim-cm-rise 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
       '@keyframes slim-cm-rise { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }',
-      '.slim-cm-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
+      '.slim-cm-header { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 20px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18)); }',
       '.slim-cm-title { margin: 0; font: var(--dsw-font-m-18, 600 17px/1.35 system-ui); color: var(--dsw-alias-label-primary); }',
       '.slim-cm-subtitle { margin: 4px 0 0; font: var(--dsw-font-xxs-12, 12px/1.5 system-ui); color: var(--dsw-alias-label-secondary, #6b7280); }',
       '.slim-cm-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 18px; line-height: 1; transition: background-color 140ms ease, color 140ms ease; }',
       '.slim-cm-close:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); }',
-      '.slim-cm-body { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }',
+      '.slim-cm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 20px; display: flex; flex-direction: column; gap: 14px; }',
       '.slim-cm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
       '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.slim-cm-legend { display: inline-flex; align-items: center; gap: 12px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
@@ -226,7 +233,25 @@ window.__ModuleLoader__.load({
       '.slim-cm-dialog .slim-cv-copy-icon { width: 13px; height: 13px; flex: none; display: block; }',
       '.slim-cm-dialog .slim-cv-copy-btn[data-copy-state="copied"] { color: var(--dsw-alias-state-success-primary, #10b981); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 8%, transparent); }',
       '.slim-cm-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font: var(--dsw-font-xxs-12, 11px/1.35 system-ui); font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 11%, transparent); color: var(--dsw-alias-brand-primary, #3b82f6); }',
+      '.slim-cm-badge[data-tone="error"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 11%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); }',
+      '.slim-cm-btn-danger { color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 34%, transparent); }',
+      '.slim-cm-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent); }',
+      '.slim-cm-details { margin-top: 8px; border-top: 0.5px dashed var(--dsw-alias-border-l2, rgba(128,128,128,0.28)); padding-top: 8px; }',
+      '.slim-cm-details > summary { cursor: pointer; font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-brand-primary, #3b82f6); user-select: none; }',
+      '.slim-cm-details-list { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-cm-details-label { font: var(--dsw-font-xxs-12, 11.5px/1.35 system-ui); font-weight: 600; color: var(--dsw-alias-label-secondary); margin-bottom: 4px; }',
+      '.slim-cm-details-pre { margin: 0; padding: 8px 10px; border-radius: var(--dsw-radius-sm, 6px); border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xxs-12, 11.5px/1.5 ui-monospace, SFMono-Regular, monospace); color: var(--dsw-alias-label-primary); max-height: 200px; overflow-y: auto; user-select: text; }',
+      '@media (max-height: 640px) { .slim-cm-backdrop { padding: 10px; } .slim-cm-dialog { max-height: calc(100vh - 20px); } .slim-cm-header { padding: 12px 16px 10px; } .slim-cm-body { padding: 10px 16px; gap: 10px; } .slim-cm-footer { padding: 10px 16px; } .slim-cm-diff-content { max-height: 150px; } }',
       '@media (prefers-reduced-motion: reduce) { .slim-cm-backdrop, .slim-cm-dialog { animation: none; } .slim-cm-tick-stem, .slim-cm-tick-band, .slim-cm-progress-fill, .slim-cm-btn { transition: none; } }',
+    ].join('\n')
+
+    const COMPACT_DOCK_STYLES = [
+      '.slim-cm-dock-pill { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 3px 8px 3px 10px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 32%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 9%, var(--dsw-alias-bg-layer-1, #ffffff)); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); }',
+      '.slim-cm-dock-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.slim-cm-dock-btn { flex: none; padding: 2px 8px; border-radius: 999px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 40%, transparent); background: var(--dsw-alias-brand-primary, #3b82f6); color: var(--dsw-alias-label-primary-foreground, #ffffff); font-size: 11px; line-height: 1.4; cursor: pointer; }',
+      '.slim-cm-dock-btn:hover { opacity: 0.9; }',
+      '.slim-cm-dock-btn-ghost { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2, rgba(128,128,128,0.3)); }',
+      '.slim-cm-dock-btn-ghost:hover { color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); }',
     ].join('\n')
 
     const ZH = {
@@ -688,11 +713,108 @@ window.__ModuleLoader__.load({
       // Track active preset per session so commandUi.decorate('/compact') only
       // intercepts Slim sessions (slim / slim-standard) and never affects native presets.
       const sessionPresets = new Map()
-      const dialogListeners = new Map()
+      const compactSessionStates = new Map()
+      const compactStateListeners = new Map()
+
+      function createEmptyCompactState() {
+        return {
+          open: false,
+          minimized: false,
+          phase: 'select', // 'select' | 'generating' | 'preview'
+          tasks: [],
+          previewId: null,
+          preview: null,
+          checkedIds: new Set(),
+          userToggledIds: new Set(),
+          expandedIds: new Set(),
+          error: null,
+          commitError: null,
+        }
+      }
+
+      function getCompactState(sessionId) {
+        if (!sessionId) return createEmptyCompactState()
+        let state = compactSessionStates.get(sessionId)
+        if (!state) {
+          state = createEmptyCompactState()
+          compactSessionStates.set(sessionId, state)
+        }
+        return state
+      }
+
+      function setCompactState(sessionId, updater) {
+        if (!sessionId) return
+        const prev = getCompactState(sessionId)
+        const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
+        compactSessionStates.set(sessionId, next)
+        const listeners = compactStateListeners.get(sessionId)
+        if (listeners) {
+          for (const fn of listeners) fn(next)
+        }
+      }
+
+      function subscribeCompactState(sessionId, fn) {
+        if (!sessionId) return () => {}
+        let set = compactStateListeners.get(sessionId)
+        if (!set) {
+          set = new Set()
+          compactStateListeners.set(sessionId, set)
+        }
+        set.add(fn)
+        return () => {
+          set.delete(fn)
+          if (set.size === 0) compactStateListeners.delete(sessionId)
+        }
+      }
+
+      function syncCheckedFromPreview(prevChecked, userToggledIds, previewSnapshot) {
+        const next = new Set()
+        for (const g of previewSnapshot?.groups ?? []) {
+          if (g.status !== 'success' || g.stale) continue
+          if (userToggledIds && userToggledIds.has(g.id)) {
+            if (prevChecked.has(g.id)) next.add(g.id)
+          } else if (g.defaultChecked) {
+            next.add(g.id)
+          }
+        }
+        return next
+      }
+
       function openCompactDialog(sessionId) {
-        const listeners = dialogListeners.get(sessionId)
-        if (!listeners) return
-        for (const fn of listeners) fn()
+        if (!sessionId) return
+        setCompactState(sessionId, prev => {
+          if (prev.minimized && (prev.phase === 'generating' || prev.phase === 'preview') && prev.previewId) {
+            return { ...prev, open: true, minimized: false, commitError: null }
+          }
+          return {
+            ...createEmptyCompactState(),
+            open: true,
+            minimized: false,
+          }
+        })
+      }
+
+      function minimizeCompactDialog(sessionId) {
+        if (!sessionId) return
+        setCompactState(sessionId, prev => {
+          if ((prev.phase === 'generating' || prev.phase === 'preview') && prev.previewId) {
+            return { ...prev, open: false, minimized: true }
+          }
+          return createEmptyCompactState()
+        })
+      }
+
+      function discardCompactDialog(sessionId) {
+        if (!sessionId) return
+        const prev = getCompactState(sessionId)
+        const pid = prev.previewId
+        setCompactState(sessionId, createEmptyCompactState())
+        if (pid) {
+          if (prev.phase === 'generating') {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+          }
+          void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+        }
       }
 
       if (typeof ctx.inject === 'function') {
@@ -709,46 +831,41 @@ window.__ModuleLoader__.load({
         })
       }
 
-      function CompactDialogModal({ sessionId, open, onClose }) {
-        const [phase, setPhase] = React.useState('select') // 'select' | 'generating' | 'preview'
+      function useCompactSessionState(sessionId) {
+        const [state, setState] = React.useState(() => getCompactState(sessionId))
+        React.useEffect(() => {
+          setState(getCompactState(sessionId))
+          return subscribeCompactState(sessionId, setState)
+        }, [sessionId])
+        return state
+      }
+
+      function CompactDialogModal({ sessionId, compactState }) {
+        const {
+          open, phase, tasks, previewId, preview,
+          checkedIds, userToggledIds, expandedIds, error, commitError,
+        } = compactState
         const [loading, setLoading] = React.useState(false)
-        const [error, setError] = React.useState(null)
         const [ruler, setRuler] = React.useState(null)
-        const [tasks, setTasks] = React.useState([])
         const [hoveredIdx, setHoveredIdx] = React.useState(null)
         const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
         const [dense, setDense] = React.useState(false)
-        const [preview, setPreview] = React.useState(null)
-        const [checkedIds, setCheckedIds] = React.useState(() => new Set())
-        const [expandedIds, setExpandedIds] = React.useState(() => new Set())
         const [committing, setCommitting] = React.useState(false)
-        const [commitError, setCommitError] = React.useState(null)
-        const pollRef = React.useRef(null)
-        const previewIdRef = React.useRef(null)
 
-        const stopPolling = React.useCallback(() => {
-          if (pollRef.current) {
-            clearTimeout(pollRef.current)
-            pollRef.current = null
-          }
-        }, [])
+        const setTasks = React.useCallback((updater) => {
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            tasks: typeof updater === 'function' ? updater(prev.tasks) : updater,
+          }))
+        }, [sessionId])
 
-        // Load ruler when modal opens
+        // Load ruler when modal opens in 'select' phase
         React.useEffect(() => {
-          if (!open || !sessionId) return undefined
-          setPhase('select')
+          if (!open || !sessionId || phase !== 'select') return undefined
           setLoading(true)
-          setError(null)
-          setRuler(null)
-          setTasks([])
           setHoveredIdx(null)
           setDragState(null)
-          setPreview(null)
-          setCheckedIds(new Set())
-          setExpandedIds(new Set())
           setCommitting(false)
-          setCommitError(null)
-          previewIdRef.current = null
 
           const controller = new AbortController()
           let active = true
@@ -760,7 +877,9 @@ window.__ModuleLoader__.load({
               setRuler(res.value)
               setDense((res.value?.items?.length ?? 0) > 20)
             } catch (err) {
-              if (active && !controller.signal.aborted) setError(errorText(err))
+              if (active && !controller.signal.aborted) {
+                setCompactState(sessionId, prev => ({ ...prev, error: errorText(err) }))
+              }
             } finally {
               if (active && !controller.signal.aborted) setLoading(false)
             }
@@ -769,9 +888,55 @@ window.__ModuleLoader__.load({
           return () => {
             active = false
             controller.abort()
-            stopPolling()
           }
-        }, [open, sessionId, stopPolling])
+        }, [open, sessionId, phase])
+
+        // Refresh live token estimates & stale flags when preview is open (on restore + periodic)
+        React.useEffect(() => {
+          if (!open || !sessionId || phase !== 'preview' || !previewId) return undefined
+          let stopped = false
+          let timer = null
+
+          async function refreshLive() {
+            try {
+              const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
+                sessionId,
+                previewId,
+              })
+              if (stopped) return
+              if (!pr?.ok) {
+                const code = pr?.error?.code
+                if (code === 'PREVIEW_NOT_FOUND' || String(pr?.error?.message || '').includes('过期')) {
+                  setCompactState(sessionId, {
+                    ...createEmptyCompactState(),
+                    open: true,
+                    error: '之前的预览已过期或已被释放，请重新选择轮次。',
+                  })
+                  return
+                }
+                return
+              }
+              const snapshot = pr.value
+              setCompactState(sessionId, prev => {
+                if (prev.previewId !== previewId) return prev
+                return {
+                  ...prev,
+                  preview: snapshot,
+                  checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                }
+              })
+            } catch {
+              // Ignore transient polling errors while preview is open
+            } finally {
+              if (!stopped) timer = setTimeout(refreshLive, 2500)
+            }
+          }
+          void refreshLive()
+          return () => {
+            stopped = true
+            if (timer) clearTimeout(timer)
+          }
+        }, [open, sessionId, phase, previewId])
 
         // Global pointerup to finish dragging smoothly even outside the tick cell
         React.useEffect(() => {
@@ -786,30 +951,28 @@ window.__ModuleLoader__.load({
             window.removeEventListener('pointerup', finishDrag)
             window.removeEventListener('pointercancel', finishDrag)
           }
-        }, [dragState])
+        }, [dragState, setTasks])
 
-        const handleClose = React.useCallback(async () => {
-          stopPolling()
-          const pid = previewIdRef.current
-          previewIdRef.current = null
-          if (pid) {
-            void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
-          }
-          onClose()
-        }, [sessionId, onClose, stopPolling])
+        // Ordinary close / backdrop click / Escape: minimize if generating or previewing (never discard generated results!)
+        const handleMinimizeOrClose = React.useCallback(() => {
+          minimizeCompactDialog(sessionId)
+        }, [sessionId])
 
-        // Escape key closes modal
+        const handleDiscardAll = React.useCallback(() => {
+          discardCompactDialog(sessionId)
+        }, [sessionId])
+
         React.useEffect(() => {
           if (!open) return undefined
           function onKeyDown(e) {
             if (e.key === 'Escape') {
               e.preventDefault()
-              void handleClose()
+              handleMinimizeOrClose()
             }
           }
           window.addEventListener('keydown', onKeyDown)
           return () => window.removeEventListener('keydown', onKeyDown)
-        }, [open, handleClose])
+        }, [open, handleMinimizeOrClose])
 
         if (!open) return null
 
@@ -857,14 +1020,17 @@ window.__ModuleLoader__.load({
 
         async function startGeneration() {
           if (describedTasks.length === 0) return
-          setError(null)
-          setCommitError(null)
-          setPhase('generating')
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            error: null,
+            commitError: null,
+            phase: 'generating',
+          }))
           try {
+            // Send exact selected itemIds; backend derives full vs partial strictly against live closed rounds.
             const groupsPayload = describedTasks.map((entry, idx) => ({
               id: entry.task.id || ('group-' + (idx + 1)),
               itemIds: entry.info.itemIds,
-              isFull: entry.info.isAll,
             }))
             const res = await ctx.connection.rpc.call('/dsh-slim', 'compactGenerate', {
               sessionId,
@@ -872,84 +1038,77 @@ window.__ModuleLoader__.load({
             })
             if (!res?.ok) throw new Error(res?.error?.message || '启动主动压缩失败')
             const initial = res.value
-            previewIdRef.current = initial.previewId
-            setPreview(initial)
-
-            const applyReadyPreview = (snapshot) => {
-              setPreview(snapshot)
-              if (snapshot.status !== 'running') {
-                stopPolling()
-                if (snapshot.status === 'cancelled') {
-                  setPhase('select')
-                  return true
-                }
-                const defaults = new Set()
-                for (const g of snapshot.groups ?? []) {
-                  if (g.status === 'success' && g.defaultChecked) defaults.add(g.id)
-                }
-                setCheckedIds(defaults)
-                setExpandedIds(new Set())
-                setPhase('preview')
-                return true
+            if (initial.status !== 'running') {
+              if (initial.status === 'cancelled') {
+                setCompactState(sessionId, prev => ({ ...prev, phase: 'select', previewId: null, preview: null }))
+              } else {
+                setCompactState(sessionId, prev => ({
+                  ...prev,
+                  phase: 'preview',
+                  previewId: initial.previewId,
+                  preview: initial,
+                  checkedIds: syncCheckedFromPreview(new Set(), new Set(), initial),
+                  userToggledIds: new Set(),
+                  expandedIds: new Set(),
+                }))
               }
-              return false
+            } else {
+              setCompactState(sessionId, prev => ({
+                ...prev,
+                phase: 'generating',
+                previewId: initial.previewId,
+                preview: initial,
+                userToggledIds: new Set(),
+                expandedIds: new Set(),
+              }))
             }
-
-            if (applyReadyPreview(initial)) return
-
-            const poll = async () => {
-              if (!previewIdRef.current) return
-              try {
-                const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
-                  sessionId,
-                  previewId: previewIdRef.current,
-                })
-                if (!pr?.ok) throw new Error(pr?.error?.message || '读取压缩进度失败')
-                if (!applyReadyPreview(pr.value)) {
-                  pollRef.current = setTimeout(poll, 350)
-                }
-              } catch (err) {
-                stopPolling()
-                setError(errorText(err))
-                setPhase('select')
-              }
-            }
-            pollRef.current = setTimeout(poll, 250)
           } catch (err) {
-            setError(errorText(err))
-            setPhase('select')
+            setCompactState(sessionId, prev => ({
+              ...prev,
+              error: errorText(err),
+              phase: 'select',
+              previewId: null,
+              preview: null,
+            }))
           }
         }
 
         async function cancelGeneration() {
-          stopPolling()
-          const pid = previewIdRef.current
-          previewIdRef.current = null
+          const pid = previewId
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            phase: 'select',
+            minimized: false,
+            previewId: null,
+            preview: null,
+            error: null,
+          }))
           if (pid) {
             void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
             void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
           }
-          setPreview(null)
-          setPhase('select')
         }
 
         async function confirmCommit() {
-          if (!previewIdRef.current || checkedIds.size === 0 || committing) return
+          const committableIds = [...checkedIds].filter(id => {
+            const g = (preview?.groups ?? []).find(item => item.id === id)
+            return g && g.status === 'success' && !g.stale
+          })
+          if (!previewId || committableIds.length === 0 || committing) return
           setCommitting(true)
-          setCommitError(null)
+          setCompactState(sessionId, prev => ({ ...prev, commitError: null }))
           try {
             const res = await ctx.connection.rpc.call('/dsh-slim', 'compactCommit', {
               sessionId,
-              previewId: previewIdRef.current,
-              selectedGroupIds: [...checkedIds],
+              previewId,
+              selectedGroupIds: committableIds,
             })
             if (!res?.ok) {
               throw new Error(res?.error?.message || '替换失败，请重试')
             }
-            previewIdRef.current = null
-            onClose()
+            setCompactState(sessionId, createEmptyCompactState())
           } catch (err) {
-            setCommitError(errorText(err))
+            setCompactState(sessionId, prev => ({ ...prev, commitError: errorText(err) }))
           } finally {
             setCommitting(false)
           }
@@ -970,21 +1129,21 @@ window.__ModuleLoader__.load({
         let headerSubtitle = '点击刻度独立压缩，按住拖动合并为一份摘要；确认前不会改动原有历史。'
         if (phase === 'generating') {
           headerTitle = '正在生成压缩摘要'
-          headerSubtitle = '各选区正在独立生成候选摘要，生成完成后可逐条预览并决定是否替换。'
+          headerSubtitle = '各选区正在独立生成候选摘要；可暂时收起继续聊天，生成完成后再回来确认。'
         } else if (phase === 'preview') {
           headerTitle = '压缩结果预览与确认'
-          headerSubtitle = '以下为候选摘要，尚未替换原有历史；Token 数为估算值，反映对后续主请求上下文的实际影响。'
+          headerSubtitle = '以下为候选摘要，尚未替换原有历史；可暂时收起继续聊天，或勾选后确认替换。'
         }
 
         const previewGroups = preview?.groups ?? []
-        const succeededGroups = previewGroups.filter(g => g.status === 'success')
+        const succeededGroups = previewGroups.filter(g => g.status === 'success' && !g.stale)
         const checkedGroups = succeededGroups.filter(g => checkedIds.has(g.id))
         const totalSavedSelected = checkedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
 
-        return h('div', {
+        const modalNode = h('div', {
           className: 'slim-cm-backdrop',
           role: 'presentation',
-          onClick: e => { if (e.target === e.currentTarget) void handleClose() },
+          onClick: e => { if (e.target === e.currentTarget) handleMinimizeOrClose() },
         },
         h('style', null, COMPACT_MODAL_STYLES),
         h('div', {
@@ -1001,8 +1160,9 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'slim-cm-close',
-            'aria-label': '关闭',
-            onClick: () => void handleClose(),
+            'aria-label': phase === 'select' ? '关闭' : '暂时收起',
+            title: phase === 'select' ? '关闭' : '暂时收起（保留当前进度/预览）',
+            onClick: handleMinimizeOrClose,
           }, '×'),
         ),
         h('div', { className: 'slim-cm-body' },
@@ -1193,10 +1353,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'slim-cm-progress-rows' },
                   previewGroups.map(g => {
                     const statusText = g.status === 'running' ? '生成中…'
-                      : g.status === 'success' ? '已完成（~' + formatNumber(g.afterTokens) + ' tokens）'
-                        : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
-                          : g.status === 'cancelled' ? '已取消' : '等待中'
-                    const badgeStatus = g.status === 'running' ? 'compressing' : g.status === 'pending' ? 'waiting' : g.status
+                      : g.stale ? '已过期：' + (g.staleReason || '历史已变化')
+                        : g.status === 'success' ? '已完成（~' + formatNumber(g.afterTokens) + ' tokens）'
+                          : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
+                            : g.status === 'cancelled' ? '已取消' : '等待中'
+                    const badgeStatus = g.stale ? 'failed' : g.status === 'running' ? 'compressing' : g.status === 'pending' ? 'waiting' : g.status
                     return h('div', { key: g.id, className: 'slim-cm-progress-row' },
                       h('span', null, h('strong', null, g.label), ' · 压缩前约 ', formatNumber(g.beforeTokens), ' tokens'),
                       h(StatusPill, { status: badgeStatus, t: k => k.startsWith('status.') ? statusText : k }),
@@ -1219,12 +1380,15 @@ window.__ModuleLoader__.load({
                   h('span', null),
                 ),
                 previewGroups.map(g => {
-                  const isSuccess = g.status === 'success'
+                  const isSuccess = g.status === 'success' && !g.stale
                   const isChecked = isSuccess && checkedIds.has(g.id)
                   const isExpanded = expandedIds.has(g.id)
                   let deltaText = '—'
                   let deltaTone = 'saved'
-                  if (!isSuccess) {
+                  if (g.stale) {
+                    deltaText = '已过期'
+                    deltaTone = 'error'
+                  } else if (!isSuccess) {
                     deltaText = '失败'
                     deltaTone = 'error'
                   } else if (g.savedTokens > 0) {
@@ -1237,15 +1401,17 @@ window.__ModuleLoader__.load({
                     deltaText = g.savedPercent + '%'
                     deltaTone = 'warn'
                   }
-                  const scopeBadge = g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null
+                  const scopeBadge = g.stale ? null : (g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null)
+                  const beforeDetails = Array.isArray(g.beforeDetails) ? g.beforeDetails : []
+                  const totalDetailChars = beforeDetails.reduce((sum, d) => sum + (d.chars || d.content?.length || 0), 0)
                   return h('div', { key: g.id, className: 'slim-cm-preview-row' },
                     h('div', {
                       className: 'slim-cm-preview-summary',
-                      onClick: () => setExpandedIds(prev => {
-                        const next = new Set(prev)
+                      onClick: () => setCompactState(sessionId, prev => {
+                        const next = new Set(prev.expandedIds)
                         if (next.has(g.id)) next.delete(g.id)
                         else next.add(g.id)
-                        return next
+                        return { ...prev, expandedIds: next }
                       }),
                     },
                     h('input', {
@@ -1257,24 +1423,29 @@ window.__ModuleLoader__.load({
                       onClick: e => e.stopPropagation(),
                       onChange: e => {
                         const checked = e.target.checked
-                        setCheckedIds(prev => {
-                          const next = new Set(prev)
-                          if (checked) next.add(g.id)
-                          else next.delete(g.id)
-                          return next
+                        setCompactState(sessionId, prev => {
+                          const nextChecked = new Set(prev.checkedIds)
+                          if (checked) nextChecked.add(g.id)
+                          else nextChecked.delete(g.id)
+                          const nextToggled = new Set(prev.userToggledIds)
+                          nextToggled.add(g.id)
+                          return { ...prev, checkedIds: nextChecked, userToggledIds: nextToggled }
                         })
                       },
                     }),
                     h('div', null,
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
                         h('strong', null, '第 ' + g.label + ' 轮'),
+                        g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已过期') : null,
                         scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
                       ),
-                      !isSuccess
-                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
-                        : g.uncheckedReason
-                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
-                          : null,
+                      g.stale
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || '历史已变化，无法替换')
+                        : !isSuccess
+                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
+                          : g.uncheckedReason
+                            ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
+                            : null,
                     ),
                     h('span', { className: 'slim-cm-num' }, '~' + formatNumber(g.beforeTokens)),
                     h('span', { className: 'slim-cm-num' }, isSuccess ? '~' + formatNumber(g.afterTokens) : '—'),
@@ -1286,9 +1457,27 @@ window.__ModuleLoader__.load({
                             h('div', { className: 'slim-cm-diff-pane' },
                               h('div', { className: 'slim-cm-diff-pane-head' },
                                 h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
-                                h('span', null, '约 ' + formatNumber(g.beforeTokens) + ' tokens'),
+                                h('span', null,
+                                  '主请求约 ' + formatNumber(g.beforeTokens) + ' tokens'
+                                  + (g.inputChars > 0 ? ' · 压缩输入 ' + formatNumber(g.inputChars) + ' 字符' : ''),
+                                ),
                               ),
-                              h('div', { className: 'slim-cm-diff-content' }, g.beforeContent || '（无内容）'),
+                              h('div', { className: 'slim-cm-diff-content' },
+                                h('div', null, g.beforeContent || '（无内容）'),
+                                beforeDetails.length > 0
+                                  ? h('details', { className: 'slim-cm-details' },
+                                      h('summary', null, '展开查看实际送入压缩模型的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
+                                      h('div', { className: 'slim-cm-details-list' },
+                                        beforeDetails.map((detail, di) =>
+                                          h('div', { key: di },
+                                            h('div', { className: 'slim-cm-details-label' }, detail.label),
+                                            h('pre', { className: 'slim-cm-details-pre' }, detail.content),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : null,
+                              ),
                             ),
                             h('div', { className: 'slim-cm-diff-pane' },
                               h('div', { className: 'slim-cm-diff-pane-head' },
@@ -1299,7 +1488,7 @@ window.__ModuleLoader__.load({
                                 ),
                               ),
                               h('div', { className: 'slim-cm-diff-content' },
-                                isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                                isSuccess ? g.afterContent : (g.staleReason || g.errorMessage || '本次压缩失败，未生成新摘要。')),
                             ),
                           ),
                         )
@@ -1319,7 +1508,7 @@ window.__ModuleLoader__.load({
                     : '请选择至少一个刻度或拖动选择区间',
                 ),
                 h('div', { className: 'slim-cm-footer-actions' },
-                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: () => void handleClose() }, '取消'),
+                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '取消'),
                   h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-primary',
@@ -1332,7 +1521,8 @@ window.__ModuleLoader__.load({
               ? h(React.Fragment, null,
                   h('div', { className: 'slim-cm-footer-info' }, '正在调用压缩模型，尚未改动原有历史'),
                   h('div', { className: 'slim-cm-footer-actions' },
-                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: () => void cancelGeneration() }, '取消生成'),
+                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '暂时收起'),
+                    h('button', { type: 'button', className: 'slim-cm-btn slim-cm-btn-danger', onClick: () => void cancelGeneration() }, '取消生成'),
                   ),
                 )
               : h(React.Fragment, null,
@@ -1342,14 +1532,20 @@ window.__ModuleLoader__.load({
                         + (totalSavedSelected >= 0
                           ? '预计释放约 ' + formatNumber(totalSavedSelected) + ' tokens'
                           : '预计增加约 ' + formatNumber(Math.abs(totalSavedSelected)) + ' tokens')
-                      : '未勾选任何替换项（可勾选或放弃）',
+                      : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
                   ),
                   h('div', { className: 'slim-cm-footer-actions' },
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn',
                       disabled: committing,
-                      onClick: () => void handleClose(),
+                      onClick: handleMinimizeOrClose,
+                    }, '暂时收起'),
+                    h('button', {
+                      type: 'button',
+                      className: 'slim-cm-btn slim-cm-btn-danger',
+                      disabled: committing,
+                      onClick: handleDiscardAll,
                     }, '全部放弃'),
                     h('button', {
                       type: 'button',
@@ -1360,6 +1556,10 @@ window.__ModuleLoader__.load({
                   ),
                 ),
         )))
+
+        return createPortal && typeof document !== 'undefined' && document.body
+          ? createPortal(modalNode, document.body)
+          : modalNode
       }
 
       function CompactDialogOverlay({ sessionId, useProjection }) {
@@ -1372,24 +1572,96 @@ window.__ModuleLoader__.load({
           }
         }, [sessionId, preset])
 
-        const [open, setOpen] = React.useState(false)
-        React.useEffect(() => {
-          if (!sessionId) return undefined
-          let set = dialogListeners.get(sessionId)
-          if (!set) {
-            set = new Set()
-            dialogListeners.set(sessionId, set)
-          }
-          const onOpen = () => setOpen(true)
-          set.add(onOpen)
-          return () => {
-            set.delete(onOpen)
-            if (set.size === 0) dialogListeners.delete(sessionId)
-          }
-        }, [sessionId])
+        const compactState = useCompactSessionState(sessionId)
 
-        if (!open || !isSlimPreset(preset)) return null
-        return h(CompactDialogModal, { sessionId, open, onClose: () => setOpen(false) })
+        // Poll generating jobs in the background even when minimized so the dock pill updates automatically.
+        React.useEffect(() => {
+          if (!sessionId || compactState.phase !== 'generating' || !compactState.previewId) return undefined
+          const pid = compactState.previewId
+          let stopped = false
+          let timer = null
+
+          async function poll() {
+            try {
+              const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
+                sessionId,
+                previewId: pid,
+              })
+              if (stopped) return
+              if (!pr?.ok) {
+                setCompactState(sessionId, prev => prev.previewId === pid
+                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: pr?.error?.message || '读取压缩进度失败' }
+                  : prev)
+                return
+              }
+              const snapshot = pr.value
+              if (snapshot.status !== 'running') {
+                if (snapshot.status === 'cancelled') {
+                  setCompactState(sessionId, prev => prev.previewId === pid
+                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null }
+                    : prev)
+                } else {
+                  setCompactState(sessionId, prev => prev.previewId === pid
+                    ? {
+                        ...prev,
+                        phase: 'preview',
+                        preview: snapshot,
+                        checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
+                      }
+                    : prev)
+                }
+                return
+              }
+              setCompactState(sessionId, prev => prev.previewId === pid ? { ...prev, preview: snapshot } : prev)
+            } catch (err) {
+              if (!stopped) {
+                setCompactState(sessionId, prev => prev.previewId === pid
+                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: errorText(err) }
+                  : prev)
+              }
+              return
+            }
+            if (!stopped) timer = setTimeout(poll, 350)
+          }
+
+          timer = setTimeout(poll, 250)
+          return () => {
+            stopped = true
+            if (timer) clearTimeout(timer)
+          }
+        }, [sessionId, compactState.phase, compactState.previewId])
+
+        if (!compactState.open || !isSlimPreset(preset)) return null
+        return h(CompactDialogModal, { sessionId, compactState })
+      }
+
+      function CompactDockIndicator({ sessionId, useProjection }) {
+        const preset = useProjection('agentPreset')
+        const compactState = useCompactSessionState(sessionId)
+        if (!isSlimPreset(preset)) return null
+        if (compactState.open || !compactState.minimized || !compactState.previewId) return null
+        if (compactState.phase !== 'generating' && compactState.phase !== 'preview') return null
+
+        const preview = compactState.preview
+        const isGenerating = compactState.phase === 'generating'
+        const label = isGenerating
+          ? '主动压缩生成中（' + (preview?.completedCount ?? 0) + '/' + (preview?.totalCount ?? 0) + '）'
+          : '主动压缩预览待确认（' + (preview?.succeededCount ?? 0) + ' 项可用）'
+
+        return h('span', { className: 'slim-cm-dock-pill', role: 'status' },
+          h('style', null, COMPACT_DOCK_STYLES),
+          h('span', { className: 'slim-cm-dock-text' }, label),
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-dock-btn',
+            onClick: () => openCompactDialog(sessionId),
+          }, isGenerating ? '查看进度' : '恢复预览'),
+          h('button', {
+            type: 'button',
+            className: 'slim-cm-dock-btn slim-cm-dock-btn-ghost',
+            onClick: () => discardCompactDialog(sessionId),
+          }, isGenerating ? '取消生成' : '放弃'),
+        )
       }
 
       function WaitNotice({ sessionId, useSession, useProjection }) {
@@ -1944,6 +2216,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock', id: 'slim-failure-notice', order: -9,
       }, FailureNotice))
+
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock', id: 'slim-compact-dock', order: -8,
+      }, CompactDockIndicator))
 
       function SlimSettingsIcon({ size = 16 }) {
         return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },

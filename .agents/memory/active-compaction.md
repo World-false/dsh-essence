@@ -27,6 +27,7 @@ metadata:
 ## 分段主动压缩、递归压缩与预览确认
 
 - **桌面端入口与兼容**：通过 `commandUi.decorate({ name: 'compact', available, ui: { kind: 'action', run } })` 仅对 `slim` 与 `slim-standard` 会话弹出横向尺子选区窗口，不影响原生预设；CLI / 无图形界面 / SDK 的 `/compact` 保持直接全量主动压缩。
-- **数据结构与来源校验**：状态新增 `compactions[]`（同时向下兼容旧版单段 `compaction`），每段记录 `id`、`startTurn`/`endTurn`、`roundEndSeqs`、`rangeDigest`、`mode`（`partial`/`full`）与 `generation`。原生撤回或替换仅使受影响分段失效，未受影响分段保持有效。
-- **分组与材料规则**：独立点击 = 独立任务，连续拖动 = 合并任务，相邻选区绝不自动合并。已被自动记忆覆盖的普通轮仅送精简问答；未被覆盖（含延迟一轮/失败）送完整工作记录（排除隐藏思考）；已有摘要刻度直接送摘要正文实现递归压缩；分段压缩不混入跨轮 `state.memory`，一键全选整合已有摘要、问答、有效 `state.memory` 与未覆盖工作记录。
-- **预览确认与并发**：生成阶段仅在内存中持有候选预览（`pendingPreviews`），不改状态也不写压缩记录；Token 估算反映对主请求的真实占用影响（含摘要头开销、不含已不在主请求中的工具过程），仅在净减少时默认勾选；单行失败隔离不阻塞其余行；确认替换直接提交缓存摘要不再重复调模型，提交前按 `rangeDigest` 与源分段校验，预览期间新追加轮次不阻塞提交，所选范围发生撤回/冲突则整批拒绝（`PREVIEW_STALE`）。
+- **宿主挂载与收起恢复**：`CompactDialogModal` 经 `ReactDOM.createPortal` 挂载至 `document.body`（遵循 DSH `slots.ts` 对 `conversation.input.overlay` 的要求，避免被 `composerSeat` 的 `will-change: transform` 限制）。弹窗按会话保存暂时收起状态，生成/预览期点击遮罩、`×` 或「暂时收起」最小化为 `conversation.composer.dock` 内的非阻塞状态条，不调用 `compactDiscard`；恢复时不重复调模型并刷新实时 Token 差值与过期状态。
+- **数据结构与来源校验**：状态 `compactions[]` 与 `CompressionHistoryRecorder` 的主动记录均保存 `roundEndSeqs` 与 `rangeDigest`；原生撤回或替换仅使受影响分段与对应历史记录失效，未受影响分段的摘要与压缩页历史记录均保持可读。
+- **分组、范围与材料规则**：独立点击 = 独立任务，连续拖动 = 合并任务，相邻选区绝不自动合并。`isFull` 严格由当前有效 `closedRounds` 是否全覆盖决定，不信任客户端旧标记。已被自动记忆覆盖的普通轮仅送精简问答；未被覆盖（含延迟一轮/失败）送完整工作记录（排除隐藏思考），并在预览左侧提供默认折叠的工作记录展开区同时区分主请求估算 Token 与压缩输入字符数；已有摘要刻度直接送摘要正文实现递归压缩。
+- **预览实时核算、原子提交与自动压缩并发**：`getCompactionPreview` 按最新上下文与保留中的自动记忆重新核算 `beforeTokens`、`savedTokens` 与 `defaultChecked`（仅预计净减少时默认勾选）。多组生成前/后逐组校验有效性，撤回组直接标过期不送模型。`commitCompactionPreview` 通过 `ctl.mutate(..., { atomicGuard })` 保证整批原子提交（落盘前失效即整批拒绝 `PREVIEW_STALE`，绝不部分写入）；提交后立即中止/清理已被覆盖的在途与排队自动压缩任务，且 `compressOnce` 在成功与失败路径均兜底识别已被主动压缩覆盖，不留卡死 `compressing` 或误报失败。

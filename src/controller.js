@@ -435,31 +435,42 @@ export function makeController({ agent, session, store, config, logger, state, r
       return ctl.state
     },
 
-    async mutate(fn, signal) {
+    async mutate(fn, signal, options = {}) {
+      const atomicGuard = typeof options?.atomicGuard === 'function' ? options.atomicGuard : null
+      const staleError = () => {
+        if (typeof options?.staleError === 'function') return options.staleError()
+        return options?.staleError ?? historyChangedError()
+      }
       const run = ctl.lock.catch(() => {}).then(async () => {
         const skipped = () => ({ changed: false, state: ctl.state, skipped: 'disposed' })
         if (ctl.disposed) return skipped()
         const proposed = await fn(ctl.state)
         if (proposed === ctl.state) return { changed: false, state: ctl.state }
         const view0 = ctl.view()
+        if (atomicGuard && !atomicGuard(view0, proposed)) throw staleError()
         let current = ctl.rebase(proposed, ctl.digests(view0), undefined, view0)
+        if (atomicGuard && current !== proposed) throw staleError()
         for (;;) {
           // save(false) means the atomic write was fenced immediately before
           // rename; an invalid input must never be made visible in memory.
           const published = await store.save(session.id, current, () => {
             if (ctl.disposed || signal?.aborted) return false
             const liveView = ctl.view()
-            return validState(current, ctl.digests(liveView), liveView) === current
+            if (validState(current, ctl.digests(liveView), liveView) !== current) return false
+            if (atomicGuard && !atomicGuard(liveView, current)) return false
+            return true
           })
           if (ctl.disposed) return skipped()
           if (published === false) signal?.throwIfAborted()
           const liveView = ctl.view()
+          if (atomicGuard && !atomicGuard(liveView, current)) throw staleError()
           const checked = ctl.rebase(current, ctl.digests(liveView), undefined, liveView)
           if (checked === current) {
-            if (published === false) throw historyChangedError()
+            if (published === false) throw atomicGuard ? staleError() : historyChangedError()
             ctl.state = checked
             return { changed: true, state: checked }
           }
+          if (atomicGuard) throw staleError()
           // Effective history changed across I/O. Remove invalid fields and
           // persist the clean value before releasing the writer lock. Each pass
           // only drops fields, so this cannot cycle.
