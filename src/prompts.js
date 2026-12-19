@@ -69,28 +69,15 @@ Nothing to retain.`
 function scopeInstructions(scopeKind) {
   switch (scopeKind) {
     case 'single-turn':
-      return {
-        opening: 'Perform active context compaction for a single selected turn. Create a concise, self-contained historical summary representing only that turn.',
-        usage: `It replaces only this turn in chronological context. Surrounding turns and existing working memory remain separate. The host supplies system prompts, global and project rules, skills and environment separately. Do not repeat them.
-Represent only what happened in this turn. Do not speculate about or pull in events from earlier or later turns, and do not describe a temporary state from this turn as the final state of the entire conversation.`,
-        organization: `Focus on the user's request, key facts, decisions, user corrections, constraints, actual actions, verification results, open items and lookup clues from this turn.
-Let the summary length reflect actual information density: do not pad to fill a format, and do not drop critical specifics merely to chase a higher compression ratio.`,
-      }
     case 'range':
-      return {
-        opening: 'Perform active context compaction for a selected contiguous range of turns. Create a concise, self-contained historical summary representing only this range.',
-        usage: `It replaces only the selected turns (and any existing summaries inside this range) in their original chronological position. Unselected turns before or after this range and existing working memory remain separate. The host supplies system prompts, global and project rules, skills and environment separately. Do not repeat them.
-Read the supplied materials in chronological order. They may combine existing historical summaries, verbatim dialogue and full work records for uncovered turns. Represent only what occurred within this selected range—never pull in outside events or frame an intermediate state within this range as the final state of the entire conversation.`,
-        organization: `Focus on the user's goals, conclusions, explicit corrections, valid decisions, constraints, actual actions, verification results, unresolved items and lookup clues within this range. Merge related discussion across turns in the range without retelling turn by turn.
-When condensing earlier summaries together with other turns, double-check that exact numbers, paths, versions, identifiers, key conclusions and user corrections survive intact. Let length follow actual information density—do not pad or sacrifice important facts for compression ratio.`,
-      }
     case 'recompact-summary':
       return {
-        opening: 'Perform recursive active compaction on an existing historical summary. Produce a tighter, cleaner summary of the same covered turn range.',
-        usage: `It replaces only the existing historical summary for this turn range in chronological context. Do not expand or invent events outside what the existing summary states, and do not describe a past state from this range as the final state of the entire conversation.
-The host supplies system prompts, global and project rules, skills and environment separately. Do not repeat them.`,
-        organization: `Tighten wording, eliminate redundancy and merge overlapping points while strictly preserving critical facts: exact numbers, file paths, versions, identifiers, important conclusions, user decisions, corrections, constraints, open items and verification or lookup clues.
-Do not fabricate missing details, do not pad to fill a format, and do not discard critical information merely to force a shorter length.`,
+        opening: 'Perform active context compaction. Replace only the target specified in the final [Task] with a concise historical summary.',
+        usage: `The history is in chronological order. The target appears in place, once. Only its turns and any matching work records are source material. An existing summary stands for its entire range. Do not reconstruct the original turns.
+All other turns and working memory are read-only context that will remain separate. Use them to resolve references (e.g. "the second option"), identify the topic and judge relevance. Include only the minimal identifying detail needed to understand the target. Never import outside actions, decisions, corrections or pending work, or attribute later knowledge to earlier turns. Context may be partial. If a reference remains ambiguous, preserve the uncertainty.
+The host supplies rules, skills and environment separately. Do not repeat them.`,
+        organization: `Merge related points without retelling each exchange. Keep the user's intent, decisions, corrections, necessary constraints, outcomes, verification limits and genuinely open items as of the target. Do not present that historical state as the current state of the whole conversation.
+State each fact once. Omit routine introductions, redundant explanations and resolved misunderstandings unless the correction matters. Keep casual exchanges brief. Preserve critical specifics without padding or chasing a fixed ratio.`,
       }
     case 'full':
     default:
@@ -135,7 +122,7 @@ Return only the summary starting with "## Historical Summary". Organize headings
 // Keep embedded copies of our own delimiters from ending a material section.
 export function escapeMaterial(text) {
   return String(text ?? '').replace(
-    /<(\/?(?:conversation-history|previous-memory|new-records|history-summary|previous-history-summary|uncovered-records|selected-history-summary|selected-dialogue|selected-work-records))>/gi,
+    /<(\/?(?:conversation-history|previous-memory|new-records|history-summary|previous-history-summary|uncovered-records|selected-history-summary|selected-dialogue|selected-work-records|dialogue|reference-memory))>/gi,
     '&lt;$1&gt;',
   )
 }
@@ -210,6 +197,15 @@ export function buildCompressionUserPrompt({
   return sections.join('\n')
 }
 
+// These blocks must not identify a selection. Different tasks share this prefix.
+export function formatActiveContextBlock({ kind, startTurn, endTurn, text }) {
+  const range = formatRangeText(startTurn, endTurn)
+  const body = escapeMaterial(text.trim())
+  if (kind === 'memory') return `[Working memory · ${range} · Reference only]\n<reference-memory>\n${body}\n</reference-memory>\n\n`
+  if (kind === 'summary') return `[Existing historical summary · ${range}]\n<history-summary>\n${body}\n</history-summary>\n\n`
+  return `[Dialogue · ${range}]\n<dialogue>\n${body}\n</dialogue>\n\n`
+}
+
 export function buildActiveCompactionUserPrompt({
   previousCompaction = null,
   previousCompactions = null,
@@ -222,8 +218,27 @@ export function buildActiveCompactionUserPrompt({
   scopeKind = 'full',
   startTurn = null,
   endTurn = null,
+  context = null,
 }) {
   const sections = []
+  if (scopeKind !== 'full') {
+    const history = context ?? items.filter(item => item.kind !== 'records').map(formatActiveContextBlock).join('')
+    for (const item of items) {
+      if (item.kind !== 'records') continue
+      sections.push(
+        `[Supplementary work records · ${formatRangeText(item.startTurn, item.endTurn)}]`,
+        '<selected-work-records>', escapeMaterial(item.text.trim()), '</selected-work-records>', '',
+      )
+    }
+    const range = formatRangeText(startTurn, endTurn)
+    const action = scopeKind === 'recompact-summary'
+      ? 'Tighten the existing summary without reconstructing raw dialogue.'
+      : scopeKind === 'single-turn'
+        ? 'Summarize this single turn.'
+        : 'Consolidate this range by topic, including any existing summaries within it.'
+    sections.push('[Task]', `Target: ${range} only. ${action} Use surrounding history and working memory only for interpretation. Return only the English summary for the target.`)
+    return history + sections.join('\n')
+  }
   if (Array.isArray(items) && items.length > 0) {
     for (const item of items) {
       const text = item?.text?.trim()
@@ -256,7 +271,7 @@ export function buildActiveCompactionUserPrompt({
         )
       }
     }
-    if (scopeKind === 'full' && previousMemory?.summary?.trim() && !isEmptyMemory(previousMemory.summary)) {
+    if (previousMemory?.summary?.trim() && !isEmptyMemory(previousMemory.summary)) {
       sections.push(
         `[Working memory · Through turn ${previousMemory.coversThroughTurn}]`,
         '<previous-memory>',
@@ -265,20 +280,8 @@ export function buildActiveCompactionUserPrompt({
         '',
       )
     }
-    const targetStart = startTurn ?? items[0]?.startTurn ?? 1
     const targetEnd = endTurn ?? throughTurn ?? items.at(-1)?.endTurn ?? targetStart
-    const rangeLabel = formatRangeText(targetStart, targetEnd)
-    let taskLine
-    if (scopeKind === 'recompact-summary') {
-      taskLine = `Re-compact the existing historical summary for ${rangeLabel} into a tighter, accurate English summary. Preserve exact numbers, paths, versions, identifiers, decisions, corrections and open items. Return only the summary.`
-    } else if (scopeKind === 'single-turn') {
-      taskLine = `Summarize ${rangeLabel} into a concise standalone English summary representing only this turn. Preserve key facts, decisions, corrections, actions, verification results and open items. Return only the summary.`
-    } else if (scopeKind === 'range') {
-      taskLine = `Consolidate ${rangeLabel} by topic into a concise standalone English summary representing only this selected range. Preserve key facts, decisions, corrections, actions, verification results and open items. Return only the summary.`
-    } else {
-      taskLine = `Consolidate history through turn ${targetEnd} by topic into a standalone English summary. Preserve key conclusions and context for continuing the conversation. Return only the summary.`
-    }
-    sections.push('[Task]', taskLine)
+    sections.push('[Task]', `Consolidate history through turn ${targetEnd} by topic into a standalone English summary. Preserve key conclusions and context for continuing the conversation. Return only the summary.`)
     return sections.join('\n')
   }
 

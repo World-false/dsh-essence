@@ -1425,6 +1425,7 @@ window.__ModuleLoader__.load({
             const groupsPayload = describedTasks.map((entry, idx) => ({
               id: entry.task.id || ('group-' + (idx + 1)),
               itemIds: entry.info.itemIds,
+              isFull: entry.info.isAll,
             }))
             const res = await ctx.connection.rpc.call('/dsh-slim', 'compactGenerate', {
               sessionId,
@@ -1564,7 +1565,7 @@ window.__ModuleLoader__.load({
         const tickWidth = dense ? 30 : items.length > 12 ? 42 : 56
 
         let headerTitle = '主动压缩 · 选择轮次'
-        let headerSubtitle = '点击刻度独立压缩，按住拖动合并为一份摘要；确认前不会改动原有历史。'
+        let headerSubtitle = '单击独立压缩，拖选合并。模型默认参考全部精简历史和补充记忆，确认后只替换选中内容。'
         if (phase === 'generating') {
           headerTitle = '正在生成压缩摘要'
           headerSubtitle = '各选区正在独立生成候选摘要；可暂时收起继续聊天，生成完成后再回来确认。'
@@ -2050,7 +2051,7 @@ window.__ModuleLoader__.load({
                                   h('div', null, g.beforeContent || '（无内容）'),
                                   beforeDetails.length > 0
                                     ? h('details', { className: 'slim-cm-details' },
-                                        h('summary', null, '展开查看实际送入压缩模型的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
+                                        h('summary', null, '展开查看选中轮次的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
                                         h('div', { className: 'slim-cm-details-list' },
                                           beforeDetails.map((detail, di) =>
                                             h('div', { key: di },

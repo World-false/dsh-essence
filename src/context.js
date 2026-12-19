@@ -191,9 +191,8 @@ export function compressionHistory(view, targetSeq, hiddenThrough = -1, compacte
   return lines
 }
 
-// Exact dialogue projection for a specific set of closed round endSeqs.
-export function compactionDialogueForSeqs(view, seqSet) {
-  if (!seqSet || seqSet.size === 0) return ''
+function visitCompactionDialogue(view, seqSet, emit) {
+  if (!seqSet?.size) return
   const { byTurn } = view.transcript
   const info = new Map()
   const last = new Map()
@@ -204,7 +203,6 @@ export function compactionDialogueForSeqs(view, seqSet) {
       last.set(round.turn, i)
     }
   })
-  const lines = []
   view.entries.forEach((entry, i) => {
     const round = byTurn.get(entry.turn)
     if (!round?.closed || !seqSet.has(round.endSeq)) return
@@ -213,14 +211,33 @@ export function compactionDialogueForSeqs(view, seqSet) {
     if (isRealUserMessage(entry.message) || entry.message.role === 'assistant') {
       const messages = []
       appendDialogue(messages, entry, round, history, 'compression')
-      for (const message of messages) lines.push(textOf(message))
+      const includedSeq = history.overflow && isRealUserMessage(entry.message) ? null : entry.seq
+      for (const message of messages) emit(round.endSeq, textOf(message), includedSeq)
     }
     if (last.get(round.turn) === i && (round.endReason?.kind !== 'completed' || history.finalSeq === undefined)) {
-      lines.push('[Turn ' + round.turn + ' · ' + compressionEndReason(round.endReason) + '] ' +
+      emit(round.endSeq, '[Turn ' + round.turn + ' · ' + compressionEndReason(round.endReason) + '] ' +
         (history.finalSeq === undefined ? 'No final reply recorded.' : 'Partial reply only.') + ' Do not assume completion.')
     }
   })
+}
+
+export function compactionDialogueForSeqs(view, seqSet, includedSeqs = null) {
+  const lines = []
+  visitCompactionDialogue(view, seqSet, (_, line, seq) => {
+    lines.push(line)
+    if (seq != null) includedSeqs?.add(seq)
+  })
   return lines.join('\n\n')
+}
+
+// Reuse the same projection for optional context without rescanning the entire session per turn.
+export function compactionDialogueBySeq(view, seqSet) {
+  const bySeq = new Map()
+  visitCompactionDialogue(view, seqSet, (seq, line) => {
+    if (!bySeq.has(seq)) bySeq.set(seq, [])
+    bySeq.get(seq).push(line)
+  })
+  return bySeq
 }
 
 // Exact dialogue projection for active compaction over closed rounds in

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import {
   buildActiveCompactionSystemPrompt, buildActiveCompactionUserPrompt,
   buildCompressionSystemPrompt, buildCompressionUserPrompt,
+  formatActiveContextBlock,
 } from '../src/prompts.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -28,11 +29,24 @@ const active = buildActiveCompactionUserPrompt({
   previousMemory: { summary: previousMemory, coversThroughTurn: 31 },
   uncoveredRecords: records, uncoveredFromTurn: 32, throughTurn: 32,
 })
+const partial = buildActiveCompactionUserPrompt({
+  scopeKind: 'range', startTurn: 2, endTurn: 4, items: [],
+  context: [
+    { kind: 'dialogue', startTurn: 1, endTurn: 1, text: '…第 1 轮给出三个方案…' },
+    { kind: 'dialogue', startTurn: 2, endTurn: 2, text: '…第 2 轮选择第二个方案…' },
+    { kind: 'summary', startTurn: 3, endTurn: 4, text: '…第 3～4 轮的已有摘要…' },
+    { kind: 'dialogue', startTurn: 5, endTurn: 5, text: '…第 5 轮的问答…' },
+    { kind: 'memory', endTurn: 5, text: '…截至第 5 轮的自动补充记忆…' },
+  ].map(formatActiveContextBlock).join(''),
+})
 const section = [
   start, '', '#### 每轮自动压缩', '', '```text', buildCompressionSystemPrompt(), '```', '',
   '示例中，第 1～30 轮已主动压缩，第 31 轮有自动记忆，正在处理第 32 轮。', '',
   '```text', automatic, '```', '',
-  '#### 主动压缩', '', '```text', buildActiveCompactionSystemPrompt(), '```', '',
+  '#### 分段主动压缩', '', '```text', buildActiveCompactionSystemPrompt('range'), '```', '',
+  '下面只压缩第 2～4 轮。第 1 轮帮助识别第二个方案，第 5 轮和自动记忆只提供背景。', '',
+  '```text', partial, '```', '',
+  '#### 全量主动压缩', '', '```text', buildActiveCompactionSystemPrompt(), '```', '',
   '如果第 32 轮自动压缩失败，此时执行 `/compact`，模型会收到以下材料。第 32 轮的问答和工具结果只在最后的工作记录中出现一次。', '',
   '```text', active, '```', '', end,
 ].join('\n')

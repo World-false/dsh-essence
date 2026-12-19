@@ -3,6 +3,7 @@ import { captureEffective } from './effective.js'
 import {
   autoEligibleClosedRounds,
   compactionDialogue,
+  compactionDialogueBySeq,
   compactionDialogueForSeqs,
   compactionMessage,
   compressionHistory,
@@ -27,6 +28,7 @@ import {
   buildCompressionSystemPrompt,
   buildCompressionUserPrompt,
   escapeMaterial,
+  formatActiveContextBlock,
   isEmptyMemory,
 } from './prompts.js'
 import { computeRangeDigest, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
@@ -812,16 +814,17 @@ function buildGroupMaterialAndDisplay(ctl, view, state, selectedItems, isFull) {
         displayParts.push(`### ${item.label}（精简问答）\n\n${dialogue.trim()}`)
       }
     } else {
+      const includedSeqs = new Set()
+      const dialogue = compactionDialogueForSeqs(view, new Set([round.endSeq]), includedSeqs).trim()
       const records = buildCompressionMaterial([round]).join('\n\n').trim()
       if (records) {
         promptItems.push({
           kind: 'records',
           startTurn: round.turn,
           endTurn: round.turn,
-          text: records,
+          text: isFull ? records : buildCompressionMaterial([round], { includedSeqs }).join('\n\n').trim(),
         })
       }
-      const dialogue = compactionDialogueForSeqs(view, new Set([round.endSeq])).trim()
       const previewText = dialogue || records
       const tag = item.deferred ? '（延迟一轮 · 含完整工作记录）' : '（未自动压缩 · 含完整工作记录）'
       displayParts.push(`### ${item.label}${tag}\n\n${previewText}`)
@@ -866,6 +869,64 @@ function buildGroupMaterialAndDisplay(ctl, view, state, selectedItems, isFull) {
     beforeDetails,
     maxSourceGeneration,
   }
+}
+
+// Read the effective history at send time. Do not retain background text in
+// preview state or expand an existing summary back into the original dialogue.
+function partialContextBlocks(view, state, group) {
+  const { closedRounds } = view.transcript
+  const segments = getCompactionSegments(state, view.transcript)
+  const byFirstSeq = new Map(segments.map(seg => [seg.roundEndSeqs[0], seg]))
+  const compacted = compactedSeqSet(state, closedRounds)
+  const selected = new Set(group.roundEndSeqs)
+  const eligible = closedRounds.filter(r => r.endSeq <= group.referenceThrough &&
+    (selected.has(r.endSeq) || byFirstSeq.has(r.endSeq) || r.endSeq > (state.archive?.throughSeq ?? -1)))
+  const dialogue = compactionDialogueBySeq(view, new Set(eligible.filter(r => !compacted.has(r.endSeq)).map(r => r.endSeq)))
+  const blocks = []
+  function add(item, distance) {
+    const text = formatActiveContextBlock(item)
+    blocks.push({ text, distance, tokens: estimateTextTokens(text) })
+  }
+  for (const round of eligible) {
+    const seg = byFirstSeq.get(round.endSeq)
+    const text = seg?.summary ?? dialogue.get(round.endSeq)?.join('\n\n')
+    if (!text || (seg && seg.endSeq > group.referenceThrough)) continue
+    const startTurn = seg?.startTurn ?? round.turn
+    const endTurn = seg?.endTurn ?? round.turn
+    const distance = selected.has(round.endSeq) ? 0 : Math.max(1, group.startTurn - endTurn, startTurn - group.endTurn)
+    add({ kind: seg ? 'summary' : 'dialogue', startTurn, endTurn, text }, distance)
+  }
+  const memory = state.memory
+  if (memory?.coversThroughSeq <= group.referenceThrough && memory.summary?.trim() && !isEmptyMemory(memory.summary)) {
+    // If space runs short, prefer immediate neighbours, then memory, then more distant turns.
+    add({ kind: 'memory', endTurn: memory.coversThroughTurn, text: memory.summary }, 1.5)
+  }
+  return blocks
+}
+
+function previewPrompt(group, view, state, budget, referenceLimit) {
+  const input = {
+    items: group.promptItems,
+    previousMemory: group.validMemory,
+    scopeKind: group.scopeKind,
+    startTurn: group.startTurn,
+    endTurn: group.endTurn,
+  }
+  if (group.mode === 'full') {
+    return { userPrompt: buildActiveCompactionUserPrompt(input), referenceTokens: 0 }
+  }
+  const blocks = partialContextBlocks(view, state, group)
+  const task = buildActiveCompactionUserPrompt({ ...input, context: '' })
+  const requiredTokens = blocks.reduce((n, b) => n + (b.distance === 0 ? b.tokens : 0), estimateTextTokens(task))
+  const room = Math.min(budget - requiredTokens, referenceLimit)
+  let referenceTokens = 0
+  const optional = blocks.filter(b => b.distance > 0).sort((a, b) => a.distance - b.distance)
+  for (const block of optional) {
+    if (referenceTokens + block.tokens <= room) referenceTokens += block.tokens
+    else block.text = ''
+  }
+  // Render in chronological order even when space was allocated by distance.
+  return { userPrompt: blocks.map(b => b.text).join('') + task, referenceTokens }
 }
 
 function serializePreviewGroup(group) {
@@ -1051,6 +1112,8 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
       rangeDigest,
       historyDigest,
       sourceSegments,
+      // A stale select-all request must not silently include later turns.
+      referenceThrough: raw?.isFull && !isFull ? endSeq : allClosedSeqs.at(-1),
       mode,
       scopeKind,
       maxSourceGeneration,
@@ -1149,55 +1212,54 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           }
           if (combinedSignal.aborted || ctl.disposed) throw activeCancelledError(combinedSignal)
 
-          // Re-validate immediately before preparing/sending the LLM request in case
-          // effective history changed while awaiting resolveModelInfo.
-          const preSendView = ctl.view()
-          const preSendState = ctl.refresh(preSendView)
-          try {
-            validatePreviewGroupsAgainstLive([group], preSendView, preSendState)
-          } catch (staleErr) {
-            markPreviewGroupStale(group, staleErr.message, { markFailed: true })
-            continue
-          }
-
           const systemPrompt = buildActiveCompactionSystemPrompt(group.scopeKind)
-          const userPrompt = buildActiveCompactionUserPrompt({
-            items: group.promptItems,
-            previousMemory: group.validMemory,
-            scopeKind: group.scopeKind,
-            startTurn: group.startTurn,
-            endTurn: group.endTurn,
-            throughTurn: group.endTurn,
-          })
-          group.inputChars = userPrompt.length
           const sameRoute = header?.provider === route.provider && header?.model === route.model
           const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
           const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
           group.maxTokens = maxTokens ?? null
           const window = info?.context?.contextWindow
           const knownWindow = Number.isFinite(window) && window > 0
-          if (knownWindow) {
-            const estimatedInput = estimateTextTokens(systemPrompt) + estimateTextTokens(userPrompt) + 256
-            const reserve = maxTokens ?? Math.min(4096, Math.floor(window * 0.25))
-            const limit = Math.floor(window * 0.95)
-            if (estimatedInput + reserve > limit) {
-              const error = new Error(`主动压缩材料超出模型上下文窗口（约 ${estimatedInput + reserve} tokens，上限 ${limit} tokens）`)
-              error.code = 'CONTEXT_WINDOW_EXCEEDED'
-              throw error
+          const reserve = maxTokens ?? (knownWindow ? Math.min(4096, Math.floor(window * 0.25)) : 0)
+          const limit = knownWindow ? Math.floor(window * 0.95) : Infinity
+          const overhead = estimateTextTokens(systemPrompt) + 256 + reserve
+          let referenceLimit = Infinity
+          let summary
+          for (;;) {
+            // Re-check after model resolution and before any overflow retry.
+            const preSendView = ctl.view()
+            const preSendState = ctl.refresh(preSendView)
+            validatePreviewGroupsAgainstLive([group], preSendView, preSendState)
+            const { userPrompt, referenceTokens } = previewPrompt(
+              group, preSendView, preSendState, limit - overhead, referenceLimit,
+            )
+            group.inputChars = userPrompt.length
+            const total = overhead + estimateTextTokens(userPrompt)
+            if (total > limit) {
+              throw Object.assign(
+                new Error(`主动压缩材料超出模型上下文窗口（约 ${Math.ceil(total)} tokens，上限 ${limit} tokens），请缩小选区`),
+                { code: 'CONTEXT_WINDOW_EXCEEDED' },
+              )
+            }
+            try {
+              const stream = ctx.llm.stream({
+                provider: route.provider,
+                model: route.model,
+                messages: activeCompactionMessages({ systemPrompt, userPrompt }),
+                ...(maxTokens && { maxTokens }),
+                sessionId: session.id,
+                purpose: 'compaction',
+                signal: combinedSignal,
+              })
+              summary = cleanSummary(await collectStreamText(stream, combinedSignal))
+              break
+            } catch (error) {
+              // Unknown windows and tokenizer differences: one smaller retry,
+              // only on an explicit context overflow, never truncate the target.
+              if (combinedSignal.aborted || ctl.disposed || error?.code !== 'CONTEXT_WINDOW_EXCEEDED'
+                || referenceTokens === 0 || referenceLimit !== Infinity) throw error
+              referenceLimit = Math.floor(referenceTokens / 2)
             }
           }
-
-          const messages = activeCompactionMessages({ systemPrompt, userPrompt })
-          const stream = ctx.llm.stream({
-            provider: route.provider,
-            model: route.model,
-            messages,
-            ...(maxTokens && { maxTokens }),
-            sessionId: session.id,
-            purpose: 'compaction',
-            signal: combinedSignal,
-          })
-          const summary = cleanSummary(await collectStreamText(stream, combinedSignal))
           if (summary.length === 0) throw new Error('主动压缩模型没有返回历史摘要')
           if (config.maxMemoryChars && summary.length > config.maxMemoryChars) {
             throw new Error(`主动压缩历史摘要超过 ${config.maxMemoryChars} 字符上限`)
@@ -1246,7 +1308,9 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           group.errorCode = null
           group.errorMessage = null
         } catch (error) {
-          if (combinedSignal.aborted || ctl.disposed) {
+          if (error?.code === 'PREVIEW_STALE') {
+            markPreviewGroupStale(group, error.message, { markFailed: true })
+          } else if (combinedSignal.aborted || ctl.disposed) {
             group.status = 'cancelled'
             group.errorCode = 'CANCELLED'
             group.errorMessage = '主动压缩已取消'

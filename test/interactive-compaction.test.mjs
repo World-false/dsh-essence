@@ -131,6 +131,12 @@ test('interactive compaction: click vs drag grouping (Cases A, B, C), recursive 
   assert.equal(done35.groups.length, 1)
   assert.equal(done35.groups[0].label, '3–5')
   assert.equal(done35.groups[0].scopeKind, 'range')
+  assert.match(activeCalls[0].user, /Target: Turns 3–5 only/)
+  for (let turn = 1; turn <= 8; turn++) {
+    assert.equal(activeCalls[0].user.split('用户提问-Q' + turn).length, 2, 'each visible turn appears once')
+  }
+  assert.doesNotMatch(activeCalls[0].user, /TOOL-ARG|SECRET-THINKING/)
+  assert.doesNotMatch(done35.groups[0].beforeContent, /提问-Q[12678]|AUTO-MEM/)
 
   const callsBeforeCommit = activeCalls.length
   const commit35 = await b.commit({ previewId: job35.previewId, selectedGroupIds: ['g-35'] })
@@ -168,7 +174,16 @@ test('interactive compaction: click vs drag grouping (Cases A, B, C), recursive 
   assert.equal(doneA.groups[1].nextGeneration, 2)
   assert.equal(doneA.groups[2].scopeKind, 'single-turn')
 
-  // Verify recompact-summary sent ONLY the existing summary text, never raw turns 3-5
+  // Single-turn, range and recursive tasks share the prefix, even when adjacent.
+  const mixed = activeCalls.slice(-3)
+  const prefix = mixed[0].user.split('[Task]')[0]
+  assert.equal(new Set(mixed.map(c => c.sys)).size, 1)
+  assert.equal(mixed[0].sys, activeCalls[0].sys)
+  assert.ok(mixed.every(c => c.user.split('[Task]')[0] === prefix))
+  assert.match(prefix, /提问-Q1[\s\S]*提问-Q2[\s\S]*SUMMARY-1[\s\S]*提问-Q6[\s\S]*提问-Q8[\s\S]*<reference-memory>[\s\S]*AUTO-MEM/)
+  assert.equal(prefix.split('SUMMARY-1').length, 2)
+  assert.deepEqual(mixed.map(c => c.user.match(/Target: (.*?) only/)[1]), ['Turn 1', 'Turns 3–5', 'Turn 6'])
+  // Recompression sees the existing summary, never the underlying raw turns 3–5.
   const recompactCall = activeCalls[activeCalls.length - 2]
   assert.match(recompactCall.user, /SUMMARY-1/)
   assert.doesNotMatch(recompactCall.user, /第3轮用户提问-Q3/)
@@ -306,20 +321,29 @@ test('interactive compaction: material selection (covered Q&A vs uncovered full 
   const done = await waitForPreviewDone(b, job.previewId)
   assert.equal(done.status, 'ready')
 
-  // Turn 1 (covered): Q&A only, NO tool payload, NO cross-turn auto-memory
+  // All tasks see the same Q&A and reference memory. Only the selected,
+  // uncovered turn receives the extra work records.
   const call1 = activeCalls[0]
   assert.match(call1.user, /第1轮用户提问-Q1/)
   assert.match(call1.user, /第1轮助手完整回答-A1/)
   assert.doesNotMatch(call1.user, /TOOL-ARG-T1/, 'covered round must NOT resend tool call args/results')
-  assert.doesNotMatch(call1.user, /AUTO-MEM-ONLY-T1/, 'partial compaction must NOT dump cross-turn state.memory')
+  assert.match(call1.user, /提问-Q2[\s\S]*<reference-memory>\s*AUTO-MEM-ONLY-T1\s*<\/reference-memory>/)
+  assert.doesNotMatch(call1.user, /TOOL-ARG-T2|SECRET-THINKING|SECRET-FINAL|<selected-work-records>/)
+  assert.equal(done.groups[0].beforeTokens, ruler.items[0].estimatedMainTokens)
+  assert.doesNotMatch(done.groups[0].beforeContent, /提问-Q2|AUTO-MEM/)
 
-  // Turn 2 (uncovered/deferred): full work records including tool args/output, NO hidden reasoning, NO state.memory
+  // Turn 2 (uncovered/deferred): work records, no duplicated Q&A or hidden reasoning.
   const call2 = activeCalls[1]
   assert.match(call2.user, /第2轮用户提问-Q2/)
   assert.match(call2.user, /TOOL-ARG-T2/, 'uncovered round MUST include tool call args/output')
   assert.doesNotMatch(call2.user, /SECRET-THINKING-TURN-2/, 'must exclude hidden reasoning')
   assert.doesNotMatch(call2.user, /SECRET-FINAL-THINKING-2/, 'must exclude hidden reasoning')
-  assert.doesNotMatch(call2.user, /AUTO-MEM-ONLY-T1/, 'partial compaction must NOT dump cross-turn state.memory')
+  assert.equal(call1.user.split('[Task]')[0], call2.user.split('[Supplementary work records')[0])
+  assert.equal(call2.user.split('第2轮用户提问-Q2').length, 2)
+  assert.equal(call2.user.split('第2轮助手完整回答-A2').length, 2)
+  assert.match(call2.user, /<reference-memory>[\s\S]*AUTO-MEM-ONLY-T1[\s\S]*<selected-work-records>[\s\S]*Target: Turn 2 only/)
+  assert.doesNotMatch(call2.user, /TOOL-ARG-T1/)
+  assert.equal(done.groups[1].beforeTokens, ruler.items[1].estimatedMainTokens)
 
   b.discard(job.previewId)
 
@@ -900,6 +924,120 @@ function retractTurn(host, session, turn) {
   session.append('user/message', host.createUserMessage({ source: { kind: 'test-retraction' }, content: [] }),
     { surfaceOp: { op: 'replace', startSeq: seqs[0], endSeq: seqs.at(-1) }, sourceEventSeqs: nodes.slice(first, last + 1) })
 }
+
+test('partial compaction: small windows drop distant context first, never truncate the selection, and isolate oversized groups', async t => {
+  const dir = tempDir(t, 'dsh-slim-reference-budget-')
+  const sessionId = 'session-ref-budget'
+  const host = await createInteractiveHost({
+    slimConfig: { storageDir: dir, mode: 'standard', compressionRetries: 0, summaryMaxTokens: 256 },
+  })
+  t.after(() => host.dispose())
+  const calls = []
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      calls.push(textOf(options.messages[1]))
+      return { kind: 'text', text: 'TARGET-ONLY' }
+    }
+    return { kind: 'text', text: 'WORKING-MEMORY' }
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(() => handle.dispose())
+  const b = host.bridge(sessionId)
+  for (let i = 1; i <= 5; i++) {
+    const body = i === 1 || i === 5 ? '远'.repeat(5000) : '近'.repeat(100)
+    host.adapter.pending.push({ kind: 'text', text: `A${i}-${body}-END${i}` })
+    host.followup(handle.agent, `Q${i}`)
+    await handle.agent.whenIdle()
+    await host.waitMemory(sessionId, i)
+  }
+  const { items } = b.inspect()
+  const original = host.ctx.llm.resolveModelInfo.bind(host.ctx.llm)
+  host.ctx.llm.resolveModelInfo = async (...args) => ({
+    ...await original(...args), context: { contextWindow: 3000 },
+  })
+  const job = b.generate({ groups: [0, 2].map(i => ({ id: 'g' + i, itemIds: [items[i].id] })) })
+  const result = await waitForPreviewDone(b, job.previewId)
+  assert.equal(result.groups[0].errorCode, 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(result.groups[1].status, 'success')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /Q2[\s\S]*END2[\s\S]*Q3[\s\S]*END3[\s\S]*Q4[\s\S]*END4[\s\S]*WORKING-MEMORY[\s\S]*Target: Turn 3 only/)
+  assert.doesNotMatch(calls[0], /Q1|Q5|远/)
+  assert.equal(result.groups[1].inputChars, calls[0].length)
+  assert.equal(result.groups[1].beforeTokens, items[2].estimatedMainTokens)
+  assert.doesNotMatch(result.groups[1].beforeContent, /Q2|Q4|WORKING-MEMORY/)
+  b.discard(job.previewId)
+  assert.equal(b.inspect().items.length, 5)
+})
+
+test('partial compaction: server overflow retries once with less context, rechecking withdrawals before sending', async t => {
+  const dir = tempDir(t, 'dsh-slim-reference-live-')
+  const sessionId = 'session-ref-live'
+  const host = await createInteractiveHost({ slimConfig: { storageDir: dir, compressionRetries: 0 } })
+  t.after(() => host.dispose())
+  const calls = []
+  const overflow = { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'limited' } }
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind !== 'slim-active-compaction') {
+      return { kind: 'text', text: 'MEM-' + options.messages[1].content[0].text.slice(-12) }
+    }
+    calls.push(textOf(options.messages[1]))
+    if (calls.length === 1) retractTurn(host, handle.agent.session, 5)
+    if (calls.length === 2) return { kind: 'text', text: 'OK' }
+    return overflow
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(() => handle.dispose())
+  const b = host.bridge(sessionId)
+  await runTurns(host, handle, sessionId, 5)
+  const { items } = b.inspect()
+  const launch = () => b.generate({ groups: [{ id: 'g3', itemIds: [items[2].id] }] })
+  const success = await waitForPreviewDone(b, launch().previewId)
+  assert.equal(success.groups[0].status, 'success')
+  assert.equal(calls.length, 2)
+  assert.match(calls[0], /提问-Q5/)
+  assert.doesNotMatch(calls[1], /提问-Q5|回答-A5/)
+  assert.ok(calls[1].length < calls[0].length)
+  assert.equal(success.groups[0].inputChars, calls[1].length)
+  b.discard(success.previewId)
+  const failed = await waitForPreviewDone(b, launch().previewId)
+  assert.equal(calls.length, 4, 'no unbounded retry')
+  for (const input of calls) assert.match(input, /提问-Q3[\s\S]*回答-A3[\s\S]*Target: Turn 3 only/)
+  assert.equal(failed.groups[0].errorCode, 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(failed.groups[0].afterContent, null)
+})
+
+test('partial compaction: an unrelated retraction during model resolution removes obsolete reference dialogue and memory', async t => {
+  const dir = tempDir(t, 'dsh-slim-ref-retract-')
+  const sessionId = 'session-ref-retract'
+  const host = await createInteractiveHost({ slimConfig: { storageDir: dir, compressionRetries: 0 } })
+  t.after(() => host.dispose())
+  const calls = []
+  let auto = 0
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      calls.push(textOf(options.messages[1]))
+      return { kind: 'text', text: 'TARGET' }
+    }
+    return { kind: 'text', text: 'MEMORY-' + (++auto) }
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(() => handle.dispose())
+  const b = host.bridge(sessionId)
+  await runTurns(host, handle, sessionId, 3)
+  const { items } = b.inspect()
+  const original = host.ctx.llm.resolveModelInfo.bind(host.ctx.llm)
+  host.ctx.llm.resolveModelInfo = async (...args) => {
+    const info = await original(...args)
+    retractTurn(host, handle.agent.session, 3)
+    return info
+  }
+  const job = b.generate({ groups: [{ id: 'g1', itemIds: [items[0].id] }] })
+  const done = await waitForPreviewDone(b, job.previewId)
+  assert.equal(done.groups[0].status, 'success')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /提问-Q1[\s\S]*提问-Q2/)
+  assert.doesNotMatch(calls[0], /提问-Q3|回答-A3|MEMORY-3/)
+})
 
 test('interactive compaction regression (Issue 5.1): retracting Turn 3 mid-generation skips LLM call for Group 2 and marks it stale', async t => {
   const dir = tempDir(t, 'dsh-slim-issue51-')

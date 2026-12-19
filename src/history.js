@@ -284,13 +284,19 @@ function findExactWrapperChildResultDuplicates(round) {
  * Full, chronological records for the compression model. Material is returned
  * as fragments so the caller can pack or split them without dropping bytes.
  */
-export function buildCompressionMaterial(rounds) {
+export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
   const fragments = []
   for (const round of rounds) {
     const { items, finalEvent, closed } = timelineForRound(round)
     const duplicateResults = findExactWrapperChildResultDuplicates(round)
     fragments.push(`## Turn ${round.turn}\nStatus: ${closed ? compressionEndReason(round.endReason) : 'in progress'}\n`)
     for (const item of items) {
+      // In a partial preview the shared history already carries the visible dialogue.
+      // Keep the event positions relative to calls, and retain anything absent from that projection.
+      if (item.message && includedSeqs?.has(item.seq)) {
+        fragments.push(`[${item.kind} · see dialogue for Turn ${round.turn}]\n`)
+        continue
+      }
       if (item.kind === 'user') {
         fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${textOf(item.message) || '(No text, possibly attachments only)'}\n`)
       } else if (item.kind === 'replacement-context') {
