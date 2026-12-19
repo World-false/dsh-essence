@@ -1419,3 +1419,54 @@ test('interactive compaction ruler algebra: whole-task click cancel, whole-task 
   assert.deepEqual(spans(toggleSingleTick(allSelected, 4)), [])
   assert.deepEqual(spans(applyDragRange(allSelected, 2, 4)), [[2, 4]])
 })
+
+test('interactive compaction ruler click vs drag commit: drag-and-return-to-anchor restores baseTasks without toggling', () => {
+  const clientCode = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  let exported = null
+  const fakeWindow = {
+    __ModuleLoader__: {
+      load(def) {
+        exported = def.factory(id => {
+          if (id === 'react') return { createElement: () => null, Fragment: Symbol('Fragment') }
+          throw new Error('unexpected require: ' + id)
+        })
+      },
+    },
+  }
+  new Function('window', clientCode)(fakeWindow)
+  const { previewDragTasks, commitDragInteraction } = exported._testing
+  const spans = list => list.map(item => [item.startIdx, item.endIdx])
+
+  const base = [
+    { id: 't-keep', startIdx: 0, endIdx: 0, kind: 'click' },
+    { id: 't-range', startIdx: 4, endIdx: 6, kind: 'drag' },
+    { id: 't-after', startIdx: 9, endIdx: 9, kind: 'click' },
+  ]
+
+  // 1. True click (hasDragged: false) on unselected tick creates single task; on selected range cancels entire range
+  assert.deepEqual(
+    spans(commitDragInteraction(base, { anchorIdx: 2, currentIdx: 2, hasDragged: false, baseTasks: base })),
+    [[0, 0], [2, 2], [4, 6], [9, 9]],
+  )
+  assert.deepEqual(
+    spans(commitDragInteraction(base, { anchorIdx: 5, currentIdx: 5, hasDragged: false, baseTasks: base })),
+    [[0, 0], [9, 9]],
+  )
+
+  // 2. Dragged away from selected range (anchor 5 -> 2) and returned to anchor 5:
+  //    both live preview AND commit on pointerup must preserve 4..6 intact (never toggle/cancel it!)
+  const returnOnSelected = { anchorIdx: 5, currentIdx: 5, hasDragged: true, baseTasks: base }
+  assert.deepEqual(spans(previewDragTasks(base, returnOnSelected)), [[0, 0], [4, 6], [9, 9]])
+  assert.deepEqual(spans(commitDragInteraction(base, returnOnSelected)), [[0, 0], [4, 6], [9, 9]])
+
+  // 3. Dragged away from unselected tick (anchor 2 -> 4) and returned to anchor 2:
+  //    both live preview AND commit on pointerup must preserve baseTasks (no stray single-turn task!)
+  const returnOnUnselected = { anchorIdx: 2, currentIdx: 2, hasDragged: true, baseTasks: base }
+  assert.deepEqual(spans(previewDragTasks(base, returnOnUnselected)), [[0, 0], [4, 6], [9, 9]])
+  assert.deepEqual(spans(commitDragInteraction(base, returnOnUnselected)), [[0, 0], [4, 6], [9, 9]])
+
+  // 4. Valid drag ending on a different tick (anchor 2 -> 4): preview and commit produce identical spans
+  const validDrag = { anchorIdx: 2, currentIdx: 4, hasDragged: true, baseTasks: base }
+  assert.deepEqual(spans(previewDragTasks(base, validDrag)), [[0, 0], [2, 4], [9, 9]])
+  assert.deepEqual(spans(commitDragInteraction(base, validDrag)), [[0, 0], [2, 4], [9, 9]])
+})

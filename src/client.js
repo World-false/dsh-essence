@@ -615,11 +615,24 @@ window.__ModuleLoader__.load({
         .sort((a, b) => a.startIdx - b.startIdx)
     }
 
+    const DRAG_MOVE_THRESHOLD_PX = 6
+
     function previewDragTasks(baseTasks, dragState) {
       if (!dragState || !dragState.hasDragged || dragState.anchorIdx === dragState.currentIdx) {
         return baseTasks
       }
       return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { previewId: '__drag_preview__' })
+    }
+
+    function commitDragInteraction(baseTasks, dragState) {
+      if (!dragState) return baseTasks
+      if (!dragState.hasDragged) {
+        return toggleSingleTick(baseTasks, dragState.anchorIdx)
+      }
+      if (dragState.anchorIdx === dragState.currentIdx) {
+        return baseTasks
+      }
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx)
     }
 
     function formatRangeZh(startTurn, endTurn) {
@@ -1061,6 +1074,11 @@ window.__ModuleLoader__.load({
         const dragPointerXRef = React.useRef(null)
         const dragStateRef = React.useRef(null)
         dragStateRef.current = dragState
+        const updateDragState = React.useCallback((updater) => {
+          const next = typeof updater === 'function' ? updater(dragStateRef.current) : updater
+          dragStateRef.current = next
+          setDragState(next)
+        }, [])
 
         React.useEffect(() => () => {
           for (const id of closeTimersRef.current) clearTimeout(id)
@@ -1199,9 +1217,10 @@ window.__ModuleLoader__.load({
           }
 
           function stepAutoScroll() {
+            const ds = dragStateRef.current
             const scroller = rulerScrollRef.current
             const px = dragPointerXRef.current
-            if (scroller && px != null && scroller.scrollWidth > scroller.clientWidth) {
+            if (ds && ds.hasDragged && scroller && px != null && scroller.scrollWidth > scroller.clientWidth) {
               const rect = scroller.getBoundingClientRect()
               const hotZone = Math.min(48, Math.max(24, rect.width * 0.12))
               let delta = 0
@@ -1219,8 +1238,8 @@ window.__ModuleLoader__.load({
                   const idx = pickTickIndexAtClientX(px)
                   if (idx != null) {
                     setHoveredIdx(idx)
-                    setDragState(prev => (prev && prev.currentIdx !== idx)
-                      ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
+                    updateDragState(prev => (prev && prev.currentIdx !== idx)
+                      ? { ...prev, currentIdx: idx, hasDragged: true }
                       : prev)
                   }
                 }
@@ -1233,15 +1252,21 @@ window.__ModuleLoader__.load({
 
           function onPointerMove(e) {
             dragPointerXRef.current = e.clientX
+            const ds = dragStateRef.current
+            if (!ds) return
+            const movedEnough = Math.abs(e.clientX - ds.anchorClientX) >= DRAG_MOVE_THRESHOLD_PX
+            if (movedEnough && !ds.hasDragged) {
+              updateDragState(prev => (prev && !prev.hasDragged) ? { ...prev, hasDragged: true } : prev)
+            }
             const scroller = rulerScrollRef.current
-            if (scroller) {
+            if (scroller && (ds.hasDragged || movedEnough)) {
               const rect = scroller.getBoundingClientRect()
               if (e.clientX < rect.left || e.clientX > rect.right) {
                 const idx = pickTickIndexAtClientX(e.clientX)
                 if (idx != null) {
                   setHoveredIdx(idx)
-                  setDragState(prev => (prev && prev.currentIdx !== idx)
-                    ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
+                  updateDragState(prev => (prev && prev.currentIdx !== idx)
+                    ? { ...prev, currentIdx: idx, hasDragged: true }
                     : prev)
                 }
               }
@@ -1252,14 +1277,14 @@ window.__ModuleLoader__.load({
             const ds = dragStateRef.current
             dragPointerXRef.current = null
             if (ds) {
-              setTasks(() => applyDragRange(ds.baseTasks, ds.anchorIdx, ds.currentIdx))
+              setTasks(() => commitDragInteraction(ds.baseTasks, ds))
             }
-            setDragState(null)
+            updateDragState(null)
           }
 
           function cancelDrag() {
             dragPointerXRef.current = null
-            setDragState(null)
+            updateDragState(null)
           }
 
           if (typeof requestAnimationFrame === 'function') {
@@ -1680,11 +1705,11 @@ window.__ModuleLoader__.load({
                           if (e.button !== 0) return
                           e.preventDefault()
                           dragPointerXRef.current = e.clientX
-                          setDragState({ anchorIdx: idx, currentIdx: idx, hasDragged: false, baseTasks: tasks })
+                          updateDragState({ anchorIdx: idx, currentIdx: idx, anchorClientX: e.clientX, anchorClientY: e.clientY, hasDragged: false, baseTasks: tasks })
                         },
                         onPointerEnter: () => {
                           setHoveredIdx(idx)
-                          setDragState(prev => prev
+                          updateDragState(prev => prev
                             ? { ...prev, currentIdx: idx, hasDragged: prev.hasDragged || idx !== prev.anchorIdx }
                             : null)
                         },
@@ -2974,7 +2999,7 @@ window.__ModuleLoader__.load({
       name: 'dsh-slim-client',
       inject: ['locale', 'slots', 'connection'],
       apply,
-      _testing: { toggleSingleTick, applyDragRange, previewDragTasks },
+      _testing: { toggleSingleTick, applyDragRange, previewDragTasks, commitDragInteraction },
     }
   },
 })
