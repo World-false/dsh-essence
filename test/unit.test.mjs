@@ -9,7 +9,7 @@ import { renderFixture as buildSlimMessages, projectedFixture } from './helpers/
 import { normalizeState } from '../src/controller.js'
 import { expandStoredText, spillInfoForContent } from '../src/describe.js'
 import { parseTranscript } from '../src/events.js'
-import { reducePromptPressure } from '../src/guard.js'
+import { MAX_OUTPUT_BUDGET_TOKENS, promptBudgetForRoute, reducePromptPressure } from '../src/guard.js'
 import { buildCompressionMaterial, formatCallDetail, formatTurnOverview, packCompressionFragments } from '../src/history.js'
 import {
   buildActiveCompactionSystemPrompt, buildActiveCompactionUserPrompt,
@@ -633,4 +633,31 @@ test('standard-mode parallel multi-tool calls, failed calls, and interrupted cal
   assert.match(material, /CMD-FAILED-1/)
   assert.match(material, /\[003\]/)
   assert.match(material, /grep/)
+})
+
+test('promptBudgetForRoute caps output reserve at 128K (131072) tokens', () => {
+  const cfg = { thresholdRatio: 0.82, safetyTokens: 1024 }
+  const qwen = promptBudgetForRoute(
+    { context: { contextWindow: 262144 }, defaultMaxTokens: 262144 },
+    cfg,
+    262144,
+  )
+  assert.ok(qwen)
+  assert.equal(qwen.reserve, MAX_OUTPUT_BUDGET_TOKENS)
+
+  const ds = promptBudgetForRoute(
+    { context: { contextWindow: 1000000 }, defaultMaxTokens: 384000 },
+    cfg,
+    384000,
+  )
+  assert.ok(ds)
+  assert.equal(ds.reserve, MAX_OUTPUT_BUDGET_TOKENS)
+
+  const under = promptBudgetForRoute(
+    { context: { contextWindow: 1000000 }, defaultMaxTokens: 128000 },
+    cfg,
+    128000,
+  )
+  assert.ok(under)
+  assert.equal(under.reserve, 128000)
 })

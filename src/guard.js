@@ -52,6 +52,12 @@ export function estimateToolsTokens(tools) {
   }
 }
 
+export const MAX_OUTPUT_BUDGET_TOKENS = 128 * 1024
+
+export function capOutputBudgetTokens(value) {
+  return Number.isFinite(value) && value > 0 ? Math.min(value, MAX_OUTPUT_BUDGET_TOKENS) : value
+}
+
 /**
  * Prompt-only token budget for pre-emptive protection. The output reservation
  * is subtracted because providers charge it to the same context window.
@@ -59,10 +65,11 @@ export function estimateToolsTokens(tools) {
 export function promptBudgetForRoute(info, config, preferredMaxTokens) {
   const window = info?.context?.contextWindow
   if (!Number.isFinite(window) || window <= 0) return null
-  const reserve = config.reserveOutputTokens
+  const rawReserve = config.reserveOutputTokens
     ?? (Number.isInteger(preferredMaxTokens) && preferredMaxTokens > 0 ? preferredMaxTokens : undefined)
     ?? info.defaultMaxTokens
     ?? 4096
+  const reserve = capOutputBudgetTokens(rawReserve)
   const safety = config.safetyTokens
   const hard = window - reserve - safety
   const soft = Math.floor(window * config.thresholdRatio) - reserve

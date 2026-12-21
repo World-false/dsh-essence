@@ -19,7 +19,7 @@ import {
   isRoundCompacted,
   legacyCompactionFromSegments,
 } from './controller.js'
-import { estimateMessagesTokens, estimateTextTokens } from './guard.js'
+import { estimateMessagesTokens, estimateTextTokens, MAX_OUTPUT_BUDGET_TOKENS } from './guard.js'
 import { buildCompressionMaterial, createCompressionQueue, packCompressionFragments, takeCompressionChunk } from './history.js'
 import {
   buildActiveCompactionSystemPrompt,
@@ -418,6 +418,7 @@ async function compressOnce(ctl, task, signal) {
   const initial = preferred ?? config.compressionMaxOutputTokens
   const outputLimit = Math.min(config.compressionMaxOutputTokens ?? Infinity,
     modelOutputLimit(info),
+    MAX_OUTPUT_BUDGET_TOKENS,
     Math.max(Math.floor(remaining / 2), remaining - MIN_CHUNK_CHARS, 1))
   const hiddenThrough = Math.max(ctl.state.archive?.throughSeq ?? -1, fullCompactionAnchor(ctl.state))
   const compactedSeqs = compactedSeqSet(ctl.state, transcript.closedRounds)
@@ -1213,7 +1214,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           const systemPrompt = buildActiveCompactionSystemPrompt(group.scopeKind)
           const sameRoute = header?.provider === route.provider && header?.model === route.model
           const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
-          const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
+          const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
           group.maxTokens = maxTokens ?? null
           const window = info?.context?.contextWindow
           const knownWindow = Number.isFinite(window) && window > 0
@@ -1810,7 +1811,7 @@ export async function runActiveCompaction(ctl, signal) {
         const header = session.requestHeader?.()?.config
         const sameRoute = header?.provider === route.provider && header?.model === route.model
         const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
-        const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info)) : undefined
+        const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
         const window = info?.context?.contextWindow
         const knownWindow = Number.isFinite(window) && window > 0
 

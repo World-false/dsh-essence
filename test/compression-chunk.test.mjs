@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { MAX_OUTPUT_BUDGET_TOKENS } from '../src/guard.js'
 import { createHost, tempDir } from './helpers/host.mjs'
 
 function textOf(message) {
@@ -125,4 +126,46 @@ test('growing working memory between batches repacks remaining material cleanly 
   assert.ok(combined.includes('PACK_START_') && combined.includes('_PACK_END'))
   assert.ok((combined.match(/K/g) ?? []).length >= 20000)
   assert.ok(combined.includes('REPACK_FINAL_REPLY'))
+})
+
+test('full-window maxTokens (262144/262144) is capped at 128K so auto-compression stays single-batch and /compact succeeds', async t => {
+  const dir = tempDir(t, 'dsh-slim-cap-128k-')
+  const host = await createHost({
+    modelContext: { contextWindow: 262144, defaultMaxTokens: 262144 },
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  const autoCalls = []
+  const activeCalls = []
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeCalls.push(options)
+      return { kind: 'text', text: '## 历史摘要\nACTIVE-CAPPED-OK' }
+    }
+    autoCalls.push(options)
+    return { kind: 'text', text: `## 记忆\nAUTO-CAPPED-${autoCalls.length}` }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId: 'session-cap-128k', agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  const payload = 'CAP_START_' + 'M'.repeat(27000) + '_CAP_END'
+  host.adapter.pending.push({ kind: 'text', text: 'CAP_FINAL_REPLY' })
+  host.followup(handle.agent, payload)
+  await handle.agent.whenIdle()
+  await host.waitMemory('session-cap-128k', 1)
+
+  assert.equal(autoCalls.length, 1, `expected single auto-compression call, got ${autoCalls.length}`)
+  assert.equal(autoCalls[0].maxTokens, MAX_OUTPUT_BUDGET_TOKENS)
+
+  const compact = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(compact.result.kind, 'success')
+  assert.equal(activeCalls.length, 1)
+  assert.equal(activeCalls[0].maxTokens, MAX_OUTPUT_BUDGET_TOKENS)
 })
