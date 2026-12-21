@@ -1,7 +1,8 @@
 # memory index
 <!-- memory-index:start -->
-- [Slim 的目标与协作取舍](.agents/memory/slim-product-judgment.md) — 判断双模式共用行为、写云端执行提示词、安排本机验收或确认项目记忆授权时读。
-- [按会话 ID 核查 Slim](.agents/memory/session-inspection.md) — 收到 session-…、核对预设、实际出站请求、每轮等待、记忆质量或工具原文时读。
+- [Slim 的目标与协作取舍](.agents/memory/slim-product-judgment.md) — 判断双模式共用行为、写云端执行提示词、选择开发或发布分支、处理 CodeGraph、安排验收或确认记忆授权时读。
+- [按会话 ID 核查 Slim](.agents/memory/session-inspection.md) — 收到 session-…、核对预设、实际出站请求、思考记录是否丢失、每轮等待、记忆质量或工具原文时读。
+- [会话分析案例记录](.agents/memory/session-analysis-log.md) — 用户要求分析某个 DSH 会话时读；每次把结论追加进去。每条都是单次样本，不能外推。
 - [补充记忆成功却混入错字和杂语](.agents/memory/summary-corruption.md) — 遇到摘要乱码、数字或链接损坏、模型误引旧记录时，先看实测证据与未决问题。
 - [原生历史、撤回与中断](.agents/memory/native-effective-history.md) — 排查撤回内容重现、插话、空轮、分叉或其他插件兼容性时读。
 - [角色、记忆标题与前缀缓存](.agents/memory/context-labels-and-cache.md) — 核对双模式上下文顺序、自动时间注入、标准模式的 PTC 提醒、环境位置、轮次标签或缓存回退时读。

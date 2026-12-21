@@ -3,16 +3,20 @@ name: desktop-runtime
 description: "桌面端挂载、设置与压缩页。安装或重载插件、隐藏预设后仍被默认选中、双预设切换、重复接管或压缩页消失时读。"
 metadata:
   type: reference
-  updated: 2026-12-19
+  updated: 2026-12-20
 ---
 
 # 桌面端挂载、设置与压缩页
 
 ## 本机的三层状态
 
+- 2026-12-20 改名后后台压缩正常，主动压缩与设置入口同时消失。DSH 用包名加载客户端，`src/client.js` 的 `__ModuleLoader__.load` 注册 ID 必须匹配 `package.json` 的 `name`。本机 Desktop 加载器隔离复现旧 ID 失败，改为 `dsh-essence` 后模拟界面成功注册两处入口。`test/recovery.test.mjs` 现对照清单校验，不能写死旧名。设置栏目 ID 和 RPC 仍可保留旧名。
+
+- 2026-12-20 改名后仓库为 `World-false/dsh-essence`，Desktop 的 bundle、依赖和 `profiles/desktop/node_modules/dsh-essence` 链接用新包名，本机工作区仍是 `G:\DSH 插件开发\dsh-slim`。旧包名 `dsh-slim` 在 npm 对应其他插件，不要按旧名安装。预设 ID、RPC 路径和 `storages/dsh-slim` 仍沿用原值以兼容会话。
+
 - 2026-12-19 核对 Windows Desktop 的 `profiles/desktop/node_modules/dsh-slim` 是指向本仓库的目录链接。更新仓库会同时改变插件磁盘文件，运行中的控制器可能仍是旧版。分别核实磁盘文件、后端预设与会话、前端页面三个状态。
 - 已独立验收的版本切到这个链接目录后，通常完整退出并重新打开 DSH 即可。用户明确表示只剩重启时可以交给他自己做。不要为确认同一次切换反复重装、重跑整套验收，或把磁盘已更新说成运行态已核实。
-- 仓库 `cordis.patch.yml` 的包级 `dsh-slim` 挂载供状态和客户端发现。用户 profile 的同名文件用途不同。早期安装中曾发现界面并行改动模型设置，别把不相关变更回滚。
+- 仓库 `cordis.patch.yml` 的包级 `dsh-essence` 挂载供状态和客户端发现。用户 profile 的同名文件用途不同。早期安装中曾发现界面并行改动模型设置，别把不相关变更回滚。
 - 旧机器安装曾遇到 pnpm 的 `virtualStoreDir` 使用联接前路径而宿主使用真实盘路径。先确认路径身份、宿主使用的 pnpm 和现有记录。这是当时单机排障，不是新安装步骤。正常安装用官方插件管理器，不要默认重装依赖或修改 profile。
 
 ## 两种预设共存与切换
