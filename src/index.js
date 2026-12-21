@@ -16,7 +16,7 @@ import {
 import { getCompactionSegments, makeController, normalizeState } from './controller.js'
 import { captureEffective } from './effective.js'
 import { installRequestView } from './request-view.js'
-import { estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
+import { capOutputBudgetTokens, estimateMessagesTokens, estimateToolsTokens, promptBudgetForRoute, reducePromptPressure } from './guard.js'
 import { buildSlimPolicyText } from './prompts.js'
 import { effectiveDigests, SlimStore } from './store.js'
 import { resolveStorageDir } from './storage-dir.js'
@@ -466,7 +466,7 @@ export function apply(ctx, inputConfig = {}) {
       let info
       try { info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal) } catch { info = undefined }
       const window = info?.context?.contextWindow ?? agent.session.requestContext?.()?.contextWindow
-      const reserve = header?.config?.maxTokens ?? info?.defaultMaxTokens ?? 4096
+      const reserve = capOutputBudgetTokens(header?.config?.maxTokens ?? info?.defaultMaxTokens ?? 4096)
       const toolsTokens = estimateToolsTokens(header?.tools) + (header?.tools ? 0 : config.coldStartToolsReserveTokens)
       const fullPromptTarget = Number.isFinite(window)
         ? Math.max(0, Math.floor(window) - reserve - config.safetyTokens)
