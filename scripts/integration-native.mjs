@@ -218,7 +218,7 @@ try {
     }
     await state(id,2)
   })
-  await check('empty cancellation has no request, memory or history stub; partial abort compresses immediately', async()=>{
+  await check('empty cancellation has no request, memory or history stub; partial abort waits for the next normal turn', async()=>{
     const id='native-abort'
     await run(id,'COMPAT:EMPTY_ABORT')
     assert.equal(end(id,1)?.reason.kind,'aborted')
@@ -232,13 +232,20 @@ try {
     await run(id,'COMPAT:PARTIAL')
     assert.equal(end(id,3)?.reason.kind,'aborted')
     contains(end(id,3).effective.join('\n'),'PARTIAL_REPLY_Q2')
-    // No new user action wakes compression.
-    const partial = await state(id,3); contains(partial.memory.summary,'PARTIAL_REPLY_Q2')
-    const materials = reqs(id,'compaction').find(req=>body(req).includes('PARTIAL_REPLY_Q2'))
-    assert.ok(materials && /中断|未完成|终止|取消|abort|unfinished|incomplete/i.test(body(materials)), 'partial work lost its status')
+    // No new user action wakes compression: the partial turn stays pending.
+    await delay(100)
+    assert.equal(reqs(id,'compaction').length,1,'a stopped turn does not compress on its own')
+    assert.equal(saved(id)?.memory?.coversThroughTurn,2)
+    assert.equal(reqs(id,'compaction').some(req=>body(req).includes('PARTIAL_REPLY_Q2')),false)
     await run(id,'COMPAT:AFTER_PARTIAL')
-    contains(body(main(id,4)),'PARTIAL_REPLY_Q2')
     await state(id,4)
+    const materials = reqs(id,'compaction').find(req=>body(req).includes('PARTIAL_REPLY_Q2'))
+    assert.ok(materials, 'the stopped turn joins the following normal turn in one compression')
+    assert.match(body(materials),/\[New records · Turns 3–4 · Batch 1\/1\]/)
+    assert.match(body(materials),/## Turn 3\\nStatus: aborted by user/)
+    assert.match(body(materials),/## Turn 4\\nStatus: completed/)
+    assert.ok(/中断|未完成|终止|取消|abort|unfinished|incomplete/i.test(body(materials)), 'partial work keeps its status')
+    contains(body(main(id,4)),'PARTIAL_REPLY_Q2')
   })
   await check('a real unanswered prompt survives an abort; an attempt alone is not conversation', async()=>{
     const id='native-admitted', empty='native-attempt-only'
@@ -247,12 +254,19 @@ try {
     const admitted=end(id,1)
     assert.equal(admitted.reason.kind,'aborted'); assert.equal(admitted.attempts,1); assert.equal(admitted.replies,0)
     contains(admitted.effective.join('\n'),'UNANSWERED_D19')
-    contains((await state(id,1)).memory.summary,'UNANSWERED_D19') // no new prompt to wake the worker
+    await delay(100)
+    assert.equal(saved(id)?.memory ?? null, null, 'an interrupted turn is not covered until the next normal completion')
+    assert.equal(reqs(id,'compaction').some(req=>body(req).includes('UNANSWERED_D19')),false)
     await run(id,'COMPAT:AFTER_ADMITTED')
     const next=main(id,2)
     contains(JSON.stringify(next.messages.filter(m=>m.source?.kind==='user')),'UNANSWERED_D19')
     assert.match(JSON.stringify(next.messages.filter(m=>m.source?.kind==='slim-context')), /未正常完成|未完成|未获答|没有保存到最终助手回复/)
     await state(id,2)
+    const admittedMaterials = reqs(id,'compaction').find(req=>body(req).includes('UNANSWERED_D19'))
+    assert.ok(admittedMaterials, 'the interrupted turn is compressed with the following normal turn')
+    assert.match(body(admittedMaterials),/\[New records · Turns 1–2 · Batch 1\/1\]/)
+    assert.match(body(admittedMaterials),/## Turn 1\\nStatus: aborted by user/)
+    assert.match(body(admittedMaterials),/## Turn 2\\nStatus: completed/)
 
     await run(empty,'COMPAT:ATTEMPT_ONLY')
     contains(body(main(empty,1)),'CONTEXT_FROM_EXTENSION'); excludes(body(main(empty,1)),'COMPAT:ATTEMPT_ONLY')

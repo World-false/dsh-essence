@@ -177,11 +177,12 @@ test('process restart with the real JSONL persistence resumes Slim Q&A, memory a
   assert.deepEqual(resumedEvents.find(event => event.seq === previousClock.seq), previousClock)
   assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'runtime-context'), [previousRuntime.data])
   assert.deepEqual(main[0].messages.filter(message => message.source?.kind === 'time-context'), [])
-  // Runtime sits after working memory and before current user prompt after restart.
-  const memIdx = main[0].messages.findIndex(m => m.source?.kind === 'slim-memory')
+  // Runtime stays pinned in the header layer before history and working memory after restart.
   const rtIdx = main[0].messages.findIndex(m => m.source?.kind === 'runtime-context')
+  const histIdx = main[0].messages.findIndex(m => textOf(m).includes('重启前的问题。'))
+  const memIdx = main[0].messages.findIndex(m => m.source?.kind === 'slim-memory')
   const curIdx = main[0].messages.findLastIndex(m => m.source?.kind === 'user')
-  assert.ok(memIdx > 0 && memIdx < rtIdx && rtIdx < curIdx)
+  assert.ok(rtIdx > 0 && rtIdx < histIdx && histIdx < memIdx && memIdx < curIdx)
   const overview = textOf(main[1].messages.at(-1))
   assert.match(overview, /\[001\] 调用 echo：\{"text":"before-restart"\}/)
   assert.match(overview, /助手最终回复：\n重启前的最终回复。/)

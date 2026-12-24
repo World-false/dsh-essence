@@ -8,6 +8,7 @@ import {
   enqueueTurnCompression,
   getCompactionPreview,
   inspectCompactionRuler,
+  isCurrentUnitExhausted,
   maybeStartCatchup,
   memoryIsCurrent,
   runActiveCompaction,
@@ -118,14 +119,14 @@ async function waitWithAbort(promise, signal, timeoutMs) {
 async function waitForPreviousMemory(ctl, pending, signal, turn) {
   const timeout = ctl.config.compressionWaitMs
   if (!timeout || ctl.waitedWorker === pending || memoryIsCurrent(ctl)) return
-  if (ctl.state.compression?.retry?.exhausted === true) return
+  if (isCurrentUnitExhausted(ctl)) return
   const untilDetached = AbortSignal.any([signal, ctl.detached.signal])
   const clearNotice = ctl.ctx.get?.('slimWaitStatus')?.begin(ctl.session.id, turn)
   const deadline = Date.now() + timeout
   let current = pending
   try {
     while (current && !ctl.disposed && !memoryIsCurrent(ctl)) {
-      if (ctl.waitedWorker === current || ctl.state.compression?.retry?.exhausted === true) break
+      if (ctl.waitedWorker === current || isCurrentUnitExhausted(ctl)) break
       const remaining = deadline - Date.now()
       if (remaining <= 0) {
         ctl.waitedWorker = current
@@ -399,7 +400,9 @@ export function apply(ctx, inputConfig = {}) {
         if (!ctl.disposed) void maybeStartCatchup(ctl)
       })
     }
-    if (event.type === 'assistant/message') {
+    if (event.type === 'model/selection') {
+      ctl.worker.lastFailureAt = 0
+    } else if (event.type === 'assistant/message') {
       ctl.overflowRetries = 0
       ctl.overflowTrial = null
     } else if (event.type === 'turn/end') {

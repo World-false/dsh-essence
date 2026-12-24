@@ -1,4 +1,19 @@
-import { compressionEndReason, describeEndReason, formatStats, hasToolCall, isRealUserMessage, isTimeContext, statsForRound, textOf, visibleBlocks } from './events.js'
+import {
+  autoEligibleUnits,
+  compressionEndReason,
+  compressionUnitForEnd,
+  compressionUnits,
+  describeEndReason,
+  formatStats,
+  hasToolCall,
+  isNormallyCompletedRound,
+  isRealUserMessage,
+  isTimeContext,
+  statsForRound,
+  textOf,
+  unitHasUncoveredRounds,
+  visibleBlocks,
+} from './events.js'
 import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 import { compactedSeqSet, fullCompactionAnchor, getCompactionSegments, isRoundCompacted } from './controller.js'
@@ -172,13 +187,13 @@ function appendDialogue(result, { message, turn, seq }, round, history, target, 
 
 // Use the same visible dialogue with explicit roles. No system, environment,
 // skills, plugin context, closed-turn tools or live/future turns enter here.
-export function compressionHistory(view, targetSeq, hiddenThrough = -1, compactedSeqs = null) {
+export function compressionHistory(view, throughExclusiveSeq, hiddenThrough = -1, compactedSeqs = null) {
   const { byTurn } = view.transcript
   const info = new Map()
   const lines = []
   for (const entry of view.entries) {
     const round = byTurn.get(entry.turn)
-    if (!round?.closed || round.endSeq >= targetSeq || round.endSeq <= hiddenThrough) continue
+    if (!round?.closed || round.endSeq >= throughExclusiveSeq || round.endSeq <= hiddenThrough) continue
     if (compactedSeqs?.has(round.endSeq)) continue
     if (!isRealUserMessage(entry.message) && entry.message.role !== 'assistant') continue
     if (!info.has(round.turn)) info.set(round.turn, historyInfo(round))
@@ -290,29 +305,47 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDefer
   return out
 }
 
+export { autoEligibleUnits, compressionUnitForEnd, compressionUnits, isNormallyCompletedRound }
+
 export function autoEligibleClosedRounds(closedRounds, delay = 0) {
-  if (!Array.isArray(closedRounds)) return []
-  return delay > 0 ? closedRounds.slice(0, -delay) : closedRounds
+  return autoEligibleUnits(closedRounds, delay).flatMap(unit => unit.rounds)
 }
 
-// Count effective rounds before excluding summaries. A manually compacted
-// recent turn must not extend the delay window further into the past.
-export function deferredRoundSeqs(closedRounds, state) {
-  const delay = state?.compressionDelayTurns
-  const seqs = new Set()
-  if (!delay) return seqs
+/** Effective rounds in a unit not yet covered by memory or an active summary. */
+export function uncoveredRoundsInUnit(unit, state, closedRounds = unit.rounds) {
   const covered = Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
-  for (const { endSeq } of closedRounds.slice(-delay)) {
-    if (endSeq > covered && !isRoundCompacted(state, endSeq)) seqs.add(endSeq)
+  const compacted = compactedSeqSet(state, closedRounds)
+  return unitHasUncoveredRounds(unit, covered, compacted)
+    ? unit.rounds.filter(round => round.endSeq > covered && !compacted.has(round.endSeq))
+    : []
+}
+
+// Count completed units before excluding covered/compacted rounds. A manually
+// compacted recent unit still occupies its delay slot, so it cannot extend the
+// delay window further into the past. The pending tail is always retained and
+// never consumes one of the delayed completed slots.
+export function deferredRoundSeqs(closedRounds, state) {
+  const delay = state?.compressionDelayTurns ?? 0
+  const { units, pending } = compressionUnits(closedRounds)
+  const covered = Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
+  const seqs = new Set()
+  const selected = delay > 0 ? units.slice(-delay) : []
+  if (pending) selected.push(pending)
+  for (const unit of selected) {
+    for (const round of unit.rounds) {
+      if (round.endSeq > covered && !isRoundCompacted(state, round.endSeq)) seqs.add(round.endSeq)
+    }
   }
   return seqs
 }
 
 /**
- * Project DSH's effective message sequence into Slim's 10-layer main-request
- * order (shared by both slim-ptc and slim-standard). Active compaction
- * summaries (full or partial segments) are placed in their exact chronological
- * slots among remaining verbatim Q&A.
+ * Project DSH's effective message sequence into Slim's main-request order
+ * (shared by both slim-ptc and slim-standard). Active compaction summaries
+ * (full or partial segments) are placed in their exact chronological slots
+ * among remaining verbatim Q&A. Working memory is inserted immediately after
+ * the last round it covers (`memory.coversThroughSeq`), before any newer
+ * uncovered, delayed, or pending closed rounds.
  */
 export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
@@ -386,6 +419,14 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   const loadedSkills = retainedSkills(eligibleClosed, entries, openStep2Index)
   const history = []
   const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, fullCompactionThrough, compactedSeqs)
+  const memoryThrough = memory ? state.memory.coversThroughSeq : null
+  let memoryInserted = false
+  const emitMemoryBefore = (shouldInsert) => {
+    if (memory && !memoryInserted && shouldInsert) {
+      history.push(memory)
+      memoryInserted = true
+    }
+  }
   const live = []
 
   const emittedSegments = new Set()
@@ -396,7 +437,7 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
 
     // Turn-start structured context (before open turn's first assistant/tool
     // message) is placed into its canonical layer. Mid-turn updates at or after
-    // openStep2Index stay appended in Layer 10 to preserve intra-turn prefix cache.
+    // openStep2Index stay appended in the open turn to preserve intra-turn prefix cache.
     if (i < openStep2Index) {
       if (isAgentInstructions(message)) { rules.push(message); continue }
       if (isSkillCatalog(message)) { catalogs.push(message); continue }
@@ -414,6 +455,8 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
 
     if (i < boundary) {
       if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
+        const pos = round?.endSeq ?? entry.originSeq ?? entry.seq
+        emitMemoryBefore(memoryThrough !== null && Number.isInteger(pos) && pos > memoryThrough)
         history.push(message) // native system updates, developer messages, skill-invocations and plugin context
       } else if (!round) {
         // A closed empty/cancelled turn is not a conversation.
@@ -422,30 +465,37 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
         if (!emittedSegments.has(seg)) {
           emittedSegments.add(seg)
           const msg = compactionMessage(seg, sessionId)
-          if (msg) history.push(msg)
+          if (msg) {
+            emitMemoryBefore(memoryThrough !== null && seg.endSeq > memoryThrough)
+            history.push(msg)
+          }
         }
       } else if (archivedSeqSet.has(round.endSeq)) {
         const run = archiveRunByStartSeq.get(round.endSeq)
         if (run && !run.emitted) {
           run.emitted = true
+          emitMemoryBefore(memoryThrough !== null && run.rounds[0].endSeq > memoryThrough)
           const first = run.rounds[0].turn, tail = run.rounds.at(-1).turn
           history.push(note('archive-notice', 'slim:archive:' + run.rounds.at(-1).endSeq,
             '[Slim 历史归档]\n较早的 ' + run.rounds.length + ' 个' + (run.rounds.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
         }
       } else if (deferred.has(round.endSeq) && !roundInfo.overflow) {
+        emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
         history.push(message)
       } else {
+        emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
         appendDialogue(history, entry, round, roundInfo, 'main', mode)
       }
       if (round?.closed && !segmentBySeq.has(round.endSeq) && !archivedSeqSet.has(round.endSeq)
         && last.get(turn) === i
         && (round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined)) {
+        emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
         history.push(unfinished(round, roundInfo.finalSeq !== undefined))
       }
       continue
     }
 
-    // Layers 9–10: open turn (and any trailing non-turn entries) in native order.
+    // Open turn (and any trailing non-turn entries) in native order.
     if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
       live.push(message)
     } else if (!round) {
@@ -463,9 +513,10 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
     }
   }
 
-  const result = [...leading, ...rules, ...catalogs, ...loadedSkills, ...history]
-  if (memory) result.push(memory)
+  const result = [...leading, ...rules, ...catalogs]
   if (latestRuntime) result.push(latestRuntime)
+  result.push(...loadedSkills, ...history)
+  if (memory && !memoryInserted) result.push(memory)
   result.push(...live)
   return result
 }

@@ -18,16 +18,17 @@ if (from < 0 || to < from) throw new Error('README compression prompt markers ar
 const historySummary = '…Fixed historical summary through turn 30…'
 const history = '…第 31 轮用户原话和助手已发送的回复，带轮次标签…'
 const previousMemory = '…Working memory through turn 31…'
-const records = '…第 32 轮的用户输入、工具调用和结果、进度与已发送回复…'
+const records = '…第 32 轮的用户输入与失败记录、第 33 轮的修正进度、第 34 轮的工具调用、结果与最终回复…'
+const activeRecords = '…第 32 轮的用户输入、工具调用和结果、进度与已发送回复…'
 const automatic = buildCompressionUserPrompt({
   historySummary, history, previousMemory, records,
-  turn: 32, batchIndex: 1, batchCount: 1,
+  startTurn: 32, endTurn: 34, batchIndex: 1, batchCount: 1,
 })
 const active = buildActiveCompactionUserPrompt({
   previousCompaction: { summary: historySummary, coversThroughTurn: 30 },
   dialogueHistory: history,
   previousMemory: { summary: previousMemory, coversThroughTurn: 31 },
-  uncoveredRecords: records, uncoveredFromTurn: 32, throughTurn: 32,
+  uncoveredRecords: activeRecords, uncoveredFromTurn: 32, throughTurn: 32,
 })
 const partial = buildActiveCompactionUserPrompt({
   scopeKind: 'range', startTurn: 2, endTurn: 4, items: [],
@@ -41,7 +42,7 @@ const partial = buildActiveCompactionUserPrompt({
 })
 const section = [
   start, '', '#### 每轮自动压缩', '', '```text', buildCompressionSystemPrompt(), '```', '',
-  '示例中，第 1～30 轮已主动压缩，第 31 轮有自动记忆，正在处理第 32 轮。', '',
+  '示例中，第 1～30 轮已主动压缩，第 31 轮有自动记忆，正在处理第 32～34 轮（第 32 轮出错、第 33 轮继续修正、第 34 轮正常结束）。', '',
   '```text', automatic, '```', '',
   '#### 分段主动压缩', '', '```text', buildActiveCompactionSystemPrompt('range'), '```', '',
   '下面只压缩第 2～4 轮。第 1 轮帮助识别第二个方案，第 5 轮和自动记忆只提供背景。', '',

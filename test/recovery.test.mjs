@@ -369,7 +369,7 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   assert.equal(check, null)
 })
 
-test('a sent unanswered turn keeps its real question and error, compresses immediately, then feeds the next update', async t => {
+test('a failed unanswered turn stays pending and is compressed together with the following completed turn', async t => {
   const dir = tempDir(t, 'dsh-slim-interrupted-')
   const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }, extraTools: echoTools() })
   t.after(async () => { await host.dispose() })
@@ -384,8 +384,8 @@ test('a sent unanswered turn keeps its real question and error, compresses immed
   host.adapter.pending.push({ kind: 'error', failure: { code: 'NETWORK', message: 'simulated model outage' } })
   host.followup(handle.agent, '第一问：中断的问题。')
   await handle.agent.whenIdle()
-  await host.waitMemory('session-interrupted-1', 1)
-  assert.equal(compressionCalls.length, 1, 'no second user message is needed to compress the actual failed request')
+  await sleep(80)
+  assert.equal(compressionCalls.length, 0, 'a failed turn waits for the next normal completion')
   const ends = handle.agent.session.snapshotEvents().filter(event => event.type === 'turn/end')
   assert.equal(ends.length, 1)
   assert.equal(ends[0].data.reason.kind, 'error')
@@ -393,28 +393,42 @@ test('a sent unanswered turn keeps its real question and error, compresses immed
   host.adapter.pending.push({ kind: 'text', text: '恢复后的回答。' })
   host.followup(handle.agent, '第二问：继续。')
   await handle.agent.whenIdle()
-  await waitFor(() => compressionCalls.length === 2)
+  await waitFor(() => compressionCalls.length === 1)
   await host.waitMemory('session-interrupted-1', memory => memory?.coversThroughTurn === 2)
   const secondTurnRequest = contentsOf(mainCalls(host)[1])
-  assert.match(secondTurnRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一问：中断的问题。/)
+  assert.match(secondTurnRequest, /第一问：中断的问题。/)
+  assert.equal(secondTurnRequest.includes('[第 1 轮 · 工具调用 0 次]'), false, 'pending turns stay verbatim instead of being slimmed')
   assert.match(secondTurnRequest, /\[Slim 第 1 轮状态\]\n本轮未正常完成（模型或工具执行出错（NETWORK））。没有保存到最终助手回复；不要假设用户的要求已经完成。/)
   assert.match(secondTurnRequest, /read_chat_turn\(\{turn:1\}\)/)
+  assert.equal(secondTurnRequest.includes('[Slim 补充记忆'), false, 'the failed turn is not covered before its group completes')
   assert.equal(secondTurnRequest.includes('[第 1 轮 · 助手最终回复'), false)
-  // A failed turn contributes the user's request and no fabricated final assistant message.
   const secondTurnMessages = mainCalls(host)[1].messages
   assert.equal(secondTurnMessages.some(message => message.role === 'assistant'), false)
   assert.equal(secondTurnMessages.at(-1).source.kind, 'user')
 
-  // The first update was already made at the end of the failed turn.
-  // Turn two gets its own update with the previous validated memory.
-  const catchup = textOf(compressionCalls[0].messages[1])
-  assert.match(catchup, /## Turn 1\nStatus: error \(NETWORK\)/)
-  assert.match(catchup, /第一问：中断的问题。/)
-  assert.match(catchup, /No final reply recorded. Do not assume completion./)
-  const packed = textOf(compressionCalls[1].messages[1])
-  assert.match(packed, /<previous-memory>\n## 记忆\nMEMORY-AFTER-RECOVERY/)
-  assert.match(packed, /## Turn 2\nStatus: completed/)
-  assert.match(packed, /恢复后的回答。/)
+  // One compression request carries the whole unit, with per-turn status and
+  // no duplication between reference dialogue and new records.
+  const prompt = textOf(compressionCalls[0].messages[1])
+  assert.match(prompt, /\[New records · Turns 1–2 · Batch 1\/1\]/)
+  assert.match(prompt, /## Turn 1\nStatus: error \(NETWORK\)/)
+  assert.match(prompt, /第一问：中断的问题。/)
+  assert.match(prompt, /No final reply recorded\. Do not assume completion\./)
+  assert.match(prompt, /## Turn 2\nStatus: completed/)
+  assert.match(prompt, /恢复后的回答。/)
+  assert.equal(prompt.split('第一问：中断的问题。').length - 1, 1)
+  assert.equal(prompt.split('恢复后的回答。').length - 1, 1)
+  const history = prompt.split('<conversation-history>\n')[1].split('\n</conversation-history>')[0]
+  assert.equal(history.includes('第一问：中断的问题。'), false)
+
+  // The next normal turn sees the committed group memory and slimmed Q&A.
+  host.adapter.pending.push({ kind: 'text', text: '第三问的回答。' })
+  host.followup(handle.agent, '第三问。')
+  await handle.agent.whenIdle()
+  const thirdRequest = contentsOf(mainCalls(host)[2])
+  assert.match(thirdRequest, /\[Slim 补充记忆 · 更新至第 2 轮\]/)
+  assert.match(thirdRequest, /\[第 1 轮 · 工具调用 0 次\]\n第一问：中断的问题。/)
+  assert.match(thirdRequest, /\[Slim 第 1 轮状态\]/)
+  assert.match(thirdRequest, /恢复后的回答。/)
 })
 
 test('a very long live round spills old tool-result bulk to pointers, then read_tool_call retrieves the exact saved bytes', async t => {

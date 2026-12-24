@@ -375,3 +375,56 @@ export function formatStats(stats, { omitZero = true } = {}) {
   if (parts.length === 0) return ''
   return ` (${parts.join(', ')})`
 }
+
+export function isNormallyCompletedRound(round) {
+  return round?.endReason?.kind === 'completed'
+}
+
+function makeCompressionUnit(rounds) {
+  return {
+    rounds,
+    startTurn: rounds[0].turn,
+    endTurn: rounds.at(-1).turn,
+    startSeq: rounds[0].startSeq,
+    endSeq: rounds.at(-1).endSeq,
+    roundEndSeqs: rounds.map(round => round.endSeq),
+    completed: isNormallyCompletedRound(rounds.at(-1)),
+  }
+}
+
+/**
+ * Group effective closed turns into automatic-compression units. A unit runs
+ * from the turn after the previous normal completion through the next normal
+ * completion, so failed/aborted/interrupted turns stay with the work that
+ * follows them. A trailing run without a normal completion is pending: it is
+ * retained verbatim for the main request but never auto-compressed on its own.
+ */
+export function compressionUnits(closedRounds) {
+  if (!Array.isArray(closedRounds) || closedRounds.length === 0) return { units: [], pending: null }
+  const units = []
+  let start = 0
+  for (let i = 0; i < closedRounds.length; i += 1) {
+    if (!isNormallyCompletedRound(closedRounds[i])) continue
+    units.push(makeCompressionUnit(closedRounds.slice(start, i + 1)))
+    start = i + 1
+  }
+  return {
+    units,
+    pending: start < closedRounds.length ? makeCompressionUnit(closedRounds.slice(start)) : null,
+  }
+}
+
+/** Completed units whose delay window has passed. Pending units are never eligible. */
+export function autoEligibleUnits(closedRounds, delay = 0) {
+  const { units } = compressionUnits(closedRounds)
+  return delay > 0 ? units.slice(0, -delay) : units
+}
+
+export function compressionUnitForEnd(closedRounds, endSeq) {
+  return compressionUnits(closedRounds).units.find(unit => unit.endSeq === endSeq) ?? null
+}
+
+/** Whether any effective round in a unit is still uncovered by memory/active summaries. */
+export function unitHasUncoveredRounds(unit, coveredSeq, compactedSeqs) {
+  return unit.rounds.some(round => round.endSeq > coveredSeq && !compactedSeqs.has(round.endSeq))
+}

@@ -18,7 +18,7 @@ export function buildSlimPolicyText(mode = 'ptc') {
   return [
     '## Slim context policy',
     '- DSH determines which messages and blocks are current and in what order. Follow the effective system, developer and plugin context in that order.',
-    '- Automatic compression updates working memory (补充记忆) after each turn with details normally omitted from history, such as tool results and interim progress. The original user messages and delivered replies normally remain visible. Memory coverage indicates update progress only. It tells you nothing about which Q&A was removed.',
+    '- Automatic compression updates working memory (补充记忆) after each normally completed turn, together with any interrupted, failed or stopped turns since the previous normal completion. It captures details normally omitted from history, such as tool results and interim progress. The original user messages and delivered replies normally remain visible. Memory coverage indicates update progress only. It tells you nothing about which Q&A was removed.',
     '- Slim prefixes the first user message of each past turn with the turn number and activity counts for the whole turn. Treat this header as metadata. Use message roles to identify speakers and start your reply directly, without a turn or speaker label.',
     '- Active `/compact` can replace either the full completed history or selected turn ranges with fixed historical summaries (历史摘要) placed in their original chronological positions alongside remaining verbatim Q&A. Full compaction also replaces working memory so it starts fresh; partial compaction leaves working memory and unselected turns intact. Check actual turn labels, summary turn ranges and any archive notices when describing what you can see.',
     '- Check the separate turn status for interruptions. A partial reply or unfinished turn does not establish completion. Replies already delivered must not be sent again.',
@@ -40,7 +40,7 @@ export function buildCompressionSystemPrompt() {
   return `Maintain working memory for the next assistant to understand this conversation, continue work and verify facts.
 
 ## What the next assistant sees
-The main model normally sees the effective system and project rules, tool definitions, skills, any fixed historical summaries from /compact (which may cover the full prefix or selected turn ranges in chronological order), verbatim dialogue for uncompacted turns, your latest working memory, the runtime environment and current messages. Prior tool calls, results and progress reports are usually omitted. The model can retrieve eligible records with read_chat_turn and read_tool_call.
+The main model normally sees the effective system and project rules, tool definitions, the skill catalog, the runtime environment, loaded skills, chronological history (fixed historical summaries from /compact and verbatim dialogue for uncompacted turns, with your latest working memory placed right after the turns it covers and before any newer uncovered or delayed turns), and current messages. Prior tool calls, results and progress reports are usually omitted. The model can retrieve eligible records with read_chat_turn and read_tool_call.
 
 Fixed historical summaries are read-only background supplied separately. Do not rewrite or repeat them. Focus on work from uncompacted turns not covered by those summaries. If a later correction, decision or change supersedes an earlier summary, state what changed and which version applies, even if the dialogue also explains this.
 User messages and delivered replies in the new records normally remain visible verbatim next turn. The host provides rules, skills and environment separately. Archiving or space limits may leave gaps in the reference dialogue. Absence does not imply invalidation.
@@ -48,7 +48,7 @@ User messages and delivered replies in the new records normally remain visible v
 ## Updating memory
 Consider what the assistant would miss after reading the summaries and dialogue, and how that would affect understanding, answers, further work or verification. Avoid repeating facts clear from the summaries or dialogue. Include context when needed to connect scattered evidence, explain decisions and their conditions, track unfinished work or retain important early constraints.
 Keep consequential changes, verification scope, lessons from failures, risks and blockers. Include transient states, investigative steps or intermediate figures only when they affect conclusions or future work. Identical results may share one reference, but assess each call's status separately.
-Your output replaces the entire previous memory, which may come from an earlier batch of this turn. Retain valid facts even after long gaps, merge duplicates, correct errors, update progress and remove obsolete claims and tasks. Never restore withdrawn content.
+Your output replaces the entire previous memory, which may come from an earlier batch of the same compression unit. Retain valid facts even after long gaps, merge duplicates, correct errors, update progress and remove obsolete claims and tasks. Never restore withdrawn content.
 An answered question with no new decision, constraint, important finding or follow-up needs no new entry. Reuse accurate unchanged English memory verbatim without a turn recap. Translate any earlier non-English prose into English even when facts are unchanged.
 
 ${TOOL_LOOKUP_GUIDANCE}
@@ -57,6 +57,7 @@ ${TOOL_LOOKUP_GUIDANCE}
 Distinguish questions, discussion and authorization. Suggestions are not user decisions. Isolated behavior does not establish a lasting preference. Track only unmet requests and agreed follow-ups.
 Separate observations, user decisions, assistant claims and inference. Prior memory and replies cannot substantiate their own claims. Resolve conflicts using later corrections and reliable evidence. Preserve uncertainty, do not guess missing or truncated content, and do not automatically add verification tasks.
 Distinguish plans, execution, verification and completion. A delivered reply needs no repeat answer and does not prove success. Interruption implies neither completion nor rollback. Past state may have changed.
+New records may cover several turns. Each turn states its actual end status. Failed, aborted or interrupted turns are not completed work; later turns may correct, resolve or finish them. Do not present incomplete work as successful or keep issues that later turns resolved as open.
 
 ## Output
 ${OUTPUT_RULES}
@@ -142,9 +143,15 @@ export function buildCompressionUserPrompt({
   previousMemory,
   records,
   turn,
+  startTurn,
+  endTurn,
   batchIndex,
   batchCount,
 }) {
+  const rangeStart = Number.isInteger(startTurn) ? startTurn : turn
+  const rangeEnd = Number.isInteger(endTurn) ? endTurn : turn
+  const range = formatRangeText(rangeStart, rangeEnd)
+  const multiTurn = Number.isInteger(rangeStart) && Number.isInteger(rangeEnd) && rangeStart !== rangeEnd
   const sections = []
   if (Array.isArray(historySummaries) && historySummaries.length > 0) {
     for (const item of historySummaries) {
@@ -183,7 +190,7 @@ export function buildCompressionUserPrompt({
     isEmptyMemory(previousMemory) ? '' : escapeMaterial(previousMemory?.trim() || '(No previous memory.)'),
     '</previous-memory>',
     '',
-    `[New records · Turn ${turn} · Batch ${batchIndex}/${batchCount}]`,
+    `[New records · ${range} · Batch ${batchIndex}/${batchCount}]`,
     '<new-records>',
     escapeMaterial(records),
     '</new-records>',
@@ -192,7 +199,9 @@ export function buildCompressionUserPrompt({
     'Use the background and dialogue to interpret the new records. Return only the complete updated working memory in English.',
     batchIndex < batchCount
       ? 'More batches follow. Defer uncertain conclusions until later evidence arrives.'
-      : 'This is the last batch of this turn. Return the complete memory ready to save.',
+      : multiTurn
+        ? 'This is the last batch of this group. Return the complete memory ready to save.'
+        : 'This is the last batch of this turn. Return the complete memory ready to save.',
   )
   return sections.join('\n')
 }

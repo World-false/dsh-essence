@@ -375,7 +375,8 @@ window.__ModuleLoader__.load({
       'compaction.modePartial': '分段摘要',
       'compaction.generation': '第 {gen} 代',
       'current.title': '自动压缩记忆',
-      'current.covers': '覆盖至第 {turn} 轮',
+      'current.covers': '更新至第 {turn} 轮',
+      'current.mergedRange': '本次合并第 {start}～{end} 轮',
       'current.updated': '更新于 {time}',
       'current.chars': '{count} 字符',
       'current.emptyTitle': '还没有自动压缩记忆',
@@ -418,11 +419,15 @@ window.__ModuleLoader__.load({
       'record.range': '第 {start}～{end} 轮',
       'record.toggleExpand': '展开第 {turn} 轮压缩记录',
       'record.toggleCollapse': '收起第 {turn} 轮压缩记录',
+      'record.toggleExpandRange': '展开第 {start}～{end} 轮压缩记录',
+      'record.toggleCollapseRange': '收起第 {start}～{end} 轮压缩记录',
       'record.activeToggleExpand': '展开第 {turn} 轮主动压缩记录',
       'record.activeToggleCollapse': '收起第 {turn} 轮主动压缩记录',
+      'record.activeToggleExpandRange': '展开第 {start}～{end} 轮主动压缩记录',
+      'record.activeToggleCollapseRange': '收起第 {start}～{end} 轮主动压缩记录',
       'record.statusLabel': '状态',
       'record.reasonLabel': '触发方式',
-      'record.reason.turn': '本轮结束自动压缩',
+      'record.reason.turn': '正常结束后自动压缩',
       'record.reason.catchUp': '补齐未压缩轮次',
       'record.reason.manual': '手动 /compact',
       'record.reason.active': '主动压缩 /compact',
@@ -438,17 +443,20 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': '上次失败',
       'record.lastFailure': '上次失败：{message}',
       'record.memoryTitle': '第 {turn} 轮完成后的完整记忆',
+      'record.memoryRangeTitle': '第 {start}～{end} 轮合并压缩后的完整记忆',
       'record.activeSummaryTitle': '主动压缩历史摘要',
       'record.memoryLoading': '正在读取完整记忆…',
-      'record.memoryMissing': '没有找到这一轮保存的完整记忆。',
-      'record.memoryEmpty': '这一轮尚未生成可查看的完整记忆。',
+      'record.memoryMissing': '没有找到这次压缩保存的完整记忆。',
+      'record.memoryEmpty': '这次压缩尚未生成可查看的完整记忆。',
       'record.memoryError': '完整记忆读取失败。',
-      'record.noMemory': '这一轮尚未成功压缩，暂无完整记忆。',
-      'record.failedImpactWithMemory': '这一轮压缩未完成，暂无本轮完整记忆。当前有效记忆仍覆盖至第 {turn} 轮，原始对话记录已完整保留，不影响继续正常对话。',
-      'record.failedImpactEmpty': '这一轮压缩未完成，当前尚无已提交的有效记忆。原始对话记录已完整保留，不影响继续正常对话。',
+      'record.noMemory': '这次压缩尚未成功，暂无完整记忆。',
+      'record.failedImpactWithMemory': '这次压缩未完成，暂无本次完整记忆。当前有效记忆仍覆盖至第 {turn} 轮，原始对话记录已完整保留，不影响继续正常对话。',
+      'record.failedImpactEmpty': '这次压缩未完成，当前尚无已提交的有效记忆。原始对话记录已完整保留，不影响继续正常对话。',
       'record.activeFailedImpact': '本次主动压缩未完成，原有历史摘要、自动记忆与原始对话记录均已保留，不影响继续正常对话。',
       'notice.autoFailedWithMemory': '第 {turn} 轮自动压缩失败（{reason}）。记忆覆盖至第 {covered} 轮，原文已保留。',
       'notice.autoFailedEmpty': '第 {turn} 轮自动压缩失败（{reason}）。尚无可用记忆，原文已保留。',
+      'notice.autoFailedWithMemoryRange': '第 {start}～{end} 轮自动压缩失败（{reason}）。记忆覆盖至第 {covered} 轮，原文已保留。',
+      'notice.autoFailedEmptyRange': '第 {start}～{end} 轮自动压缩失败（{reason}）。尚无可用记忆，原文已保留。',
       'notice.contextLimit': '上下文过长，可尝试 /compact',
       'notice.outputLimit': '模型输出被截断',
       'notice.dismiss': '知道了',
@@ -466,7 +474,7 @@ window.__ModuleLoader__.load({
       'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Essence 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
       'settings.delayLabel': '自动压缩延迟轮数',
-      'settings.delayDesc': '保留最近指定轮数的完整工具记录。填 0 表示每轮结束后立即压缩。',
+      'settings.delayDesc': '按压缩单位保留最近指定组数的完整工具记录。一组从上次正常结束到下一次正常结束；中途报错、停止或中断的轮次会与后续正常结束轮一起压缩。填 0 表示正常结束后立即压缩。',
       'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。',
       'settings.delayError': '请输入有效的非负整数。',
       'settings.delayMinus': '减少一轮',
@@ -487,7 +495,8 @@ window.__ModuleLoader__.load({
       'compaction.modePartial': 'Segment summary',
       'compaction.generation': 'Gen {gen}',
       'current.title': 'Automatic compression memory',
-      'current.covers': 'Covers through turn {turn}',
+      'current.covers': 'Updated through turn {turn}',
+      'current.mergedRange': 'Merged turns {start}–{end} in this update',
       'current.updated': 'Updated {time}',
       'current.chars': '{count} characters',
       'current.emptyTitle': 'No automatic compression memory yet',
@@ -530,11 +539,15 @@ window.__ModuleLoader__.load({
       'record.range': 'Turns {start}–{end}',
       'record.toggleExpand': 'Expand compression record for turn {turn}',
       'record.toggleCollapse': 'Collapse compression record for turn {turn}',
+      'record.toggleExpandRange': 'Expand compression record for turns {start}–{end}',
+      'record.toggleCollapseRange': 'Collapse compression record for turns {start}–{end}',
       'record.activeToggleExpand': 'Expand active compaction record for turn {turn}',
       'record.activeToggleCollapse': 'Collapse active compaction record for turn {turn}',
+      'record.activeToggleExpandRange': 'Expand active compaction record for turns {start}–{end}',
+      'record.activeToggleCollapseRange': 'Collapse active compaction record for turns {start}–{end}',
       'record.statusLabel': 'Status',
       'record.reasonLabel': 'Triggered by',
-      'record.reason.turn': 'Automatic compression after the turn',
+      'record.reason.turn': 'Automatic compression after normal completion',
       'record.reason.catchUp': 'Catch-up for an uncompressed round',
       'record.reason.manual': 'Manual /compact',
       'record.reason.active': 'Active compaction /compact',
@@ -550,17 +563,20 @@ window.__ModuleLoader__.load({
       'record.lastErrorLabel': 'Previous failure',
       'record.lastFailure': 'Last failure: {message}',
       'record.memoryTitle': 'Full memory after turn {turn}',
+      'record.memoryRangeTitle': 'Full memory after compressing turns {start}–{end}',
       'record.activeSummaryTitle': 'Active historical summary',
       'record.memoryLoading': 'Loading full memory…',
-      'record.memoryMissing': 'No saved full memory was found for this turn.',
-      'record.memoryEmpty': 'This turn has not produced a viewable full memory yet.',
+      'record.memoryMissing': 'No saved full memory was found for this compression.',
+      'record.memoryEmpty': 'This compression has not produced a viewable full memory yet.',
       'record.memoryError': 'Could not load the full memory.',
-      'record.noMemory': 'This turn has not succeeded yet, so there is no full memory.',
-      'record.failedImpactWithMemory': 'This turn did not finish compressing, so it has no full memory. Current valid memory still covers through turn {turn}, verbatim conversation records remain intact, and normal chat is unaffected.',
-      'record.failedImpactEmpty': 'This turn did not finish compressing and no valid memory is committed yet. Verbatim conversation records remain intact and normal chat is unaffected.',
+      'record.noMemory': 'This compression has not succeeded yet, so there is no full memory.',
+      'record.failedImpactWithMemory': 'This compression did not finish, so it has no full memory. Current valid memory still covers through turn {turn}, verbatim conversation records remain intact, and normal chat is unaffected.',
+      'record.failedImpactEmpty': 'This compression did not finish and no valid memory is committed yet. Verbatim conversation records remain intact and normal chat is unaffected.',
       'record.activeFailedImpact': 'Active compaction did not complete. Existing historical summary, automatic memory, and verbatim history remain intact.',
       'notice.autoFailedWithMemory': 'Turn {turn} auto-compression failed ({reason}). Valid memory still covers through turn {covered}; raw history is intact. See the Compression tab for details.',
       'notice.autoFailedEmpty': 'Turn {turn} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
+      'notice.autoFailedWithMemoryRange': 'Turns {start}–{end} auto-compression failed ({reason}). Valid memory still covers through turn {covered}; raw history is intact. See the Compression tab for details.',
+      'notice.autoFailedEmptyRange': 'Turns {start}–{end} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
       'notice.contextLimit': 'context too long, try /compact',
       'notice.outputLimit': 'model output was truncated',
       'notice.dismiss': 'Dismiss',
@@ -578,7 +594,7 @@ window.__ModuleLoader__.load({
       'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Essence preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
       'settings.delayLabel': 'Automatic compression delay (turns)',
-      'settings.delayDesc': 'Keep full tool traces for this many recent turns. Use 0 to compress after every turn.',
+      'settings.delayDesc': 'Keep full tool traces for this many recent compression units. A unit runs from the previous normal completion to the next normal completion, so failed, stopped or interrupted turns are compressed with the following normal turn. Use 0 to compress right after normal completion.',
       'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected.',
       'settings.delayError': 'Enter a valid non-negative integer.',
       'settings.delayMinus': 'Decrease by one turn',
@@ -2386,8 +2402,13 @@ window.__ModuleLoader__.load({
         const reason = notice.errorCode === 'CONTEXT_WINDOW_EXCEEDED' ? t('notice.contextLimit')
           : notice.errorCode === 'MAX_TOKENS' ? t('notice.outputLimit')
             : notice.errorMessage || notice.errorCode
-        const text = t(notice.coveredThroughTurn ? 'notice.autoFailedWithMemory' : 'notice.autoFailedEmpty',
-          { turn: notice.turn, reason, covered: notice.coveredThroughTurn })
+        const ranged = Number.isInteger(notice.startTurn) && Number.isInteger(notice.endTurn) && notice.startTurn !== notice.endTurn
+        const textKey = ranged
+          ? (notice.coveredThroughTurn ? 'notice.autoFailedWithMemoryRange' : 'notice.autoFailedEmptyRange')
+          : (notice.coveredThroughTurn ? 'notice.autoFailedWithMemory' : 'notice.autoFailedEmpty')
+        const text = t(textKey, ranged
+          ? { start: notice.startTurn, end: notice.endTurn, reason, covered: notice.coveredThroughTurn }
+          : { turn: notice.turn, reason, covered: notice.coveredThroughTurn })
 
         return h('span', {
           role: 'alert',
@@ -2613,8 +2634,12 @@ window.__ModuleLoader__.load({
           })
         }
 
+        function hasTurnRange(record) {
+          return Number.isInteger(record.startTurn) && Number.isInteger(record.endTurn) && record.startTurn !== record.endTurn
+        }
+
         function recordTitle(record) {
-          if (recordKind(record) === 'active' && Number.isInteger(record.startTurn) && Number.isInteger(record.endTurn) && record.startTurn !== record.endTurn) {
+          if (hasTurnRange(record)) {
             return t('record.range', { start: record.startTurn, end: record.endTurn })
           }
           return t('record.turn', { turn: record.turn })
@@ -2678,7 +2703,11 @@ window.__ModuleLoader__.load({
             ) : null,
             h('div', null,
               h('div', { className: 'slim-cv-memory-head' },
-                h('h3', { className: 'slim-cv-memory-title' }, t(isActive ? 'record.activeSummaryTitle' : 'record.memoryTitle', { turn: record.turn })),
+                h('h3', { className: 'slim-cv-memory-title' }, isActive
+                  ? t('record.activeSummaryTitle')
+                  : hasTurnRange(record)
+                    ? t('record.memoryRangeTitle', { start: record.startTurn, end: record.endTurn })
+                    : t('record.memoryTitle', { turn: record.turn })),
                 record.status === 'success' && summaries[key]?.status === 'ready' && summaries[key].revision === recordVersion(record)
                   ? h(CopyButton, { text: summaries[key].text, t })
                   : null,
@@ -2697,13 +2726,21 @@ window.__ModuleLoader__.load({
           const retries = Math.max(0, (record.attempts || 0) - 1)
           const showInlineError = record.errorMessage && (record.status === 'failed' || record.status === 'retrying')
           const bodyId = 'slim-cv-record-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
-          const expandKey = isActive ? 'record.activeToggleExpand' : 'record.toggleExpand'
-          const collapseKey = isActive ? 'record.activeToggleCollapse' : 'record.toggleCollapse'
+          const ranged = hasTurnRange(record)
+          const expandKey = isActive
+            ? (ranged ? 'record.activeToggleExpandRange' : 'record.activeToggleExpand')
+            : (ranged ? 'record.toggleExpandRange' : 'record.toggleExpand')
+          const collapseKey = isActive
+            ? (ranged ? 'record.activeToggleCollapseRange' : 'record.activeToggleCollapse')
+            : (ranged ? 'record.toggleCollapseRange' : 'record.toggleCollapse')
+          const ariaValues = ranged
+            ? { start: record.startTurn, end: record.endTurn }
+            : { turn: record.turn }
           return h('div', { className: 'slim-cv-card slim-cv-record', key },
             h('button', {
               type: 'button', className: 'slim-cv-record-head', 'aria-expanded': open,
               'aria-controls': bodyId,
-              'aria-label': open ? t(collapseKey, { turn: record.turn }) : t(expandKey, { turn: record.turn }),
+              'aria-label': open ? t(collapseKey, ariaValues) : t(expandKey, ariaValues),
               onClick: () => toggle(record),
             },
             h('span', { className: 'slim-cv-record-main' },
@@ -2791,7 +2828,12 @@ window.__ModuleLoader__.load({
                   current
                     ? h('div', { className: 'slim-cv-card slim-cv-current-card' },
                         h('div', { className: 'slim-cv-meta' },
-                          h('span', { className: 'slim-cv-meta-item' }, t('current.covers', { turn: current.coversThroughTurn ?? '—' })),
+                          h('span', { className: 'slim-cv-meta-item' },
+                            t('current.covers', { turn: current.coversThroughTurn ?? '—' })),
+                          Number.isInteger(current.startTurn) && Number.isInteger(current.endTurn) && current.startTurn !== current.endTurn
+                            ? h('span', { className: 'slim-cv-meta-item' },
+                                t('current.mergedRange', { start: current.startTurn, end: current.endTurn }))
+                            : null,
                           h('span', { className: 'slim-cv-meta-item' }, t('current.updated', { time: formatDateTime(current.updatedAt) })),
                           h('span', { className: 'slim-cv-meta-item' }, t('current.chars', { count: formatNumber(current.chars) })),
                         ),

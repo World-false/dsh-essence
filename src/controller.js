@@ -1,5 +1,6 @@
 import { captureEffective } from './effective.js'
 import { collapseDuplicatedSummary, MAX_RECOVERY_LEVELS } from './compression.js'
+import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
 import { computeRangeDigest, emptyState, effectiveDigests, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
 
 function isTurnEndFor(events, seq, turn) {
@@ -138,6 +139,19 @@ export function compactedSeqSet(state, closedRounds = []) {
   return set
 }
 
+// A retry/failure anchor is still relevant while any effective round of its
+// compression unit remains uncovered by memory or active summaries. Checking
+// only the unit's ending round would discard it when active compaction covered
+// that end but left earlier abnormal rounds pending.
+function unitHasUncoveredMaterial(state, transcript, targetSeq) {
+  const closedRounds = transcript?.closedRounds
+  if (!Array.isArray(closedRounds)) return null
+  const unit = compressionUnitForEnd(closedRounds, targetSeq)
+  if (!unit) return false
+  const coveredSeq = Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
+  return unitHasUncoveredRounds(unit, coveredSeq, compactedSeqSet(state, closedRounds))
+}
+
 function isSegmentValid(seg, digests, view) {
   if (!seg || typeof seg !== 'object' || typeof seg.summary !== 'string' || seg.summary.trim().length === 0) {
     return false
@@ -244,7 +258,7 @@ function normalizeCompactions(raw, events, digests, transcript) {
  * trusted from the raw sidecar. A retry hint is useful only while its anchor
  * still exists after the committed coverage.
  */
-function normalizeCompression(raw, events, state, digests) {
+function normalizeCompression(raw, events, state, digests, transcript = null) {
   const result = { last: null, retry: null }
   if (!raw || typeof raw !== 'object') return result
   const fullThrough = fullCompactionAnchor(state)
@@ -252,11 +266,12 @@ function normalizeCompression(raw, events, state, digests) {
   const coveredTurn = state.memory?.coversThroughTurn
     ?? (fullThrough >= 0 ? getCompactionSegments(state).find(s => s.mode === 'full' && s.endSeq === fullThrough)?.endTurn ?? state.compaction?.coversThroughTurn ?? null : null)
   const retry = raw.retry
+  const retryUncovered = retry ? unitHasUncoveredMaterial(state, transcript, retry.targetSeq) : null
   if (retry && typeof retry === 'object'
     && Number.isInteger(retry.targetSeq) && Number.isInteger(retry.targetTurn)
     && isTurnEndFor(events, retry.targetSeq, retry.targetTurn)
     && retry.targetSeq > coveredSeq
-    && !isRoundCompacted(state, retry.targetSeq)
+    && (retryUncovered ?? !isRoundCompacted(state, retry.targetSeq))
     && matchesDigest(digests, retry.targetSeq, retry.historyDigest)
     && typeof retry.provider === 'string' && retry.provider.length > 0
     && typeof retry.model === 'string' && retry.model.length > 0
@@ -342,7 +357,7 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
       state.spill = { turn: openRound.turn, resultSeqs, reasoningSeqs }
     }
   }
-  state.compression = normalizeCompression(raw.compression, events, state, digests)
+  state.compression = normalizeCompression(raw.compression, events, state, digests, transcript)
   return state
 }
 
@@ -381,7 +396,13 @@ function validState(state, digests, view = null) {
   for (const seg of finalCompactions) for (const seq of seg.roundEndSeqs ?? []) compactedSeqs.add(seq)
   const last = valid(state.compression.last, state.compression.last?.targetSeq) ? state.compression.last : null
   const rawRetry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
-  const retry = rawRetry && rawRetry.targetSeq > coveredSeq && !compactedSeqs.has(rawRetry.targetSeq) ? rawRetry : null
+  const retryUncovered = rawRetry
+    ? unitHasUncoveredMaterial({ compactions: finalCompactions, compaction, memory }, transcript, rawRetry.targetSeq)
+    : null
+  const retry = rawRetry && rawRetry.targetSeq > coveredSeq
+    && (retryUncovered ?? !compactedSeqs.has(rawRetry.targetSeq))
+    ? rawRetry
+    : null
   if (!compactionsChanged && compaction === state.compaction && memory === state.memory && archive === state.archive &&
       last === state.compression.last && retry === state.compression.retry) return state
   return { ...state, compactions: finalCompactions, compaction, memory, archive, compression: { last, retry } }

@@ -190,10 +190,15 @@ test('interrupted text is verbatim, even if it quotes a label, and the status st
     { seq: 3, type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
   ]
   const messages = buildSlimMessages({ events, surfaceNodes: [1, 2], projectedBySeq: new Map(), state: {} })
-  assert.equal(text(messages[0]), '[第 3 轮 · 工具调用 0 次]\n解释这段文字')
+  // A trailing interrupted turn is pending compression and stays verbatim,
+  // including its native user message; its unfinished status is separate.
+  assert.equal(text(messages[0]), '解释这段文字')
   assert.equal(messages[1].role, 'assistant')
-  assert.deepEqual(messages[1].content, [{ type: 'text', text: quoted }])
-  assert.equal(messages[1].source.replayState, undefined)
+  assert.equal(text(messages[1]), quoted)
+  // The pending turn keeps its native message shape, including reasoning and
+  // replay state, until the unit is compressed.
+  assert.deepEqual(messages[1].content, [{ type: 'reasoning', text: 'PRIVATE' }, { type: 'text', text: quoted }])
+  assert.equal(messages[1].source.replayState.hidden, true)
   assert.equal(messages[2].source.slot, 'turn-status')
   assert.match(text(messages[2]), /本轮未正常完成/)
   assert.equal(reply.content.length, 2)
@@ -275,6 +280,31 @@ test('the automatic prompt ends with a two-line empty response recognized by Sli
   assert.equal(isEmptyMemory(example + '\n（本轮只是问候。）'), false)
   assert.match(prompt, /entire memory.*no explanation/)
   assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /Nothing to retain/)
+})
+
+test('automatic compression prompt labels a multi-turn unit and keeps single-turn wording intact', () => {
+  const multi = buildCompressionUserPrompt({
+    historySummary: 'SUMMARY', history: 'HISTORY', previousMemory: 'MEMORY', records: 'RECORDS',
+    startTurn: 2, endTurn: 4, batchIndex: 2, batchCount: 3,
+  })
+  assert.match(multi, /\[New records · Turns 2–4 · Batch 2\/3\]/)
+  assert.match(multi, /More batches follow/)
+  const last = buildCompressionUserPrompt({
+    historySummary: 'SUMMARY', history: 'HISTORY', previousMemory: 'MEMORY', records: 'RECORDS',
+    startTurn: 2, endTurn: 4, batchIndex: 3, batchCount: 3,
+  })
+  assert.match(last, /This is the last batch of this group/)
+  const single = buildCompressionUserPrompt({
+    historySummary: 'SUMMARY', history: 'HISTORY', previousMemory: 'MEMORY', records: 'RECORDS',
+    turn: 5, batchIndex: 1, batchCount: 1,
+  })
+  assert.match(single, /\[New records · Turn 5 · Batch 1\/1\]/)
+  assert.match(single, /This is the last batch of this turn/)
+  const system = buildCompressionSystemPrompt()
+  assert.match(system, /New records may cover several turns/)
+  assert.match(system, /Each turn states its actual end status/)
+  assert.match(system, /Failed, aborted or interrupted turns are not completed work/)
+  assert.match(SLIM_POLICY_TEXT, /normally completed turn/)
 })
 
 test('the main policy separates memory coverage from replacement of Q&A by /compact', () => {

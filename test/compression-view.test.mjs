@@ -68,6 +68,28 @@ test('compression history recorder folds waiting, retrying, and success without 
   assert.doesNotMatch(readFileSync(store.indexPath('session-recorder'), 'utf8'), /完整结果/)
 })
 
+test('automatic history records keep a multi-turn range for display and failure notices', async () => {
+  const dir = tempDir(null, 'dsh-slim-history-range-')
+  const store = new SlimHistoryStore(dir)
+  const recorder = new CompressionHistoryRecorder(store, 'session-range', {}, undefined, fixtureProofs(40))
+  recorder.markWaiting(4, 40, 'turn', 1000, 'auto', { startTurn: 2, endTurn: 4 })
+  assert.equal(recorder.history.records[0].startTurn, 2)
+  assert.equal(recorder.history.records[0].endTurn, 4)
+  recorder.beginAttempt(4, 40, 'turn', { startTurn: 2, endTurn: 4, inputChars: 100 }, 1100)
+  recorder.failAttempt(4, 40, errorWithCode('group failed', 'NETWORK'), true, { kind: 'auto' }, 1200)
+  await recorder.chain
+
+  const service = new SlimHistoryService(dir, fixtureProofs(40))
+  const row = service.records('session-range').records[0]
+  assert.equal(row.startTurn, 2)
+  assert.equal(row.endTurn, 4)
+  assert.equal(row.turn, 4)
+  const notice = service.failureNotice('session-range')
+  assert.equal(notice.startTurn, 2)
+  assert.equal(notice.endTurn, 4)
+  assert.equal(notice.turn, 4)
+})
+
 test('cold history reads show transient states as interrupted, then the next recorder persists that recovery', async () => {
   const dir = tempDir(null, 'dsh-slim-history-recovery-')
   const store = new SlimHistoryStore(dir)

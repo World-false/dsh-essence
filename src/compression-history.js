@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
 import { matchesDigest, matchesRangeDigest, SlimStore } from './store.js'
 
 export const HISTORY_STATUSES = new Set([
@@ -386,6 +387,7 @@ export class SlimHistoryService {
         compaction: snapshot.compaction ?? null,
         compactions: Array.isArray(snapshot.compactions) ? snapshot.compactions : [],
         live: true,
+        transcript: snapshot.transcript ?? null,
       }
     }
     const digests = this.getDigests(sessionId)
@@ -430,7 +432,7 @@ export class SlimHistoryService {
     const m = rawState?.memory
     const memory = matchesDigest(digests, m?.coversThroughSeq, m?.historyDigest)
       && (m?.coversThroughSeq ?? -1) > fullAnchor ? m : null
-    return { history, memory, compaction, compactions, live: false }
+    return { history, memory, compaction, compactions, live: false, transcript }
   }
 
   overview(sessionId) {
@@ -445,9 +447,20 @@ export class SlimHistoryService {
   }
 
   current(sessionId) {
-    const { memory, compaction, compactions, live } = this._read(sessionId)
+    const { history, memory, compaction, compactions, live } = this._read(sessionId)
+    const memoryRow = memory?.coversThroughSeq != null
+      ? history.records.find(r => recordKindOf(r.kind) !== 'active' && r.status === 'success'
+        && r.seq === memory.coversThroughSeq && r.seq === r.coversThroughSeq)
+      : null
+    const memoryCurrent = memoryView(memory)
     return {
-      memory: memoryView(memory),
+      memory: memoryCurrent
+        ? {
+            ...memoryCurrent,
+            startTurn: memoryRow?.startTurn ?? null,
+            endTurn: memoryRow?.endTurn ?? null,
+          }
+        : null,
       compaction: memoryView(compaction),
       compactions: compactions.map(segmentView).filter(Boolean),
       revision: currentRevision(memory, compaction, compactions),
@@ -493,7 +506,9 @@ export class SlimHistoryService {
   }
 
   failureNotice(sessionId) {
-    const { history, memory, compaction, compactions } = this._read(sessionId)
+    const { history, memory, compaction, compactions, transcript: readTranscript } = this._read(sessionId)
+    const transcript = readTranscript ?? this.getTranscript?.(sessionId) ?? null
+    const closedRounds = transcript?.closedRounds
     let fullAnchor = compaction?.coversThroughSeq ?? -1
     const compactedSeqs = new Set()
     for (const seg of compactions) {
@@ -503,13 +518,34 @@ export class SlimHistoryService {
       for (const seq of seg.roundEndSeqs ?? []) compactedSeqs.add(seq)
     }
     const coveredThrough = Math.max(fullAnchor, memory?.coversThroughSeq ?? -1)
-    const failed = history.records.find(r =>
-      recordKindOf(r.kind) !== 'active'
-      && r.reason !== 'active'
-      && r.status === 'failed'
-      && r.seq > coveredThrough
-      && !compactedSeqs.has(r.seq),
-    )
+    const coveredTurn = memory?.coversThroughTurn ?? compaction?.coversThroughTurn ?? null
+    const coveredTurns = new Set()
+    for (const seg of compactions) {
+      if (Array.isArray(seg.turnNumbers)) {
+        for (const turn of seg.turnNumbers) coveredTurns.add(turn)
+      } else if (Number.isInteger(seg.startTurn) && Number.isInteger(seg.endTurn)) {
+        for (let turn = seg.startTurn; turn <= seg.endTurn; turn += 1) coveredTurns.add(turn)
+      }
+    }
+    const fallbackUncovered = record => {
+      const start = Number.isInteger(record.startTurn) ? record.startTurn : record.turn
+      const end = Number.isInteger(record.endTurn) ? record.endTurn : record.turn
+      const from = Math.max(start, Number.isInteger(coveredTurn) ? coveredTurn + 1 : start)
+      for (let turn = from; turn <= end; turn += 1) {
+        if (!coveredTurns.has(turn)) return true
+      }
+      return false
+    }
+    const failed = history.records.find(r => {
+      if (recordKindOf(r.kind) === 'active' || r.reason === 'active' || r.status !== 'failed' || r.seq <= coveredThrough) {
+        return false
+      }
+      if (Array.isArray(closedRounds)) {
+        const unit = compressionUnitForEnd(closedRounds, r.seq)
+        return Boolean(unit && unitHasUncoveredRounds(unit, coveredThrough, compactedSeqs))
+      }
+      return fallbackUncovered(r)
+    })
     if (!failed) return null
     const id = `${failed.seq}:${failed.historyDigest ?? ''}:${failed.errorCode ?? 'COMPRESSION_FAILED'}`
     if (this.dismissedNotices.get(sessionId)?.has(id)) return null
@@ -517,6 +553,8 @@ export class SlimHistoryService {
       id,
       turn: failed.turn,
       seq: failed.seq,
+      startTurn: failed.startTurn ?? failed.turn,
+      endTurn: failed.endTurn ?? failed.turn,
       errorCode: failed.errorCode ?? 'COMPRESSION_FAILED',
       errorMessage: failed.errorMessage ?? failed.errorCode ?? '自动压缩失败',
       coveredThroughTurn: memory?.coversThroughTurn ?? compaction?.coversThroughTurn ?? null,
@@ -597,7 +635,10 @@ export class CompressionHistoryRecorder {
     }
     const validMemory = matchesDigest(digests, memory?.coversThroughSeq, memory?.historyDigest)
       && (memory?.coversThroughSeq ?? -1) > fullAnchor ? memory : null
-    return { history: this.history, memory: validMemory, compaction: validCompaction, compactions }
+    return {
+      history: this.history, memory: validMemory, compaction: validCompaction, compactions,
+      transcript: this.getTranscript?.() ?? null,
+    }
   }
 
   reconcile(digests, view = null) {
@@ -809,7 +850,7 @@ export class CompressionHistoryRecorder {
     this._enqueueSave(this.history, { seq, kind: 'active', recordId, summary: details.summary, historyDigest, roundEndSeqs, rangeDigest })
   }
 
-  markWaiting(turn, seq, reason, now = Date.now(), kind = 'auto') {
+  markWaiting(turn, seq, reason, now = Date.now(), kind = 'auto', details = {}) {
     if (this.disposed || !Number.isSafeInteger(turn) || !Number.isSafeInteger(seq)) return
     const normalizedKind = recordKindOf(kind)
     const digests = this.getDigests()
@@ -822,11 +863,16 @@ export class CompressionHistoryRecorder {
     const record = existing
       ? {
           ...existing, kind: normalizedKind, status: 'waiting', reason, queuedAt: now, updatedAt: now, finishedAt: null,
+          startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
+          endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
           activeStartedAt: null, outputChars: null, memoryChars: null,
           coversThroughTurn: null, coversThroughSeq: null, revision,
         }
       : {
-          kind: normalizedKind, recordId: null, turn, seq, startTurn: null, endTurn: null, mode: null, generation: null,
+          kind: normalizedKind, recordId: null, turn, seq,
+          startTurn: optionalInteger(details.startTurn, 1),
+          endTurn: optionalInteger(details.endTurn, 1),
+          mode: null, generation: null,
           historyDigest, status: 'waiting', reason, queuedAt: now, startedAt: null, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: null, attempts: 0,
           inputChars: null, outputChars: null, chunkCount: null, maxTokens: null,
@@ -854,6 +900,8 @@ export class CompressionHistoryRecorder {
       ? {
           ...existing, kind: normalizedKind, status: 'compressing', reason, queuedAt: existing.queuedAt ?? now,
           startedAt: existing.startedAt ?? now, updatedAt: now, finishedAt: null,
+          startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
+          endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
           durationMs, activeStartedAt: now, attempts: existing.attempts + 1,
           inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
           chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
@@ -865,7 +913,10 @@ export class CompressionHistoryRecorder {
           revision,
         }
       : {
-          kind: normalizedKind, recordId: null, turn, seq, startTurn: null, endTurn: null, mode: null, generation: null,
+          kind: normalizedKind, recordId: null, turn, seq,
+          startTurn: optionalInteger(details.startTurn, 1),
+          endTurn: optionalInteger(details.endTurn, 1),
+          mode: null, generation: null,
           historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: now, attempts: 1,
           inputChars: optionalInteger(details.inputChars), outputChars: null,

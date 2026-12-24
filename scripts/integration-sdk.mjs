@@ -542,16 +542,16 @@ try {
     const curUser = messages.findLastIndex(m => m.source?.kind === 'user')
     assert.ok(rules > 0, `${label}: agent-instructions missing`)
     assert.ok(catalog > rules, `${label}: skill-catalog must follow agent-instructions`)
-    assert.ok(rt > 0 && rt < curUser, `${label}: runtime-context must precede current user prompt`)
+    assert.ok(rt > catalog && rt < curUser, `${label}: runtime-context must follow skill-catalog and precede current user prompt`)
     assert.equal(messages.filter(m => m.source?.kind === 'runtime-context').length, 1, `${label}: exactly 1 runtime-context on turn start`)
-    const seq = [0, rules, catalog]
-    if (expectCompaction) { assert.ok(compact > catalog, `${label}: compaction missing`); seq.push(compact) }
+    const seq = [0, rules, catalog, rt]
+    if (expectCompaction) { assert.ok(compact > rt, `${label}: compaction missing`); seq.push(compact) }
     if (expectHistory) {
-      assert.ok(histUser > 0 && histAsst > histUser, `${label}: historical Q&A missing`)
+      assert.ok(histUser > rt && histAsst > histUser, `${label}: historical Q&A missing`)
       seq.push(histUser, histAsst)
     }
-    if (expectMemory) { assert.ok(mem > 0, `${label}: working memory missing`); seq.push(mem) }
-    seq.push(rt, curUser)
+    if (expectMemory) { assert.ok(mem > rt, `${label}: working memory missing`); seq.push(mem) }
+    seq.push(curUser)
     assert.deepEqual(seq, seq.toSorted((a, b) => a - b), `${label}: layer order violated: ${JSON.stringify(describeMessages(messages))}`)
   }
 

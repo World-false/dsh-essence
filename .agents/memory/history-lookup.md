@@ -3,14 +3,14 @@ name: history-lookup
 description: "历史工具、全文读取与计数。核对 read_chat_turn、read_tool_call、双模式回查、关键词搜索、PTC 父子编号或长返回时读。"
 metadata:
   type: project
-  updated: 2026-12-20
+  updated: 2026-12-23
 ---
 
 # 历史工具、全文读取与计数
 
 ## 设计演变
 
-两种预设都能找回普通问答里省略的执行细节。`slim-ptc` 在 `run_code` 内调用 `tools.read_chat_turn` 和 `tools.read_tool_call`。`slim-标准` 直接调用 `read_chat_turn` 和 `read_tool_call`，没有 `run_code`。标准模式也要能读旧 PTC 编号。旧 `history_turn`、`history_tool` 仍可能出现在记录中，别重新注册旧工具。
+两种预设都能找回普通问答里省略的执行细节。`Essence-PTC` 在 `run_code` 内调用 `tools.read_chat_turn` 和 `tools.read_tool_call`。`Essence-标准` 直接调用 `read_chat_turn` 和 `read_tool_call`，没有 `run_code`。标准模式也要能读旧 PTC 编号。旧 `history_turn`、`history_tool` 仍可能出现在记录中，别重新注册旧工具。
 
 - 不知道轮号时用 `read_chat_turn({mode:"list"})`。这个入口曾缺失，只能故意传错轮号看报错。现在能看有效轮次、首条提问预览、调用次数和状态，包含当前轮和已归档的轮次。不要压平撤回留下的编号空缺。
 - 已知轮号用 `read_chat_turn({turn:8,mode:"tools"})` 找调用，省略 mode 读整轮问答与工作概览。无工具时不要举不存在的 001。漏填轮号应提示正确用法，不默认查当前轮。如果已知轮号和编号，可直接读明细。
@@ -27,6 +27,8 @@ metadata:
 - 最多展示 30 条，优先让不同轮次都有代表。8000 字符是选择命中片段的预算，首条、末尾分布和回查提示等可使最终文本超过这个数。工具命中给出可直接交给 `read_tool_call` 的调用编号，普通问答不虚构编号。搜索结果同样纳入前缀历史校验，受撤回安全保护。
 
 ## 何时优先回查原文
+
+验证模型是否主动回查时，先从旧工具原文挑一个可核实、前一轮记忆和可见问答都没写的细节。用日常追问，不指定工具、还原过程或禁止重跑，再对照调用记录和答案。明确要求复原经过适合测找回能力，但会提示模型回查。同一会话先做过这类测试也要注明。见 [[session-analysis-log]] 的 `f8deec8f`。
 
 在英文记忆实验版 `322fee5` 上核查了 AI2api 会话 `e20f4acd` 前 3 轮和鹈鹕 SVG 会话 `b2520341` 前 9 轮，两个样本中主模型均未主动调用历史工具。
 

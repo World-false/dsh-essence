@@ -3,7 +3,7 @@ name: sdk-verification
 description: "本机 SDK 验证与版本边界。运行隔离回归、复核云端结论、排查 Windows 测试目录或 DSH 升级兼容性时读。"
 metadata:
   type: reference
-  updated: 2026-12-20
+  updated: 2026-12-23
 ---
 
 # 本机 SDK 验证与版本边界
@@ -18,7 +18,7 @@ metadata:
 
 ## Windows 上可复用的验证经验
 
-- 2026-12-20 在 `c475c9f` 上，历史 RPC 和首请求等待两项测试首次超时。它们加载状态插件时可能读到桌面端的延迟设置，仅传会话 storageDir 不足以隔离。使用独立测试进程，把 `DSH_HOME` 指向临时空路径再跑 `npm test`，本次全通过。首轮超时与设置是否存在因果关系未单独证实，勿修改真实设置来跑测试。
+- 2026-12-20 在 `c475c9f` 与 2026-12-23 两次复现：直接运行 `npm test` 时，`test/recovery.test.mjs` 的 3 项首请求等待用例和 `test/compression-view.test.mjs` 的所有者 RPC 用例在 5 秒处超时。这些用例加载状态插件 `dsh-essence`（`src/status.js`）时会读取真实 `$DSH_HOME/storages/dsh-slim/settings.json`；当桌面端设置了非零延迟轮数（如 1）时，仅传会话 `storageDir` 不足以隔离，第 1 轮不会触发压缩。在独立测试进程中将 `DSH_HOME` 指向临时空目录后，2026-12-23 重跑上述两文件分别 11/11（1.2s）和 14/14（0.7s）全过。勿修改真实桌面设置来跑测试。
 
 先核对当前安装路径。此前本机 Electron 内置 SDK 的原生隔离验证可在仓库目录的独立 PowerShell 进程使用以下环境。仅限测试进程，避免改全局环境或用该环境启动正常桌面。
 

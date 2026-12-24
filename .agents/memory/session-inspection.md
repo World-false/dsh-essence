@@ -1,9 +1,9 @@
 ---
 name: session-inspection
-description: "按会话 ID 核查 Slim。收到 session-…、核对预设、实际出站请求、思考记录是否丢失、每轮等待、记忆质量或工具原文时读。"
+description: "按会话 ID 核查 Slim。收到 session-…、核对预设、实际出站请求、思考记录是否丢失、压缩分组与等待、记忆质量或工具原文时读。"
 metadata:
   type: reference
-  updated: 2026-12-20
+  updated: 2026-12-23
 ---
 
 # 按会话 ID 核查 Slim
@@ -11,14 +11,20 @@ metadata:
 ## 只读核查顺序
 
 1. 本机 `%USERPROFILE%\.dsh` 是指向 `E:\dev-data\dsh` 的目录联接。宿主根目录或 profile 可能变化。按给出的完整 ID 在 `$DSH_HOME/sessions/<工作区编码>/<session-id>/session.v4.jsonl.zstd` 定位，不要只按会话标题猜。活动会话先记下检查到的最后一个完整事件。
-2. 这是多帧 Zstandard 压缩的 JSONL。只解第一帧会漏掉后续轮次。使用支持串联帧的读取方式，分清头记录与事件。Node 24 可逐帧解压，尾帧正在写入时重读。检查初始预设、最后有效的 `agent-preset/selected`、系统消息中的 Slim 规则和工具，不能从项目目录或模型的自我介绍推断预设。
+2. 这是多帧 Zstandard 压缩的 JSONL。只解第一帧会漏掉后续轮次。使用支持串联帧的读取方式，分清头记录与事件。Node 24 的 `zstdDecompressSync` 与 `createZstdDecompress` 均默认在首帧停止，需按帧头魔数 `28 b5 2f fd` 切分逐帧解压，尾帧正在写入时重读。检查初始预设、最后有效的 `agent-preset/selected`、系统消息中的 Slim 规则和工具，不能从项目目录或模型的自我介绍推断预设。
 3. 默认状态目录为 `$DSH_HOME/storages/dsh-slim/sessions`。显式 `storageDir` 优先，另有宿主 `dshHomePath`，以 `src/storage-dir.js` 为准。键是完整 `session-…` 字符串 UTF-8 的 SHA-256 小写十六进制，包含前缀。`<键>.json` 是当前状态，`compression/<键>.json` 是索引。旧会话可能只有最新记忆，不能补造历史。
-4. 按原生轮号、`turn/end` 的 seq、记录 kind 及可用的 `recordId` 关联。分开记录完成、中断、暂缓、无有效内容、失败、耗尽、主动接管、空记忆和成功。核查 `memory`、`compactions[]`、`archive`、实际正文和后续是否引用。旧字段 `compaction` 可在分段已生效时为空，见 [[memory-provenance]]。
-5. 用原生 `turn/start`、首次 `step/start`、上轮压缩 `finishedAt` 和命令时间判断等待。新轮可先被接纳。压缩是否赶在首次请求前写入，比事后看到最新记忆更重要。等待、排队与用户主动停止要分开。
+4. 先确认会话当时加载的实现。2026-12-23 本地改为按单位压缩，旧实现逐轮追补。按当时的有效历史和会话延迟还原到期范围，不能用压缩记录数与原生轮数是否相等判断漏压。
+5. 用原生轮号、`turn/end` 的 `seq`、记录 `kind` 和可用的 `recordId` 关联。核对 `memory`、`compactions[]`、`archive`、实际正文和后续引用。分段已生效时旧字段 `compaction` 仍可为空，见 [[memory-provenance]]。
+6. 对照新轮 `turn/start`、首次 `step/start`、到期单位的 `finishedAt` 和命令时间。新轮可以先被接纳，重点看首次请求前哪份记忆已经提交。分清排队、实际等待、用户停止和失败退避。
+
+## 按单位核查漏压与等待
+
+- 只对有效已结束轮次分组。只有 `completed` 关闭单位，最近 N 个已关闭单位和末尾待定组都暂缓。假设延迟为 1，第 1、4、5 轮正常结束，第 2、3 轮异常。第 4 轮结束时第 1 轮到期，第 5 轮结束时第 2～4 轮一起到期。
+- 先核对主动摘要实际覆盖的成员。即使第 4 轮已主动压缩，第 2、3 轮仍可能需要补压。自动记录仍以第 4 轮结束事件为锚点。旧记录可能没有区间，空记忆、无有效内容、暂缓、失败和耗尽也要分开判断。见 [[automatic-compression]]。
 
 ## 同一结束轮次可能有多次主动压缩
 
-按 `src/compression-history.js` 的 `summaryPath` 在 `compression/<键>/` 下定位正文。自动记录为 `<结束序号>.json`，没有 `recordId` 的主动记录为 `active-<结束序号>.json`。有 `recordId` 的主动记录用 `active-seg-<短哈希>.json`，取完整 `recordId` 的 SHA-256 小写十六进制前 24 位。用 `summaryDigest` 与正文的 SHA-256 对照。递归压缩时还要比对生效分段的 ID 和正文，不能把旧记录或未确认预览当成当前摘要。
+按 `src/compression-history.js` 的 `summaryPath` 在 `compression/<键>/` 下定位正文。自动记录为 `<结束序号>.json`，合组时取组结束轮 `turn/end` 事件的 `seq`。没有 `recordId` 的主动记录为 `active-<结束序号>.json`。有 `recordId` 的主动记录用 `active-seg-<短哈希>.json`，取完整 `recordId` 的 SHA-256 小写十六进制前 24 位。用 `summaryDigest` 与正文的 SHA-256 对照。递归压缩时还要比对生效分段的 ID 和正文，不能把旧记录或未确认预览当成当前摘要。
 
 ## 核对实际发出的主请求
 

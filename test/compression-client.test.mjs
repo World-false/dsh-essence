@@ -148,7 +148,7 @@ test('a partial refresh failure retries the uncommitted list revision on opening
   assert.match(view.text(), /读取失败，正在自动重试/)
   await view.poll()
   assert.deepEqual(view.calls.slice(3), ['compressionOverview', 'compressionRecords', 'compressionCurrent'])
-  assert.match(view.text(), /覆盖至第 1 轮.*MEMORY-1.*共 1 条/s)
+  assert.match(view.text(), /更新至第 1 轮.*MEMORY-1.*共 1 条/s)
   assert.ok(view.nodes().some(node => node.props?.['aria-label'] === '展开第 1 轮压缩记录'))
 
   data = dataset([record(2), record(1)])
@@ -156,7 +156,7 @@ test('a partial refresh failure retries the uncommitted list revision on opening
   await view.poll()
   assert.doesNotMatch(view.text(), /MEMORY-1/, 'a known changed version must not remain readable during a failed refresh')
   await view.poll()
-  assert.match(view.text(), /覆盖至第 2 轮.*MEMORY-2.*共 2 条/s)
+  assert.match(view.text(), /更新至第 2 轮.*MEMORY-2.*共 2 条/s)
   assert.equal(view.nodes().filter(node => /展开第 . 轮压缩记录/.test(node.props?.['aria-label'] ?? '')).length, 2)
   assert.doesNotMatch(view.text(), /读取失败/)
 })
@@ -311,6 +311,31 @@ test('compression view distinguishes historical summary and auto-memory and isol
   assert.equal(summaryCalls.at(-1).kind, undefined)
 })
 
+test('multi-turn automatic records, current memory, and expanded titles show their covered range', async () => {
+  const group = record(4, { startTurn: 2, endTurn: 4, summary: 'GROUP-MEMORY' })
+  const single = record(1, { summary: 'SINGLE-MEMORY' })
+  const data = dataset([group, single])
+  data.compressionCurrent = {
+    revision: 2,
+    memory: { coversThroughTurn: 4, startTurn: 2, endTurn: 4, summary: 'GROUP-MEMORY' },
+  }
+  const view = mountCompressionView((method) => {
+    if (method === 'compressionSummary') return ok({ summary: 'GROUP-MEMORY' })
+    return ok(data[method])
+  })
+  await view.settle()
+  assert.match(view.text(), /更新至第 4 轮/)
+  assert.match(view.text(), /本次合并第 2～4 轮/)
+  assert.match(view.text(), /第 2～4 轮/)
+  assert.ok(view.nodes().some(node => node.props?.['aria-label'] === '展开第 2～4 轮压缩记录'))
+  assert.ok(view.nodes().some(node => node.props?.['aria-label'] === '展开第 1 轮压缩记录'),
+    'single-turn records keep the existing title and aria label')
+  await view.click('展开第 2～4 轮压缩记录')
+  assert.match(view.text(), /第 2～4 轮合并压缩后的完整记忆/)
+  assert.match(view.text(), /GROUP-MEMORY/)
+  assert.ok(view.nodes().some(node => node.props?.['aria-label'] === '收起第 2～4 轮压缩记录'))
+})
+
 test('conversation dock FailureNotice shows once on final auto-compression failure and never repeats after dismissal', async () => {
   let bundle, noticeView, messages, tree
   let index = 0
@@ -421,4 +446,19 @@ test('conversation dock FailureNotice shows once on final auto-compression failu
   fire()
   await settle()
   assert.equal(tree, null)
+
+  // A later multi-turn failure uses the same range label as the compression page.
+  Object.assign(noticePayload, {
+    id: '40:effective-v1:def:NETWORK',
+    turn: 4,
+    seq: 40,
+    startTurn: 2,
+    endTurn: 4,
+  })
+  const [[nextTimer2, fireNext]] = timers
+  timers.delete(nextTimer2)
+  fireNext()
+  await settle()
+  assert.match(textOf(tree), /第 2～4 轮自动压缩失败/)
+  assert.match(textOf(tree), /覆盖至第 1 轮/)
 })

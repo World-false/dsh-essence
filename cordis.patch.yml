@@ -94,6 +94,7 @@
                   toolName: subagent
                   modelSelection: true
                   modelDiscovery: true
+                  agentPreset: ptc
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
@@ -216,6 +217,7 @@
                   toolName: subagent
                   modelSelection: true
                   modelDiscovery: true
+                  agentPreset: standard
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:

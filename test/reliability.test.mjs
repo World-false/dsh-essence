@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { enqueueTurnCompression, maybeStartCatchup } from '../src/compression.js'
+import { enqueueTurnCompression, isCurrentUnitExhausted, maybeStartCatchup, resolveCompressionRoute } from '../src/compression.js'
 import { makeController, normalizeState } from '../src/controller.js'
 import { normalizeConfig } from '../src/index.js'
 import { appendOnlySession, proofsFor } from './helpers/memory-fixture.mjs'
@@ -180,6 +180,41 @@ test('a retry is bound to the original history and model route', async () => {
   await maybeStartCatchup(rerouted)
   assert.equal(calls[1].model, 'new')
   assert.equal(rerouted.state.memory.coversThroughTurn, 1)
+})
+
+test('resolveCompressionRoute and catch-up follow the session current model after switching providers', async () => {
+  const { appendTurn, calls, restart, events } = recoveryFixture({ compressionRetries: 0, compressionMaxOutputTokens: 4096 })
+  appendTurn(1)
+  // Turn 1 answered with fake/fake-1 and fails/exhausts on that route.
+  const firstCtl = restart(() => 'max-tokens')
+  await maybeStartCatchup(firstCtl)
+  assert.equal(calls[0].provider, 'fake')
+  assert.equal(calls[0].model, 'fake-1')
+  assert.equal(firstCtl.state.compression.retry.exhausted, true)
+
+  // Switching the session model via model/selection immediately updates the
+  // compression route even if an in-flight old request writes a stale request/header
+  // afterward, clears exhaustion gating for the new route, and lets catch-up retry
+  // the stuck Turn 1 unit on the new model.
+  assert.equal(isCurrentUnitExhausted(firstCtl), true)
+  events.push({ type: 'model/selection', seq: events.length, data: { provider: 'new-provider', model: 'new-model' } })
+  events.push({ type: 'request/header', seq: events.length, data: { header: { config: { provider: 'fake', model: 'fake-1' } } } })
+  const switchedCtl = restart(() => 'stop')
+  assert.equal(isCurrentUnitExhausted(switchedCtl), false)
+  assert.deepEqual(resolveCompressionRoute(switchedCtl.session, switchedCtl.config, switchedCtl.view()), {
+    provider: 'new-provider', model: 'new-model',
+  })
+  // Explicit config still overrides the session's current model.
+  assert.deepEqual(resolveCompressionRoute(switchedCtl.session, normalizeConfig({
+    summarizationProvider: 'pinned', summarizationModel: 'pinned-model',
+  }), switchedCtl.view()), {
+    provider: 'pinned', model: 'pinned-model',
+  })
+  await maybeStartCatchup(switchedCtl)
+  assert.equal(calls[1].provider, 'new-provider')
+  assert.equal(calls[1].model, 'new-model')
+  assert.equal(switchedCtl.state.memory.coversThroughTurn, 1)
+  assert.equal(switchedCtl.state.compression.retry, null)
 })
 
 test('active /compact succeeds over exhausted MAX_TOKENS auto-compression and clears stale retry state', async t => {
@@ -498,9 +533,15 @@ test('overflow when the estimate already fits uses one minimal tentative cut and
   for (let turn = 1; turn <= 4; turn += 1) {
     assert.ok(normal.includes(questions[turn - 1]), `history question ${turn} must be restored after the failed retry`)
   }
-  // The failed fifth turn is now caught up before dispatching turn six.
-  assert.match(normal, /\[Slim 补充记忆 · 更新至第 5 轮\]/)
+  // The failed fifth turn is pending during turn six; it is not marked covered.
+  assert.match(normal, /\[Slim 补充记忆 · 更新至第 4 轮\]/)
   assert.match(normal, /\[Slim 第 5 轮状态\]/)
+  await waitFor(() => compressions >= 5)
+  await host.waitMemory('session-overflow-rollback-1', memory => memory?.coversThroughTurn === 6)
+  const groupPrompt = textOf(host.adapter.calls.filter(call => call.purpose === 'compaction').at(-1).messages[1])
+  assert.match(groupPrompt, /\[New records · Turns 5–6 · Batch 1\/1\]/)
+  assert.match(groupPrompt, /## Turn 5\nStatus: error \(CONTEXT_WINDOW_EXCEEDED\)/)
+  assert.match(groupPrompt, /## Turn 6\nStatus: completed/)
 })
 
 test('CONTEXT_WINDOW_EXCEEDED persists bounded retry plan, stops on exhaustion without blocking later turns, and reports reason and coverage', async t => {
