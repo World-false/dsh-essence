@@ -231,8 +231,14 @@ test('compression stream requires an explicit successful stop and rejects missin
 
 test('compression prompt distinguishes evidence and visible Q&A without imposing length or bullet quotas', () => {
   const prompt = buildCompressionSystemPrompt()
+  const textPrompt = buildCompressionSystemPrompt('text')
   assert.match(prompt, /English Markdown/)
-  assert.match(prompt, /Reuse accurate unchanged English memory verbatim/)
+  assert.match(prompt, /Leave accurate unchanged English passages untouched in \/memory\.md without a turn recap\./)
+  assert.match(textPrompt, /Reuse accurate unchanged English memory verbatim/)
+  assert.match(textPrompt, /do NOT only append/)
+  assert.doesNotMatch(textPrompt, /via edit/)
+  assert.doesNotMatch(textPrompt, /\p{Script=Han}/u)
+  assert.ok(textPrompt.endsWith('## Memory\nNothing to retain.'))
   assert.match(prompt, /Prior memory and replies cannot substantiate/)
   assert.match(prompt, /read_chat_turn and read_tool_call/)
   assert.match(prompt, /Avoid repeating facts clear from the summar(?:y|ies) or dialogue/)
@@ -248,16 +254,17 @@ test('both compressors issue English instructions and preserve Chinese source ma
   const source = '请保留「原文」和 v1.2.3，见 https://example.org/a'
   const previous = { summary: source, coversThroughTurn: 1 }
   const auto = buildCompressionUserPrompt({
-    historySummary: source, history: source, previousMemory: source, records: source, turn: 3, batchIndex: 1, batchCount: 2,
+    historySummary: source, history: source, records: source, turn: 3, batchIndex: 1, batchCount: 2,
   })
+  assert.ok(!auto.includes('<previous-memory>'))
   const active = buildActiveCompactionUserPrompt({
     previousCompaction: previous, dialogueHistory: source, previousMemory: previous,
     uncoveredRecords: source, uncoveredFromTurn: 2, throughTurn: 3,
   })
-  for (const [system, input] of [[buildCompressionSystemPrompt(), auto], [buildActiveCompactionSystemPrompt(), active]]) {
+  for (const [system, input, expectedCount] of [[buildCompressionSystemPrompt(), auto, 4], [buildActiveCompactionSystemPrompt(), active, 5]]) {
     assert.match(system, /English Markdown/)
     assert.match(input, /English/)
-    assert.equal(input.split(source).length, 5)
+    assert.equal(input.split(source).length, expectedCount)
     assert.doesNotMatch(system + input.replaceAll(source, ''), /\p{Script=Han}/u)
   }
   assert.equal(isEmptyMemory('## 记忆\n暂无需要保留的信息。'), true)
@@ -278,7 +285,7 @@ test('the automatic prompt ends with a two-line empty response recognized by Sli
   assert.equal(example, '## Memory\nNothing to retain.')
   assert.equal(isEmptyMemory(example), true)
   assert.equal(isEmptyMemory(example + '\n（本轮只是问候。）'), false)
-  assert.match(prompt, /entire memory.*no explanation/)
+  assert.match(prompt, /Only if the entire memory has nothing worth retaining.*\n## Memory\nNothing to retain\.$/)
   assert.doesNotMatch(buildActiveCompactionSystemPrompt(), /Nothing to retain/)
 })
 

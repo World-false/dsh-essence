@@ -2,12 +2,16 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createHost, loadPackage, tempDir } from './helpers/host.mjs'
-import { SlimStore } from '../src/store.js'
+import { emptyState, SlimStore } from '../src/store.js'
 import { textOf } from '../src/events.js'
 import { autoEligibleUnits, buildSlimMessages, compressionUnits, deferredRoundSeqs } from '../src/context.js'
 import * as statusPlugin from '../src/status.js'
 import { captureEffective } from '../src/effective.js'
 import { appendOnlySession } from './helpers/memory-fixture.mjs'
+import { makeController } from '../src/controller.js'
+import { commitCompactionPreview, maybeStartCatchup, startCompactionPreview } from '../src/compression.js'
+import { CompressionHistoryRecorder, SlimHistoryStore } from '../src/compression-history.js'
+import { normalizeConfig } from '../src/index.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function waitFor(predicate, { timeout = 5000, interval = 10 } = {}) {
@@ -35,6 +39,29 @@ function echoTools() {
 
 function round(turn, kind, endSeq = turn * 10 + 5) {
   return { turn, startSeq: turn * 10, endSeq, endReason: { kind } }
+}
+
+function groupedTurns() {
+  const events = []
+  const add = (type, data) => events.push({ type, data, seq: events.length })
+  add('turn/start', { turn: 1 })
+  add('user/message', { role: 'user', id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'QUEUE-Q1' }] })
+  add('assistant/message', {
+    turn: 1, step: 1,
+    message: { role: 'assistant', id: 'a1', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'text', text: 'QUEUE-A1' }] },
+  })
+  add('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  add('turn/start', { turn: 2 })
+  add('user/message', { role: 'user', id: 'u2', source: { kind: 'user' }, content: [{ type: 'text', text: 'QUEUE-Q2' }] })
+  add('turn/end', { turn: 2, reason: { kind: 'error', failure: { code: 'NETWORK', message: 'simulated outage' } } })
+  add('turn/start', { turn: 3 })
+  add('user/message', { role: 'user', id: 'u3', source: { kind: 'user' }, content: [{ type: 'text', text: 'QUEUE-Q3' }] })
+  add('assistant/message', {
+    turn: 3, step: 1,
+    message: { role: 'assistant', id: 'a3', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content: [{ type: 'text', text: 'QUEUE-A3' }] },
+  })
+  add('turn/end', { turn: 3, reason: { kind: 'completed' } })
+  return events
 }
 
 async function createGroupHost(opts = {}) {
@@ -741,11 +768,13 @@ test('a large group is batched as one unit: every batch carries the range, worki
   t.after(async () => { await host.dispose() })
   let groupCalls = 0
   const groupPrompts = []
+  const groupPriorReads = []
   host.adapter.compressionHandler = async options => {
     const prompt = textOf(options.messages[1])
     if (/\[New records · Turn 1 ·/.test(prompt)) return { kind: 'text', text: '## Memory\nTURN1-MEMORY' }
     groupCalls += 1
     groupPrompts.push(prompt)
+    groupPriorReads.push(textOf(options.messages[3]))
     return { kind: 'text', text: `## Memory\nGROUP-BATCH-${groupCalls}` }
   }
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -766,7 +795,7 @@ test('a large group is batched as one unit: every batch carries the range, worki
   for (let index = 0; index < batchCount; index += 1) {
     const prompt = groupPrompts[index]
     assert.match(prompt, new RegExp(`\\[New records · Turns 2–3 · Batch ${index + 1}/${batchCount}\\]`))
-    const previous = /<previous-memory>\n([\s\S]*?)\n<\/previous-memory>/.exec(prompt)?.[1] ?? ''
+    const previous = groupPriorReads[index] ?? ''
     if (previousIsEmpty) assert.match(previous, /TURN1-MEMORY/)
     else assert.match(previous, new RegExp(`GROUP-BATCH-${index}`))
     previousIsEmpty = false
@@ -870,7 +899,7 @@ test('active compaction of an earlier group member during an in-flight auto-comp
   t.after(async () => { await host.dispose() })
   let holdAuto = false
   let autoStarts = 0
-  let releaseCurrent = null
+  let autoAborts = 0
   const autoPrompts = []
   const activePrompts = []
   host.adapter.compressionHandler = async options => {
@@ -882,16 +911,13 @@ test('active compaction of an earlier group member during an in-flight auto-comp
     autoPrompts.push(prompt)
     if (holdAuto) {
       autoStarts += 1
-      const gate = Promise.withResolvers()
-      releaseCurrent = gate
-      await new Promise((resolve, reject) => {
-        const abort = () => reject(options.signal?.reason ?? new Error('aborted'))
+      await new Promise((_resolve, reject) => {
+        const abort = () => {
+          autoAborts += 1
+          reject(options.signal?.reason ?? new Error('aborted'))
+        }
         if (options.signal?.aborted) return abort()
         options.signal?.addEventListener('abort', abort, { once: true })
-        gate.promise.then(() => {
-          options.signal?.removeEventListener('abort', abort)
-          resolve()
-        })
       })
     }
     return { kind: 'text', text: `## Memory\nINFLIGHT-AUTO-${autoPrompts.length}` }
@@ -918,9 +944,10 @@ test('active compaction of an earlier group member during an in-flight auto-comp
   await waitFor(() => autoStarts === 2)
   assert.match(activePrompts[0], /I-Q2/)
 
-  await bridge.commit({ previewId: preview.previewId, selectedGroupIds: ['inflight-2'] })
   holdAuto = false
-  releaseCurrent?.resolve()
+  await bridge.commit({ previewId: preview.previewId, selectedGroupIds: ['inflight-2'] })
+  // Commit must abort the in-flight request itself; nothing manually releases it.
+  await waitFor(() => autoAborts === 2)
   await host.waitMemory(sessionId, 3)
   await waitFor(() => autoPrompts.length >= 4)
 
@@ -1006,6 +1033,7 @@ test('active compaction of the group end during an in-flight auto-compression st
   t.after(async () => { await host.dispose() })
   let holdAuto = false
   let autoStarts = 0
+  let autoAborts = 0
   const autoPrompts = []
   const activePrompts = []
   host.adapter.compressionHandler = async options => {
@@ -1018,7 +1046,10 @@ test('active compaction of the group end during an in-flight auto-compression st
     if (holdAuto) {
       autoStarts += 1
       await new Promise((resolve, reject) => {
-        const abort = () => reject(options.signal?.reason ?? new Error('aborted'))
+        const abort = () => {
+          autoAborts += 1
+          reject(options.signal?.reason ?? new Error('aborted'))
+        }
         if (options.signal?.aborted) return abort()
         options.signal?.addEventListener('abort', abort, { once: true })
       })
@@ -1049,6 +1080,8 @@ test('active compaction of the group end during an in-flight auto-compression st
 
   holdAuto = false
   await bridge.commit({ previewId: preview.previewId, selectedGroupIds: ['inflight-end-3'] })
+  // The committed group end is one member of the in-flight unit, so commit aborts it directly.
+  await waitFor(() => autoAborts === 2)
   await host.waitMemory(sessionId, 3)
   await waitFor(() => autoPrompts.length >= 4)
 
@@ -1075,6 +1108,100 @@ test('active compaction of the group end during an in-flight auto-compression st
   assert.equal(record.endTurn, 3)
 })
 
+test('queued multi-turn task keeps running for the uncovered member when active compaction commits only the group end', async t => {
+  const session = appendOnlySession(groupedTurns(), 'group-queue-partial')
+  const config = normalizeConfig({
+    summarizationProvider: 'fake', summarizationModel: 'fake-1',
+    catchupBackoffMs: 60000, compressionRetries: 0,
+  })
+  const ctl = makeController({
+    session,
+    store: { async save() { return true } },
+    state: emptyState(session.id),
+    logger: {},
+    config,
+  })
+  ctl.detached = new AbortController()
+  const autoPrompts = []
+  ctl.ctx = {
+    llm: {
+      resolveModelInfo: async () => ({ context: { contextWindow: 128000 } }),
+      async *stream(options) {
+        const prompt = textOf(options.messages[1])
+        if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+          yield { type: 'text-delta', index: 0, text: '## Historical Summary\nACTIVE-QUEUE-END-1' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        autoPrompts.push(prompt)
+        const args = JSON.stringify({ content: `## Memory\nQUEUE-PARTIAL-${autoPrompts.length}` })
+        const id = `queue-partial-write-${autoPrompts.length}`
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name: 'write', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'write', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      },
+    },
+  }
+  const recorder = new CompressionHistoryRecorder(
+    new SlimHistoryStore(tempDir(t, 'dsh-slim-group-queue-partial-history-')),
+    session.id, {}, () => ctl.state.memory, () => ctl.digests(),
+  )
+  ctl.history = recorder
+  t.after(() => recorder.dispose())
+
+  const rounds = captureEffective(session).transcript.closedRounds
+  const round1 = rounds.find(item => item.turn === 1)
+  const round2 = rounds.find(item => item.turn === 2)
+  const round3 = rounds.find(item => item.turn === 3)
+  // Turn 1 is already covered before the abnormal 2–3 unit forms.
+  ctl.state = {
+    ...ctl.state,
+    memory: {
+      coversThroughTurn: 1,
+      coversThroughSeq: round1.endSeq,
+      summary: '## Memory\nQUEUE-TURN1-MEMORY',
+      historyDigest: ctl.digests().get(round1.endSeq),
+      updatedAt: Date.now(),
+      generator: { provider: 'fake', model: 'fake-1' },
+    },
+  }
+  // Keep the backoff active so preview generation does not restart auto-compression.
+  ctl.worker.lastFailureAt = Date.now()
+  const preview = startCompactionPreview(ctl, { groups: [{ id: 'end-3', itemIds: [`round:${round3.endSeq}`] }] })
+  await ctl.pendingPreviews.get(preview.previewId).promise
+  assert.equal(autoPrompts.length, 0)
+
+  // A queued auto task targets the whole 2–3 unit while the worker is busy elsewhere.
+  ctl.worker.queue.push({
+    targetTurn: 3, targetSeq: round3.endSeq, startTurn: 2, startSeq: round2.startSeq,
+    throughSeq: round3.endSeq, reason: 'turn',
+  })
+  ctl.worker.running = new Promise(() => {})
+  recorder.markWaiting(3, round3.endSeq, 'turn', Date.now(), 'auto', { startTurn: 2, endTurn: 3 })
+
+  const committed = await commitCompactionPreview(ctl, { previewId: preview.previewId, selectedGroupIds: ['end-3'] })
+  assert.equal(committed.committedCount, 1)
+  assert.deepEqual(ctl.worker.queue.map(item => item.targetSeq), [round3.endSeq],
+    'partial coverage must keep the queued unit task')
+  assert.equal(ctl.worker.lastFailureAt, 0, 'partial coverage must clear the stale backoff')
+  const waiting = recorder.history.records.find(row => row.seq === round3.endSeq && row.kind === 'auto')
+  assert.equal(waiting.status, 'waiting')
+  assert.notEqual(waiting.errorMessage, '已由主动压缩接管')
+
+  ctl.worker.running = null
+  await maybeStartCatchup(ctl)
+  await waitFor(() => ctl.state.memory?.coversThroughTurn === 3)
+  assert.equal(autoPrompts.length, 1)
+  assert.match(autoPrompts[0], /\[New records · Turns 2–3 · Batch 1\/1\]/)
+  const records = autoPrompts[0].split('<new-records>\n')[1].split('\n</new-records>')[0]
+  assert.doesNotMatch(records, /## Turn 3/)
+  assert.match(records, /## Turn 2\nStatus: error/)
+  assert.equal(records.includes('QUEUE-Q3'), false)
+  assert.match(ctl.state.memory.summary, /QUEUE-PARTIAL-1/)
+  await recorder.chain
+})
+
 test('manual compaction of part of an exhausted group clears its stale retry and catches up the remaining rounds', async t => {
   const storageDir = tempDir(t, 'dsh-slim-group-exhausted-active-')
   const sessionId = 'group-exhausted-active'
@@ -1082,7 +1209,7 @@ test('manual compaction of part of an exhausted group clears its stale retry and
   const host = await createGroupHost({
     modelContext: { contextWindow: 30000, defaultMaxTokens: 512 },
     slimConfig: {
-      storageDir, compressionRetries: 5, compressionRetryDelayMs: 1, catchupBackoffMs: 0,
+      storageDir, compressionRetries: 5, compressionRetryDelayMs: 1, catchupBackoffMs: 60000,
       compressionInputChars: 12000, summaryMaxTokens: 512,
     },
     extraTools: [{
@@ -1149,6 +1276,61 @@ test('manual compaction of part of an exhausted group clears its stale retry and
   assert.equal(record.status, 'success')
   assert.equal(record.startTurn, 2)
   assert.equal(record.endTurn, 4)
+})
+
+test('manual compaction of part of a failed group clears its backoff and catches up the remaining rounds', async t => {
+  const storageDir = tempDir(t, 'dsh-slim-group-failed-partial-')
+  const sessionId = 'group-failed-partial'
+  const host = await createGroupHost({
+    slimConfig: { storageDir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 },
+    extraTools: echoTools(),
+  })
+  t.after(async () => { await host.dispose() })
+  let failGroup = true
+  const autoPrompts = []
+  host.adapter.compressionHandler = async options => {
+    const prompt = textOf(options.messages[1])
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: '## Historical Summary\nACTIVE-FAILED-PART-1' }
+    }
+    autoPrompts.push(prompt)
+    if (failGroup && prompt.includes('## Turn 2')) {
+      return { kind: 'error', failure: { code: 'NETWORK', message: 'simulated group failure' } }
+    }
+    return { kind: 'text', text: `## Memory\nFAILED-PART-MEMORY-${autoPrompts.length}` }
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const agent = handle.agent
+
+  await runNormalTurn(host, agent, 'FP-Q1', { answer: 'FP-A1' })
+  await host.waitMemory(sessionId, 1)
+  await runErrorTurn(host, agent, 'FP-Q2', { tool: { id: 'fp2', name: 'echo', args: { text: 'FP-T2' } } })
+  await runStopTurn(host, agent, 'FP-Q3', { tool: { id: 'fp3', name: 'echo', args: { text: 'FP-T3' } } })
+  await runNormalTurn(host, agent, 'FP-Q4', { answer: 'FP-A4', tool: { id: 'fp4', name: 'echo', args: { text: 'FP-T4' } } })
+  await waitFor(() => host.ctx.get('slimHistory').failureNotice(sessionId)?.startTurn === 2)
+  const notice = host.ctx.get('slimHistory').failureNotice(sessionId)
+  assert.equal(notice.endTurn, 4)
+  assert.equal(new SlimStore(storageDir).load(sessionId).compression?.retry ?? null, null)
+  const attemptsBefore = autoPrompts.length
+  assert.ok(attemptsBefore >= 2)
+
+  const round2 = captureEffective(agent.session).transcript.closedRounds.find(item => item.turn === 2)
+  failGroup = false
+  await compactRound(host, sessionId, round2.endSeq, 'failed-part-2')
+  await host.waitMemory(sessionId, 4)
+  await waitFor(() => autoPrompts.length > attemptsBefore)
+
+  const finalPrompt = autoPrompts.at(-1)
+  assert.match(finalPrompt, /\[New records · Turns 2–4 · Batch 1\/1\]/)
+  const finalRecords = finalPrompt.split('<new-records>\n')[1].split('\n</new-records>')[0]
+  assert.doesNotMatch(finalRecords, /## Turn 2/)
+  assert.match(finalRecords, /## Turn 3\nStatus: aborted by user/)
+  assert.match(finalRecords, /## Turn 4\nStatus: completed/)
+  assert.equal(finalRecords.includes('FP-Q2'), false)
+  const saved = new SlimStore(storageDir).load(sessionId)
+  assert.equal(saved.memory?.coversThroughTurn, 4)
+  assert.equal(host.ctx.get('slimHistory').failureNotice(sessionId), null)
 })
 
 test('delay 1 with an actively compacted group end keeps exhausted retry, failure notice, and backoff across cold restart', async t => {

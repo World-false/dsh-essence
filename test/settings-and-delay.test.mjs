@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setImmediate as nextTick } from 'node:timers/promises'
@@ -50,6 +50,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     enableSlimPtc: false,
     enableSlimStandard: true,
     compressionDelayTurns: 1,
+    compressionMode: 'tools',
   })
   assert.equal(store.captureSession(blank), 0)
 
@@ -66,7 +67,22 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     enableSlimPtc: false,
     enableSlimStandard: true,
     compressionDelayTurns: 1,
+    compressionMode: 'tools',
   })
+
+  assert.equal(store.update({ compressionMode: 'text' }).changed, true)
+  assert.equal(store.get().compressionMode, 'text')
+  assert.equal(new SlimSettingsStore(filePath).get().compressionMode, 'text')
+  for (const invalid of ['tools ', '', 'json', 1, null, true, undefined]) {
+    assert.equal(store.update({ compressionMode: invalid }).changed, false)
+    assert.equal(store.get().compressionMode, 'text')
+  }
+  store.update({ compressionMode: 'tools' })
+  assert.equal(store.get().compressionMode, 'tools')
+
+  writeFileSync(filePath, JSON.stringify({ compressionMode: 'bogus' }), 'utf8')
+  assert.equal(new SlimSettingsStore(filePath).get().compressionMode, 'tools')
+  store.update({ compressionMode: 'tools' })
 })
 
 test('status RPC serves getSettings/updateSettings to owner only and persists changes', async (t) => {
@@ -101,6 +117,7 @@ test('status RPC serves getSettings/updateSettings to owner only and persists ch
     enableSlimPtc: true,
     enableSlimStandard: false,
     compressionDelayTurns: 1,
+    compressionMode: 'tools',
   })
 
   const reread = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
@@ -147,7 +164,11 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
         this.calls.push(options)
         if (options.purpose === 'compaction') {
           this.compressionCount += 1
-          yield* textChunks(`## Memory\nTOGGLE-MEMORY-${this.compressionCount}`)
+          if (options.tools?.some(t => t.name === 'finish_memory')) {
+            yield* toolCallChunks([{ id: 'toggle-w-' + this.compressionCount, name: 'write', args: { content: `## Memory\nTOGGLE-MEMORY-${this.compressionCount}` } }])
+          } else {
+            yield* textChunks(`## 历史摘要\nTOGGLE-SUMMARY-${this.compressionCount}`)
+          }
           return
         }
         if (options.purpose !== undefined) {

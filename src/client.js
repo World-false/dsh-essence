@@ -102,6 +102,38 @@ window.__ModuleLoader__.load({
       '@keyframes slim-cv-pulse { 50% { opacity: 0.35; } }',
       '.slim-cv-load-more { display: flex; justify-content: center; margin-top: 12px; }',
       '.slim-cv-notice { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
+      '.slim-cv-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 3px; margin: 0 0 18px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); }',
+      '.slim-cv-tab { padding: 5px 14px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); cursor: pointer; transition: color 140ms ease, background 140ms ease; }',
+      '.slim-cv-tab:hover { color: var(--dsw-alias-label-primary); }',
+      '.slim-cv-tab[aria-selected="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }',
+      '.slim-cv-tab:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-brand-primary)); outline-offset: 1px; }',
+      '.slim-ctx-summary { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); }',
+      '.slim-ctx-summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
+      '.slim-ctx-summary-strong { color: var(--dsw-alias-label-primary); font-weight: 600; }',
+      '.slim-ctx-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 12px; }',
+      '.slim-ctx-filter { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }',
+      '.slim-ctx-filter-btn { padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); cursor: pointer; }',
+      '.slim-ctx-filter-btn[aria-pressed="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); font-weight: 600; }',
+      '.slim-ctx-list { display: flex; flex-direction: column; gap: 8px; }',
+      '.slim-ctx-card { overflow: hidden; }',
+      '.slim-ctx-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; box-sizing: border-box; padding: 11px 14px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }',
+      'button.slim-ctx-card-head { cursor: pointer; }',
+      'button.slim-ctx-card-head:hover { background: var(--dsw-alias-interactive-bg-hover); }',
+      'button.slim-ctx-card-head:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-brand-primary)); outline-offset: -1px; }',
+      '.slim-ctx-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }',
+      '.slim-ctx-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }',
+      '.slim-ctx-card-title { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
+      '.slim-ctx-card-preview { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.slim-ctx-card-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-ctx-badge { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 999px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); white-space: nowrap; }',
+      '.slim-ctx-badge[data-kind="active-compaction"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }',
+      '.slim-ctx-badge[data-kind="auto-memory"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
+      '.slim-ctx-badge[data-kind="slim-round"] { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2, var(--dsw-alias-border-l1)); }',
+      '.slim-ctx-badge[data-kind="archive-notice"] { color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); }',
+      '.slim-ctx-badge[data-kind="deferred-round"] { color: var(--dsw-alias-label-tertiary); border-style: dashed; }',
+      '.slim-ctx-badge[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); }',
+      '.slim-ctx-card-head[aria-expanded="true"] .slim-cv-chevron { transform: rotate(180deg); }',
+      '.slim-ctx-card-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }',
       '@media (max-width: 720px) { .slim-compression-page { padding: 16px 12px calc(var(--dsh-composer-height, 152px) + 28px); } .slim-cv-current-card { padding: 12px; } .slim-cv-memory-box { padding: 12px; } .slim-cv-record-head { padding: 10px 12px; } .slim-cv-record-body { padding: 12px; } }',
       '@media (prefers-reduced-motion: reduce) { .slim-cv-spinner, .slim-cv-status-spinner, .slim-cv-status[data-status="compressing"] .slim-cv-status-dot, .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after, .slim-cv-copy-btn[data-copy-state="copied"] .slim-cv-copy-icon { animation: none; } .slim-cv-status[data-status="compressing"]::after, .slim-cv-status[data-status="waiting"]::after, .slim-cv-status[data-status="retrying"]::after { opacity: 0; } .slim-cv-chevron, .slim-cv-button, .slim-cv-copy-icon { transition: none; } }',
     ].join('\n')
@@ -137,6 +169,9 @@ window.__ModuleLoader__.load({
       '.slim-delay-input button { width: 30px; font-size: 16px; cursor: pointer; border-radius: var(--dsw-radius-sm); }',
       '.slim-delay-input button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }',
       '.slim-delay-input button:disabled { opacity: .4; cursor: default; }',
+      '.slim-mode-select { flex: none; box-sizing: border-box; height: 30px; padding: 0 28px 0 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13, var(--dsw-font-s-14)); cursor: pointer; }',
+      '.slim-mode-select:focus { border-color: var(--dsw-alias-brand-primary); outline: none; }',
+      '.slim-mode-select:disabled { opacity: .4; cursor: default; }',
       '.slim-settings-row-desc { margin-top: 4px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
       '.slim-settings-row-note { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.5; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
@@ -435,8 +470,12 @@ window.__ModuleLoader__.load({
       'record.attemptsLabel': '尝试次数',
       'record.retriesLabel': '重试次数',
       'record.chunkCountLabel': '分批数',
-      'record.inputLabel': '输入字符',
+      'record.inputLabel': '总输入字符',
       'record.outputLabel': '输出字符',
+      'record.totalOutputLabel': '累计输出字符',
+      'record.inputTokensLabel': '输入 token',
+      'record.outputTokensLabel': '输出 token',
+      'record.cacheReadTokensLabel': '缓存读取 token',
       'record.updatedLabel': '最近更新',
       'record.finishedLabel': '完成时间',
       'record.errorLabel': '失败原因',
@@ -473,6 +512,11 @@ window.__ModuleLoader__.load({
       'settings.presetStandardDesc': '在新建会话的预设列表中显示 Essence-标准（直接工具调用模式）。',
       'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Essence 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
+      'settings.modeLabel': '记忆压缩模式',
+      'settings.modeTools': '工具编辑（默认）',
+      'settings.modeText': '直接输出（旧版）',
+      'settings.modeDesc': '工具编辑：通过内存编辑工具只改动记忆变化的部分，减少重复输出；直接输出：每次让模型一次性输出整份新记忆。两者只影响自动压缩。',
+      'settings.modeNote': '全局即时生效，切换后下一次自动压缩立即使用新模式，无需重开会话；手动 /compact 不受影响。',
       'settings.delayLabel': '自动压缩延迟轮数',
       'settings.delayDesc': '按压缩单位保留最近指定组数的完整工具记录。一组从上次正常结束到下一次正常结束；中途报错、停止或中断的轮次会与后续正常结束轮一起压缩。填 0 表示正常结束后立即压缩。',
       'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。',
@@ -482,6 +526,49 @@ window.__ModuleLoader__.load({
       'settings.loading': '正在读取 Essence 设置…',
       'settings.loadError': '读取 Essence 设置失败，当前显示默认值。',
       'settings.saveError': '保存 Essence 设置失败，请稍后重试。',
+      'tab.overview': '总览与记录',
+      'tab.context': '发送上下文',
+      'context.loading': '正在读取实际发送上下文…',
+      'context.error': '读取发送上下文失败，请重试。',
+      'context.refresh': '刷新',
+      'context.refreshAria': '刷新发送上下文',
+      'context.delay': '延迟保留 {count} 轮',
+      'context.headerSummary': '基础头部：规则 {rules} · 技能目录 {catalogs} · 环境 {runtime}（共 {chars} 字符）',
+      'context.modifiedTotals': '插件修改/注入：{chars} 字符 · 约 {tokens} tokens',
+      'context.historyTotals': '历史区合计：{chars} 字符 · 约 {tokens} tokens',
+      'context.filterModified': '仅插件修改/注入',
+      'context.filterAll': '全部时间线（含延迟保留轮）',
+      'context.badge.active': '主动摘要',
+      'context.badge.memory': '自动记忆',
+      'context.badge.slim': '精简问答',
+      'context.badge.archive': '归档提示',
+      'context.badge.deferred': '延迟保留',
+      'context.reason.delay': '延迟保护',
+      'context.reason.pending': '待定异常',
+      'context.incomplete': '未正常完成',
+      'context.meta.tools': '工具调用 {count} 次',
+      'context.meta.messages': '{count} 条消息',
+      'context.meta.chars': '{count} 字符',
+      'context.meta.tokens': '约 {count} tokens',
+      'context.meta.rounds': '{count} 轮',
+      'context.memoryTitle': '补充记忆（更新至第 {turn} 轮）',
+      'context.archiveTitle': '归档提示（第 {range} 轮）',
+      'context.deferredNote': '未精简（不展示长工具原文，仅显示预览与统计）',
+      'context.exactSentLabel': '实际发送给主模型的文本',
+      'context.expandAria': '展开 {title}',
+      'context.collapseAria': '收起 {title}',
+      'context.emptyTitle': '当前暂无历史修改区内容',
+      'context.emptyBody': '完成至少一轮对话或执行 /compact 后，这里会按真实发送顺序显示主模型实际收到的内容。',
+      'context.emptyFilteredTitle': '当前筛选下没有可显示的条目',
+      'context.emptyFilteredBody': '可切换到“全部时间线（含延迟保留轮）”查看延迟保护中的轮次。',
+      'context.coldTitle': '会话未在运行，无法读取实时发送顺序',
+      'context.coldBody': '请重新打开或继续该会话后再查看主请求的完整实时顺序。',
+      'context.coldSaved': '已保存并校验：主动摘要 {compactions} 段 · 自动记忆 {memories} 份 · 共 {chars} 字符（约 {tokens} tokens）',
+      'context.count.active': '主动摘要 {count}',
+      'context.count.memory': '自动记忆 {count}',
+      'context.count.slim': '精简问答 {count}',
+      'context.count.archive': '归档提示 {count}',
+      'context.count.deferred': '延迟保留 {count}',
     }
 
     const EN = {
@@ -555,8 +642,12 @@ window.__ModuleLoader__.load({
       'record.attemptsLabel': 'Attempts',
       'record.retriesLabel': 'Retries',
       'record.chunkCountLabel': 'Batches',
-      'record.inputLabel': 'Input characters',
+      'record.inputLabel': 'Total input characters',
       'record.outputLabel': 'Output characters',
+      'record.totalOutputLabel': 'Total output characters',
+      'record.inputTokensLabel': 'Input tokens',
+      'record.outputTokensLabel': 'Output tokens',
+      'record.cacheReadTokensLabel': 'Cache read tokens',
       'record.updatedLabel': 'Last updated',
       'record.finishedLabel': 'Finished',
       'record.errorLabel': 'Failure reason',
@@ -593,6 +684,11 @@ window.__ModuleLoader__.load({
       'settings.presetStandardDesc': 'Show Essence-Standard (direct tool-calling mode) in the new-session preset list.',
       'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Essence preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
+      'settings.modeLabel': 'Memory compression mode',
+      'settings.modeTools': 'Tool editing (default)',
+      'settings.modeText': 'Direct output (legacy)',
+      'settings.modeDesc': 'Tool editing: update only changed parts of memory through in-memory edit tools to cut repeated output. Direct output: have the model rewrite the entire memory text each time. Applies to automatic compression only.',
+      'settings.modeNote': 'Global and applied immediately: the next automatic compression uses the new mode without reopening sessions. Manual /compact is unaffected.',
       'settings.delayLabel': 'Automatic compression delay (turns)',
       'settings.delayDesc': 'Keep full tool traces for this many recent compression units. A unit runs from the previous normal completion to the next normal completion, so failed, stopped or interrupted turns are compressed with the following normal turn. Use 0 to compress right after normal completion.',
       'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected.',
@@ -602,6 +698,49 @@ window.__ModuleLoader__.load({
       'settings.loading': 'Loading Essence settings…',
       'settings.loadError': 'Could not load Essence settings; showing defaults.',
       'settings.saveError': 'Could not save Essence settings. Please try again.',
+      'tab.overview': 'Overview & History',
+      'tab.context': 'Request Context',
+      'context.loading': 'Loading projected request context…',
+      'context.error': 'Could not load request context. Please try again.',
+      'context.refresh': 'Refresh',
+      'context.refreshAria': 'Refresh request context',
+      'context.delay': 'Delay {count} turn(s)',
+      'context.headerSummary': 'Header: rules {rules} · skills {catalogs} · runtime {runtime} ({chars} chars)',
+      'context.modifiedTotals': 'Plugin modified/injected: {chars} chars · ~{tokens} tokens',
+      'context.historyTotals': 'History total: {chars} chars · ~{tokens} tokens',
+      'context.filterModified': 'Modified/injected only',
+      'context.filterAll': 'Full timeline (incl. deferred)',
+      'context.badge.active': 'Historical summary',
+      'context.badge.memory': 'Auto memory',
+      'context.badge.slim': 'Condensed Q&A',
+      'context.badge.archive': 'Archive notice',
+      'context.badge.deferred': 'Deferred',
+      'context.reason.delay': 'Delay guard',
+      'context.reason.pending': 'Pending abnormal',
+      'context.incomplete': 'Incomplete',
+      'context.meta.tools': '{count} tool calls',
+      'context.meta.messages': '{count} messages',
+      'context.meta.chars': '{count} chars',
+      'context.meta.tokens': '~{count} tokens',
+      'context.meta.rounds': '{count} rounds',
+      'context.memoryTitle': 'Auto memory (through turn {turn})',
+      'context.archiveTitle': 'Archive notice (turns {range})',
+      'context.deferredNote': 'Kept verbatim (long tool outputs omitted; preview and stats only)',
+      'context.exactSentLabel': 'Exact text sent to main model',
+      'context.expandAria': 'Expand {title}',
+      'context.collapseAria': 'Collapse {title}',
+      'context.emptyTitle': 'No projected history entries yet',
+      'context.emptyBody': 'After a round finishes or /compact runs, the exact chronological order sent to the main model appears here.',
+      'context.emptyFilteredTitle': 'No entries match this filter',
+      'context.emptyFilteredBody': 'Switch to “Full timeline (incl. deferred)” to inspect deferred rounds.',
+      'context.coldTitle': 'Session is not live',
+      'context.coldBody': 'Reopen or continue this session to inspect the exact live request order.',
+      'context.coldSaved': 'Saved & verified: {compactions} active summaries · {memories} auto memories · {chars} chars (~{tokens} tokens)',
+      'context.count.active': 'Summaries {count}',
+      'context.count.memory': 'Memory {count}',
+      'context.count.slim': 'Condensed Q&A {count}',
+      'context.count.archive': 'Archive {count}',
+      'context.count.deferred': 'Deferred {count}',
     }
 
     // Pure whole-task ruler selection algebra:
@@ -679,6 +818,15 @@ window.__ModuleLoader__.load({
     function errorText(error) {
       if (error && typeof error.message === 'string' && error.message.length > 0) return error.message
       return String(error || '')
+    }
+
+    function recordTotalInput(record) {
+      if (record.totalInputChars != null) return record.totalInputChars
+      return record.inputChars ?? null
+    }
+    function recordTotalOutput(record) {
+      if (record.totalOutputChars != null) return record.totalOutputChars
+      return record.outputChars ?? null
     }
 
     function formatNumber(value) {
@@ -2449,6 +2597,13 @@ window.__ModuleLoader__.load({
         const [summaries, setSummaries] = React.useState({})
         const [visibleCount, setVisibleCount] = React.useState(PAGE_SIZE)
         const [now, setNow] = React.useState(Date.now())
+        const [activeTab, setActiveTab] = React.useState('overview')
+        const [contextFilter, setContextFilter] = React.useState('modified')
+        const [contextToggled, setContextToggled] = React.useState(() => new Set())
+        const [contextReloadTick, setContextReloadTick] = React.useState(0)
+        const [contextState, setContextState] = React.useState({
+          sessionId: null, loading: false, error: null, data: null,
+        })
 
         React.useEffect(() => {
           setState({ sessionId, loading: true, error: null, overview: null, current: null, compaction: null, compactions: [], records: [] })
@@ -2456,6 +2611,11 @@ window.__ModuleLoader__.load({
           setSummaries({})
           setVisibleCount(PAGE_SIZE)
           setNow(Date.now())
+          setActiveTab('overview')
+          setContextFilter('modified')
+          setContextToggled(new Set())
+          setContextReloadTick(0)
+          setContextState({ sessionId: null, loading: false, error: null, data: null })
           if (nonSlim) return undefined
           const controller = new AbortController()
           lifecycleRef.current = controller
@@ -2562,7 +2722,40 @@ window.__ModuleLoader__.load({
               }] : [])
           : []
         const overview = ready ? state.overview : null
+        const overviewKey = overview ? String(overview.revision) + '|' + String(overview.currentRevision) : ''
         const hasActive = records.some(record => ACTIVE_STATUSES.has(record.status))
+
+        React.useEffect(() => {
+          if (nonSlim || activeTab !== 'context') return undefined
+          const controller = new AbortController()
+          let cancelled = false
+          setContextState(previous => previous.sessionId === sessionId
+            ? { ...previous, loading: true, error: null }
+            : { sessionId, loading: true, error: null, data: null })
+
+          async function loadContext() {
+            try {
+              const result = await ctx.connection.rpc.call('/dsh-slim', 'compressionContext', { sessionId }, controller.signal)
+              if (cancelled || controller.signal.aborted) return
+              if (!result?.ok) throw new Error(result?.error?.message || t('context.error'))
+              setContextState({ sessionId, loading: false, error: null, data: result.value })
+            } catch (error) {
+              if (cancelled || controller.signal.aborted) return
+              setContextState(previous => ({
+                sessionId,
+                loading: false,
+                error: errorText(error),
+                data: previous.sessionId === sessionId ? previous.data : null,
+              }))
+            }
+          }
+
+          void loadContext()
+          return () => {
+            cancelled = true
+            controller.abort()
+          }
+        }, [sessionId, nonSlim, activeTab, overviewKey, contextReloadTick])
 
         React.useEffect(() => {
           if (!hasActive) return undefined
@@ -2692,8 +2885,11 @@ window.__ModuleLoader__.load({
               h(Detail, { label: t('record.attemptsLabel'), value: formatNumber(record.attempts) }),
               h(Detail, { label: t('record.retriesLabel'), value: formatNumber(retries) }),
               h(Detail, { label: t('record.chunkCountLabel'), value: record.chunkCount == null ? '—' : formatNumber(record.chunkCount) }),
-              h(Detail, { label: t('record.inputLabel'), value: record.inputChars == null ? '—' : formatNumber(record.inputChars) }),
-              h(Detail, { label: t('record.outputLabel'), value: record.outputChars == null ? '—' : formatNumber(record.outputChars) }),
+              h(Detail, { label: t('record.inputLabel'), value: recordTotalInput(record) == null ? '—' : formatNumber(recordTotalInput(record)) }),
+              h(Detail, { label: t(record.totalOutputChars != null ? 'record.totalOutputLabel' : 'record.outputLabel'), value: recordTotalOutput(record) == null ? '—' : formatNumber(recordTotalOutput(record)) }),
+              record.inputTokens != null ? h(Detail, { label: t('record.inputTokensLabel'), value: formatNumber(record.inputTokens) }) : null,
+              record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
+              record.cacheReadTokens != null ? h(Detail, { label: t('record.cacheReadTokensLabel'), value: formatNumber(record.cacheReadTokens) }) : null,
               h(Detail, { label: t('record.updatedLabel'), value: formatDateTime(record.updatedAt) }),
               h(Detail, { label: t('record.finishedLabel'), value: formatDateTime(record.finishedAt) }),
             ),
@@ -2758,14 +2954,255 @@ window.__ModuleLoader__.load({
               ),
               h('span', { className: 'slim-cv-metrics' },
                 h(Metric, { label: t('metric.duration'), value: duration }),
-                h(Metric, { label: t('metric.input'), value: record.inputChars == null ? '—' : formatNumber(record.inputChars) }),
-                h(Metric, { label: t('metric.output'), value: record.outputChars == null ? '—' : formatNumber(record.outputChars) }),
+                h(Metric, { label: t('metric.input'), value: recordTotalInput(record) == null ? '—' : formatNumber(recordTotalInput(record)) }),
+                h(Metric, { label: t('metric.output'), value: recordTotalOutput(record) == null ? '—' : formatNumber(recordTotalOutput(record)) }),
                 h(Metric, { label: t('metric.retries'), value: formatNumber(retries) }),
               ),
               showInlineError ? h('span', { className: 'slim-cv-error-inline', title: record.errorMessage }, t('record.lastFailure', { message: record.errorMessage })) : null,
             ),
             h(Chevron)),
             open ? h('div', { id: bodyId }, renderRecordBody(record)) : null,
+          )
+        }
+
+        function contextItemKey(item, idx) {
+          if (item.kind === 'active-compaction') return 'ctx:active:' + (item.segmentId ?? item.endSeq ?? idx)
+          if (item.kind === 'auto-memory') return 'ctx:memory:' + (item.coversThroughSeq ?? idx)
+          if (item.kind === 'slim-round') return 'ctx:slim:' + (item.endSeq ?? idx)
+          if (item.kind === 'archive-notice') return 'ctx:archive:' + (item.endSeq ?? idx)
+          return 'ctx:deferred:' + (item.endSeq ?? idx)
+        }
+
+        function contextTurnLabel(startTurn, endTurn) {
+          if (Number.isInteger(startTurn) && Number.isInteger(endTurn) && startTurn !== endTurn) {
+            return t('record.range', { start: startTurn, end: endTurn })
+          }
+          return t('record.turn', { turn: endTurn ?? startTurn ?? '—' })
+        }
+
+        function firstPreviewLine(text, maxChars = 110) {
+          const line = String(text ?? '').split(/\r?\n/).find(part => part.trim().length > 0) ?? ''
+          const compact = line.trim()
+          return compact.length > maxChars ? compact.slice(0, maxChars - 1) + '…' : compact
+        }
+
+        function toggleContextItem(key) {
+          setContextToggled(previous => {
+            const next = new Set(previous)
+            if (next.has(key)) next.delete(key)
+            else next.add(key)
+            return next
+          })
+        }
+
+        function renderContextItem(item, idx) {
+          const key = contextItemKey(item, idx)
+          if (item.kind === 'deferred-round') {
+            const title = t('record.turn', { turn: item.turn })
+            const reasonText = item.reason === 'pending-abnormal' ? t('context.reason.pending') : t('context.reason.delay')
+            return h('div', { key, className: 'slim-cv-card slim-ctx-card', 'data-kind': 'deferred-round' },
+              h('div', { className: 'slim-ctx-card-head' },
+                h('div', { className: 'slim-ctx-card-main' },
+                  h('div', { className: 'slim-ctx-card-top' },
+                    h('span', { className: 'slim-ctx-card-title' }, title),
+                    h('span', { className: 'slim-ctx-badge', 'data-kind': 'deferred-round' }, t('context.badge.deferred')),
+                    h('span', { className: 'slim-ctx-badge', 'data-tone': item.reason === 'pending-abnormal' ? 'warn' : 'neutral' }, reasonText),
+                  ),
+                  item.preview ? h('p', { className: 'slim-ctx-card-preview' }, item.preview) : null,
+                  h('div', { className: 'slim-cv-meta' },
+                    h('span', { className: 'slim-cv-meta-item' }, t('context.meta.messages', { count: formatNumber(item.messageCount) })),
+                    h('span', { className: 'slim-cv-meta-item' }, t('context.meta.tools', { count: formatNumber(item.toolCallCount) })),
+                    h('span', { className: 'slim-cv-meta-item' }, t('context.meta.chars', { count: formatNumber(item.totalChars) })),
+                    h('span', { className: 'slim-cv-meta-item' }, t('context.meta.tokens', { count: formatNumber(item.estimatedTokens) })),
+                  ),
+                  h('div', { className: 'slim-cv-notice' }, t('context.deferredNote')),
+                ),
+              ),
+            )
+          }
+
+          const defaultOpen = item.kind === 'active-compaction' || item.kind === 'auto-memory'
+          const open = defaultOpen ? !contextToggled.has(key) : contextToggled.has(key)
+          let badgeText = t('context.badge.slim')
+          let title = ''
+          let extraBadges = []
+          let metaItems = []
+          let previewText = ''
+
+          if (item.kind === 'active-compaction') {
+            badgeText = t('context.badge.active')
+            title = contextTurnLabel(item.startTurn, item.endTurn)
+            extraBadges.push(h('span', { key: 'mode', className: 'slim-cv-kind', 'data-kind': 'active' },
+              t(item.mode === 'full' ? 'compaction.modeFull' : 'compaction.modePartial')))
+            if (item.generation > 1) {
+              extraBadges.push(h('span', { key: 'gen', className: 'slim-cv-kind' }, t('compaction.generation', { gen: item.generation })))
+            }
+            previewText = firstPreviewLine(item.text)
+          } else if (item.kind === 'auto-memory') {
+            badgeText = t('context.badge.memory')
+            title = t('context.memoryTitle', { turn: item.coversThroughTurn ?? '—' })
+            previewText = firstPreviewLine(item.text)
+          } else if (item.kind === 'archive-notice') {
+            badgeText = t('context.badge.archive')
+            const range = item.startTurn === item.endTurn ? String(item.startTurn) : item.startTurn + '–' + item.endTurn
+            title = t('context.archiveTitle', { range })
+            metaItems.push(h('span', { key: 'rounds', className: 'slim-cv-meta-item' }, t('context.meta.rounds', { count: formatNumber(item.roundCount) })))
+            previewText = firstPreviewLine(item.text)
+          } else {
+            badgeText = t('context.badge.slim')
+            title = t('record.turn', { turn: item.turn })
+            if (item.incomplete) {
+              extraBadges.push(h('span', { key: 'inc', className: 'slim-ctx-badge', 'data-tone': 'warn' }, t('context.incomplete')))
+            }
+            metaItems.push(h('span', { key: 'tools', className: 'slim-cv-meta-item' }, t('context.meta.tools', { count: formatNumber(item.toolCallCount) })))
+            previewText = item.preview || firstPreviewLine(item.text)
+          }
+
+          metaItems.push(
+            h('span', { key: 'chars', className: 'slim-cv-meta-item' }, t('context.meta.chars', { count: formatNumber(item.chars) })),
+            h('span', { key: 'tokens', className: 'slim-cv-meta-item' }, t('context.meta.tokens', { count: formatNumber(item.estimatedTokens) })),
+          )
+          const bodyId = 'slim-ctx-body-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
+
+          return h('div', { key, className: 'slim-cv-card slim-ctx-card', 'data-kind': item.kind },
+            h('button', {
+              type: 'button',
+              className: 'slim-ctx-card-head',
+              'aria-expanded': open,
+              'aria-controls': bodyId,
+              'aria-label': open ? t('context.collapseAria', { title }) : t('context.expandAria', { title }),
+              onClick: () => toggleContextItem(key),
+            },
+            h('span', { className: 'slim-ctx-card-main' },
+              h('span', { className: 'slim-ctx-card-top' },
+                h('span', { className: 'slim-ctx-card-title' }, title),
+                h('span', { className: 'slim-ctx-badge', 'data-kind': item.kind }, badgeText),
+                ...extraBadges,
+              ),
+              !open && previewText ? h('span', { className: 'slim-ctx-card-preview' }, previewText) : null,
+              h('span', { className: 'slim-cv-meta' }, ...metaItems),
+            ),
+            h(Chevron)),
+            open ? h('div', { id: bodyId, className: 'slim-ctx-card-body' },
+              h('div', { className: 'slim-cv-memory-head' },
+                h('span', { className: 'slim-cv-memory-title' }, t('context.exactSentLabel')),
+                h(CopyButton, { text: item.text, t }),
+              ),
+              h('div', { className: 'slim-cv-memory-box' },
+                h('div', { className: 'slim-cv-memory-text' }, item.text),
+              ),
+            ) : null,
+          )
+        }
+
+        function renderContextTab() {
+          const ctxReady = contextState.sessionId === sessionId
+          const data = ctxReady ? contextState.data : null
+          const ctxLoading = !ctxReady || contextState.loading
+          const ctxError = ctxReady ? contextState.error : null
+
+          if (ctxLoading && !data) {
+            return h(LoadingLine, { label: t('context.loading') })
+          }
+          if (ctxError && !data) {
+            return h('div', { className: 'slim-cv-error', role: 'alert' }, ctxError)
+          }
+          if (!data) {
+            return h(EmptyState, { title: t('context.emptyTitle'), body: t('context.emptyBody') })
+          }
+          if (data.live === false) {
+            return h('div', null,
+              h('div', { className: 'slim-ctx-toolbar' },
+                h('span', { className: 'slim-cv-kind' }, t('live.saved')),
+                h('button', {
+                  type: 'button',
+                  className: 'slim-cv-button',
+                  'aria-label': t('context.refreshAria'),
+                  onClick: () => setContextReloadTick(tick => tick + 1),
+                }, t('context.refresh')),
+              ),
+              h(EmptyState, { title: t('context.coldTitle'), body: t('context.coldBody') }),
+              (data.counts?.activeCompaction > 0 || data.counts?.autoMemory > 0)
+                ? h('p', { className: 'slim-cv-notice', style: { marginTop: 12 } },
+                    t('context.coldSaved', {
+                      compactions: formatNumber(data.counts?.activeCompaction ?? 0),
+                      memories: formatNumber(data.counts?.autoMemory ?? 0),
+                      chars: formatNumber(data.totals?.modifiedChars ?? 0),
+                      tokens: formatNumber(data.totals?.modifiedEstimatedTokens ?? 0),
+                    }))
+                : null,
+            )
+          }
+
+          const allItems = Array.isArray(data.items) ? data.items : []
+          const filteredItems = contextFilter === 'all'
+            ? allItems
+            : allItems.filter(item => item.kind !== 'deferred-round')
+          const counts = data.counts ?? {}
+          const header = data.header ?? {}
+          const totals = data.totals ?? {}
+
+          return h('div', null,
+            ctxError ? h('div', { className: 'slim-cv-error', role: 'status', style: { marginBottom: 10 } }, ctxError) : null,
+            h('div', { className: 'slim-ctx-summary' },
+              h('div', { className: 'slim-ctx-summary-row' },
+                data.presetLabel ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' }, data.presetLabel) : null,
+                h('span', { className: 'slim-cv-meta-item' }, t('context.delay', { count: data.compressionDelayTurns ?? 0 })),
+                h('span', { className: 'slim-cv-meta-item slim-ctx-summary-strong' },
+                  t('context.modifiedTotals', {
+                    chars: formatNumber(totals.modifiedChars ?? 0),
+                    tokens: formatNumber(totals.modifiedEstimatedTokens ?? 0),
+                  })),
+                h('span', { className: 'slim-cv-meta-item' },
+                  t('context.historyTotals', {
+                    chars: formatNumber(totals.historyChars ?? 0),
+                    tokens: formatNumber(totals.historyEstimatedTokens ?? 0),
+                  })),
+              ),
+              h('div', { className: 'slim-ctx-summary-row' },
+                h('span', { className: 'slim-cv-meta-item' }, t('context.count.active', { count: formatNumber(counts.activeCompaction ?? 0) })),
+                h('span', { className: 'slim-cv-meta-item' }, t('context.count.memory', { count: formatNumber(counts.autoMemory ?? 0) })),
+                h('span', { className: 'slim-cv-meta-item' }, t('context.count.slim', { count: formatNumber(counts.slimRound ?? 0) })),
+                h('span', { className: 'slim-cv-meta-item' }, t('context.count.archive', { count: formatNumber(counts.archiveNotice ?? 0) })),
+                h('span', { className: 'slim-cv-meta-item' }, t('context.count.deferred', { count: formatNumber(counts.deferredRound ?? 0) })),
+              ),
+              h('div', { className: 'slim-ctx-summary-row' },
+                h('span', { className: 'slim-cv-meta-item' },
+                  t('context.headerSummary', {
+                    rules: formatNumber(header.rulesCount ?? 0),
+                    catalogs: formatNumber(header.catalogsCount ?? 0),
+                    runtime: formatNumber(header.runtimeCount ?? 0),
+                    chars: formatNumber(header.totalChars ?? 0),
+                  })),
+              ),
+            ),
+            h('div', { className: 'slim-ctx-toolbar' },
+              h('div', { className: 'slim-ctx-filter', role: 'group' },
+                h('button', {
+                  type: 'button',
+                  className: 'slim-ctx-filter-btn',
+                  'aria-pressed': contextFilter === 'modified',
+                  onClick: () => setContextFilter('modified'),
+                }, t('context.filterModified')),
+                h('button', {
+                  type: 'button',
+                  className: 'slim-ctx-filter-btn',
+                  'aria-pressed': contextFilter === 'all',
+                  onClick: () => setContextFilter('all'),
+                }, t('context.filterAll')),
+              ),
+              h('button', {
+                type: 'button',
+                className: 'slim-cv-button',
+                'aria-label': t('context.refreshAria'),
+                onClick: () => setContextReloadTick(tick => tick + 1),
+              }, t('context.refresh')),
+            ),
+            allItems.length === 0
+              ? h(EmptyState, { title: t('context.emptyTitle'), body: t('context.emptyBody') })
+              : filteredItems.length === 0
+                ? h(EmptyState, { title: t('context.emptyFilteredTitle'), body: t('context.emptyFilteredBody') })
+                : h('div', { className: 'slim-ctx-list' }, filteredItems.map(renderContextItem)),
           )
         }
 
@@ -2783,6 +3220,25 @@ window.__ModuleLoader__.load({
             nonSlim
               ? h(EmptyState, { title: t('records.nonSlimTitle'), body: t('records.nonSlimBody') })
               : h(React.Fragment, null,
+                h('div', { className: 'slim-cv-tabs', role: 'tablist' },
+                  h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    className: 'slim-cv-tab',
+                    'aria-selected': activeTab === 'overview',
+                    onClick: () => setActiveTab('overview'),
+                  }, t('tab.overview')),
+                  h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    className: 'slim-cv-tab',
+                    'aria-selected': activeTab === 'context',
+                    onClick: () => setActiveTab('context'),
+                  }, t('tab.context')),
+                ),
+                activeTab === 'context'
+                  ? renderContextTab()
+                  : h(React.Fragment, null,
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-compaction-title' },
                   h('div', { className: 'slim-cv-section-head' },
                     h('h2', { className: 'slim-cv-section-title', id: 'slim-cv-compaction-title' }, t('compaction.title')),
@@ -2870,6 +3326,7 @@ window.__ModuleLoader__.load({
                       )
                     : null,
                 ),
+                ),
               ),
           ),
         )
@@ -2916,6 +3373,7 @@ window.__ModuleLoader__.load({
           enableSlimPtc: true,
           enableSlimStandard: true,
           compressionDelayTurns: 0,
+          compressionMode: 'tools',
         })
         const [loading, setLoading] = React.useState(true)
         const [savingKey, setSavingKey] = React.useState(null)
@@ -2933,6 +3391,7 @@ window.__ModuleLoader__.load({
                   enableSlimPtc: result.value.enableSlimPtc !== false,
                   enableSlimStandard: result.value.enableSlimStandard !== false,
                   compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
+                  compressionMode: result.value.compressionMode === 'text' ? 'text' : 'tools',
                 })
                 setError(null)
               } else {
@@ -2978,6 +3437,7 @@ window.__ModuleLoader__.load({
                 enableSlimPtc: result.value.enableSlimPtc !== false,
                 enableSlimStandard: result.value.enableSlimStandard !== false,
                 compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
+                compressionMode: result.value.compressionMode === 'text' ? 'text' : 'tools',
               })
             } else {
               setSettings(previous)
@@ -3032,6 +3492,25 @@ window.__ModuleLoader__.load({
           h('section', { className: 'slim-settings-group' },
             h('h3', { className: 'slim-settings-group-title' }, t('settings.compressionTitle')),
             h('div', { className: 'slim-settings-card' },
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.modeLabel')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.modeDesc')),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.modeNote')),
+                ),
+                h('select', {
+                  className: 'slim-mode-select',
+                  disabled: busy,
+                  'aria-label': t('settings.modeLabel'),
+                  value: settings.compressionMode,
+                  onChange: e => { if (e.target.value !== settings.compressionMode) void saveSetting('compressionMode', e.target.value) },
+                },
+                  h('option', { value: 'tools' }, t('settings.modeTools')),
+                  h('option', { value: 'text' }, t('settings.modeText')),
+                ),
+              ),
               h('div', { className: 'slim-settings-row' },
                 h('div', { className: 'slim-settings-row-text' },
                   h('div', { className: 'slim-settings-row-head' },

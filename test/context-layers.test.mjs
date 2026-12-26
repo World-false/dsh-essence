@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHost, tempDir } from './helpers/host.mjs'
-import { buildSlimMessages } from '../src/context.js'
+import { buildSlimMessages, mainMessagesForRound } from '../src/context.js'
 import { captureEffective } from '../src/effective.js'
 
 const sleep = ms => new Promise(resolveApp => setTimeout(resolveApp, ms))
@@ -121,7 +121,9 @@ test('both modes follow the 10-layer main-request order and hide time-context fr
       assert.deepEqual(liveAfterSkill.slice(0, first.length), first)
       assert.ok(liveAfterSkill.some(item => item.role === 'tool' && textOf(item).includes('UNIQUE-SKILL-BODY-ALPHA')))
 
-      // Turn 2: System -> Rules (V1, V2) -> Catalogs (V1, V2) -> Latest Runtime (V2 only) -> Loaded Skill -> Turn 1 Q&A -> Memory -> Current User.
+      // Turn 2: System -> Baseline Rules (V1 only) -> Initial Catalog -> Latest Runtime (V2 only)
+      // -> Turn 1 Q&A -> Memory -> Current User. Later rule/catalog updates and skill bodies
+      // belong to their turn and are NOT hoisted into the header once that turn is slimmed.
       const second = main[2].messages
       const texts2 = second.map(textOf)
       const find2 = needle => second.findIndex((item, index) => item.role !== 'system' && texts2[index].includes(needle))
@@ -129,42 +131,46 @@ test('both modes follow the 10-layer main-request order and hide time-context fr
       assert.ok(texts2[0].includes('Slim context policy'))
       assert.equal(second.filter(item => item.role === 'system').length, 1)
 
+      // Turn 2 is the turn where RULE-UPDATE-V2 / CATALOG-NEW-V2 were injected,
+      // so they stay native at the end of Turn 2's live input (not in header),
+      // while Turn 1's skill body is already omitted from slimmed Turn 1.
       const rule1 = find2('RULE-BASELINE-V1')
-      const rule2 = find2('RULE-UPDATE-V2')
       const oldCatalog = find2('CATALOG-OLD-V1')
-      const catalog = find2('CATALOG-NEW-V2')
       const runtime = find2('RUNTIME-NEW-V2')
-      const skill = find2('UNIQUE-SKILL-BODY-ALPHA')
       const historyUser = find2('[第 1 轮 · 工具调用 1 次]\n第一轮问题（提到 2026-04-12 下午三点）。')
       const historyAssistant = second.findIndex(item => item.role === 'assistant' && textOf(item) === '第一轮最终回答。')
       const memory = find2('LAYER-MEMORY')
-      const currentUser = second.findLastIndex(item => item.source?.kind === 'user')
-      const order2 = [0, rule1, rule2, oldCatalog, catalog, runtime, skill, historyUser, historyAssistant, memory, currentUser]
+      const currentUser = second.findLastIndex(item => item.source?.kind === 'user' && textOf(item) === '第二轮问题。')
+      const rule2 = find2('RULE-UPDATE-V2')
+      const catalog2 = find2('CATALOG-NEW-V2')
+      const order2 = [0, rule1, oldCatalog, runtime, historyUser, historyAssistant, memory, currentUser, rule2, catalog2]
+      assert.ok(order2.every(i => i >= 0), `missing layer in turn 2: ${JSON.stringify(order2)}`)
       assert.deepEqual(order2, order2.toSorted((a, b) => a - b))
+      assert.equal(find2('UNIQUE-SKILL-BODY-ALPHA'), -1, 'loaded skill body not retained after round slims')
       assert.equal(second.filter(m => m.source?.kind === 'runtime-context').length, 1, 'only latest runtime snapshot carries into header layer')
       assert.doesNotMatch(texts2.join('\n'), /RUNTIME-OLD-V1/)
       assert.equal(texts2[currentUser], '第二轮问题。')
       assert.equal(second.some(item => item.role === 'tool'), false, 'historical skill load tool protocol not retained')
 
       // Turn 4 (after /compact of turns 1-2 + Turn 3 Q&A + Turn 3 memory):
-      // System -> Rules -> Catalogs -> Latest Runtime (V4) -> Loaded Skill -> Compaction Summary -> Turn 3 Q&A -> Memory -> Turn 4 User.
+      // System -> Baseline Rules -> Initial Catalog -> Latest Runtime (V4) -> Compaction Summary -> Turn 3 Q&A -> Memory -> Turn 4 User.
       const fourth = main[4].messages
       const texts4 = fourth.map(textOf)
       const find4 = needle => fourth.findIndex((item, index) => item.role !== 'system' && texts4[index].includes(needle))
       const fRule1 = find4('RULE-BASELINE-V1')
-      const fRule2 = find4('RULE-UPDATE-V2')
       const fCat1 = find4('CATALOG-OLD-V1')
-      const fCat2 = find4('CATALOG-NEW-V2')
       const fRuntime = find4('RUNTIME-NEW-V4')
-      const fSkill = find4('UNIQUE-SKILL-BODY-ALPHA')
       const fCompact = find4('LAYER-COMPACT-SUMMARY')
       const fHist3User = find4('[第 3 轮 · 工具调用 0 次]\n第三轮问题。')
       const fHist3Asst = fourth.findIndex(item => item.role === 'assistant' && textOf(item) === '第三轮最终回答。')
       const fMem = find4('LAYER-MEMORY')
       const fCurUser = fourth.findLastIndex(item => item.source?.kind === 'user')
-      const order4 = [0, fRule1, fRule2, fCat1, fCat2, fRuntime, fSkill, fCompact, fHist3User, fHist3Asst, fMem, fCurUser]
+      const order4 = [0, fRule1, fCat1, fRuntime, fCompact, fHist3User, fHist3Asst, fMem, fCurUser]
       assert.ok(order4.every(i => i >= 0), `missing layer in turn 4: ${JSON.stringify(order4)}`)
       assert.deepEqual(order4, order4.toSorted((a, b) => a - b))
+      assert.equal(find4('RULE-UPDATE-V2'), -1)
+      assert.equal(find4('CATALOG-NEW-V2'), -1)
+      assert.equal(find4('UNIQUE-SKILL-BODY-ALPHA'), -1)
       assert.equal(fourth.filter(m => m.source?.kind === 'runtime-context').length, 1)
       assert.doesNotMatch(texts4.join('\n'), /第二轮问题。/)
 
@@ -248,6 +254,8 @@ test('native runtime updates and clears append after consecutive tool steps with
   host.followup(handle.agent, 'Start the next round after the environment was cleared.')
   await handle.agent.whenIdle()
   const next = main().at(-1).messages
+  // Initial runtime snapshot is from pre-dialogue; mid-turn update/clear of Turn 1
+  // belong to Turn 1 and drop with it, leaving only the latest header snapshot.
   assert.deepEqual(runtimeMessages(next), [cleared])
   assert.doesNotMatch(next.map(textOf).join('\n'), /ENVIRONMENT-(?:START|CHANGED)/)
   const rtIdx = next.findIndex(m => m.source?.kind === 'runtime-context')
@@ -799,4 +807,154 @@ test('delay=1 keeps Turn 1 full request prefix byte-identical into Turn 2 when r
   assert.deepEqual(turn2First.slice(0, turn1Last.length), turn1Last)
   assert.equal(textOf(turn2First[turn1Last.length]), 'TURN-1-FINAL')
   assert.equal(textOf(turn2First[turn1Last.length + 1]), 'TURN-2-QUESTION')
+})
+
+test('dsh-rewind empty placeholder is filtered from main requests while literal user text stays intact', () => {
+  const { view, sessionId } = buildSyntheticSession(
+    [
+      {
+        turn: 1,
+        preUserMessages: [{
+          role: 'user',
+          id: 'rewind-placeholder-1',
+          source: { kind: 'dsh-rewind' },
+          content: [{ type: 'text', text: '(empty message)' }],
+        }],
+        user: 'REAL-Q1',
+        assistant: 'REAL-A1',
+      },
+      {
+        turn: 2,
+        user: '(empty message)',
+        assistant: 'REAL-A2',
+      },
+    ],
+    { openTurn: { turn: 3, user: 'OPEN-Q3' } },
+  )
+
+  for (const mode of ['ptc', 'standard']) {
+    const msgs = buildSlimMessages({ view, state: { compressionDelayTurns: 0 }, sessionId, mode })
+    assert.equal(msgs.some(m => m.source?.kind === 'dsh-rewind'), false, `mode=${mode}: dsh-rewind placeholder must be filtered`)
+    assert.equal(msgs.some(m => m.id === 'rewind-placeholder-1'), false)
+    assert.ok(msgs.some(m => m.source?.kind === 'user' && textOf(m).includes('(empty message)')), `mode=${mode}: literal user message must remain`)
+  }
+  const round1 = view.transcript.closedRounds[0]
+  const round1Msgs = mainMessagesForRound({ view, state: { compressionDelayTurns: 1 }, round: round1, isDeferred: true })
+  assert.equal(round1Msgs.some(m => m.source?.kind === 'dsh-rewind'), false)
+})
+
+test('deferred round subdirectory AGENTS.md and skill-catalog omit after /compact or pressure archive while baseline stays in header', () => {
+  const baselineRule = {
+    role: 'user',
+    id: 'rule-base',
+    source: { kind: 'agent-instructions', baseline: true },
+    content: [{ type: 'text', text: 'BASELINE-RULE-HEADER' }],
+  }
+  const baselineCatalog = {
+    role: 'user',
+    id: 'cat-base',
+    source: { kind: 'skill-catalog', update: true },
+    content: [{ type: 'text', text: 'BASELINE-CATALOG-HEADER' }],
+  }
+  const subRule = {
+    role: 'user',
+    id: 'rule-sub-t2',
+    source: { kind: 'agent-instructions', changes: [] },
+    content: [{ type: 'text', text: 'SUBDIR-AGENTS-T2' }],
+  }
+  const laterCatalog = {
+    role: 'user',
+    id: 'cat-sub-t2',
+    source: { kind: 'skill-catalog', update: true },
+    content: [{ type: 'text', text: 'LATER-CATALOG-T2' }],
+  }
+
+  const { view, turnEndSeq, sessionId } = buildSyntheticSession(
+    [
+      {
+        turn: 1,
+        preUserMessages: [baselineRule, baselineCatalog],
+        user: 'USER-T1',
+        assistant: 'ASST-T1',
+      },
+      {
+        turn: 2,
+        user: 'USER-T2',
+        tool: { name: 'read_file', args: { path: 'sub/a.js' }, result: 'TOOL-SUB-T2' },
+        assistant: 'ASST-T2',
+        postMessages: [subRule, laterCatalog],
+      },
+    ],
+    { openTurn: { turn: 3, user: 'OPEN-T3' } },
+  )
+
+  // Baseline: when Turn 2 is deferred (delay=1) and uncompacted/unarchived, subRule & laterCatalog are retained in place.
+  const deferredMsgs = buildSlimMessages({
+    view,
+    state: { compressionDelayTurns: 1 },
+    sessionId,
+  })
+  assert.ok(findText(deferredMsgs, 'BASELINE-RULE-HEADER') >= 0)
+  assert.ok(findText(deferredMsgs, 'SUBDIR-AGENTS-T2') >= 0)
+  assert.ok(findText(deferredMsgs, 'LATER-CATALOG-T2') >= 0)
+
+  // Case A: Turn 2 is replaced by /compact -> subRule & laterCatalog must not leak.
+  const compactedMsgs = buildSlimMessages({
+    view,
+    state: {
+      compressionDelayTurns: 1,
+      compactions: [{
+        id: 'seg-t2',
+        mode: 'partial',
+        startTurn: 2,
+        endTurn: 2,
+        startSeq: turnEndSeq.get(2),
+        endSeq: turnEndSeq.get(2),
+        roundEndSeqs: [turnEndSeq.get(2)],
+        turnNumbers: [2],
+        summary: 'COMPACT-SUMMARY-T2',
+      }],
+    },
+    sessionId,
+  })
+  assert.ok(findText(compactedMsgs, 'BASELINE-RULE-HEADER') >= 0)
+  assert.ok(findText(compactedMsgs, 'BASELINE-CATALOG-HEADER') >= 0)
+  assert.ok(findText(compactedMsgs, 'COMPACT-SUMMARY-T2') >= 0)
+  assert.equal(findText(compactedMsgs, 'SUBDIR-AGENTS-T2'), -1, 'compacted deferred round must not leak subdirectory AGENTS.md')
+  assert.equal(findText(compactedMsgs, 'LATER-CATALOG-T2'), -1, 'compacted deferred round must not leak later skill-catalog')
+
+  // Case B: Turn 2 is pressure-archived (even while still inside delay=1 window) -> subRule & laterCatalog must not leak.
+  const archivedMsgs = buildSlimMessages({
+    view,
+    state: {
+      compressionDelayTurns: 1,
+      archive: { throughTurn: 2, throughSeq: turnEndSeq.get(2) },
+    },
+    sessionId,
+  })
+  assert.ok(findText(archivedMsgs, 'BASELINE-RULE-HEADER') >= 0)
+  assert.ok(findText(archivedMsgs, 'BASELINE-CATALOG-HEADER') >= 0)
+  assert.ok(findText(archivedMsgs, '第 1–2 轮') >= 0)
+  assert.equal(findText(archivedMsgs, 'SUBDIR-AGENTS-T2'), -1, 'archived deferred round must not leak subdirectory AGENTS.md')
+  assert.equal(findText(archivedMsgs, 'LATER-CATALOG-T2'), -1, 'archived deferred round must not leak later skill-catalog')
+
+  // mainMessagesForRound stays consistent: excludes Turn 1 baseline header rules and excludes archived/compacted structured messages.
+  const round1 = view.transcript.closedRounds[0]
+  const round2 = view.transcript.closedRounds[1]
+  const r1Msgs = mainMessagesForRound({ view, state: { compressionDelayTurns: 2 }, round: round1, isDeferred: true })
+  assert.equal(findText(r1Msgs, 'BASELINE-RULE-HEADER'), -1, 'header baseline rule must not be counted in Turn 1 round messages')
+  assert.equal(findText(r1Msgs, 'BASELINE-CATALOG-HEADER'), -1)
+  const r2ArchivedMsgs = mainMessagesForRound({ view, state: { compressionDelayTurns: 1, archive: { throughTurn: 2, throughSeq: turnEndSeq.get(2) } }, round: round2, isDeferred: true })
+  assert.deepEqual(r2ArchivedMsgs, [])
+  const r2CompactedMsgs = mainMessagesForRound({
+    view,
+    state: {
+      compressionDelayTurns: 1,
+      compactions: [{ id: 'seg-t2', mode: 'partial', startTurn: 2, endTurn: 2, startSeq: turnEndSeq.get(2), endSeq: turnEndSeq.get(2), roundEndSeqs: [turnEndSeq.get(2)], turnNumbers: [2], summary: 'COMPACT-SUMMARY-T2' }],
+    },
+    round: round2,
+    isDeferred: true,
+  })
+  assert.equal(findText(r2CompactedMsgs, 'SUBDIR-AGENTS-T2'), -1)
+  assert.equal(findText(r2CompactedMsgs, 'LATER-CATALOG-T2'), -1)
 })

@@ -142,6 +142,21 @@ export async function createHost({ handler, slim = true, slimConfig = {}, extraT
       } else {
         spec = await this.handler(options, this.calls.length)
       }
+      // Virtual memory tools are used for auto-compression; active /compact is plain text.
+      // Wrap scripted plain-text memory outputs as a virtual write+finish so legacy
+      // fixtures exercise the tool flow without per-test rewrites (rawText opts out).
+      const hasMemoryTools = Array.isArray(options.tools) && options.tools.some(t => t?.name === 'finish_memory')
+      if (hasMemoryTools && spec && !spec.rawText && (spec.kind === 'text' || (typeof spec.text === 'string' && !spec.chunks && spec.kind !== 'error' && spec.kind !== 'aborted' && spec.kind !== 'max-tokens'))) {
+        const body = String(spec.text ?? '')
+        spec = {
+          ...spec,
+          kind: 'tool-call',
+          calls: [
+            { id: `mock-write-${this.calls.length}`, name: 'write', args: { content: body } },
+            { id: `mock-finish-${this.calls.length}`, name: 'finish_memory', args: {} },
+          ],
+        }
+      }
       if (spec?.wait) await spec.wait
       if (spec?.hang) {
         await new Promise((_, reject) => {

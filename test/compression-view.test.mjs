@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import {
   CompressionHistoryRecorder,
@@ -40,9 +41,10 @@ test('compression history recorder folds waiting, retrying, and success without 
   recorder.markWaiting(1, 10, 'turn', 1000)
   assert.equal(recorder.history.records[0].status, 'waiting')
 
-  recorder.beginAttempt(1, 10, 'turn', { inputChars: 100, maxTokens: 4096, chunkCount: 1 }, 1000)
+  recorder.beginAttempt(1, 10, 'turn', { inputChars: 100, totalInputChars: 0, maxTokens: 4096, chunkCount: 1 }, 1000)
   assert.equal(recorder.history.records[0].status, 'compressing')
   assert.equal(recorder.history.records[0].attempts, 1)
+  assert.equal(recorder.history.records[0].totalInputChars, null, 'compressing record must not persist totalInputChars as 0')
 
   recorder.failAttempt(1, 10, errorWithCode('temporary network failure', 'NETWORK'), false,
     { inputChars: 100, maxTokens: 4096, chunkCount: 1 }, 1200)
@@ -88,6 +90,65 @@ test('automatic history records keep a multi-turn range for display and failure 
   assert.equal(notice.startTurn, 2)
   assert.equal(notice.endTurn, 4)
   assert.equal(notice.turn, 4)
+})
+
+test('overview currentRevision tracks the memory turn range once the success record is visible', async t => {
+  const dir = tempDir(t, 'dsh-slim-history-revision-')
+  const sessionId = 'session-revision'
+  const seq = 4
+  const proofs = fixtureProofs(seq)
+  await new SlimStore(dir).save(sessionId, {
+    schema: 1,
+    sessionId,
+    compaction: null,
+    compactions: [],
+    memory: {
+      coversThroughTurn: 4,
+      coversThroughSeq: seq,
+      summary: '## 记忆\nREVISION-MEMORY',
+      historyDigest: tag(seq),
+      updatedAt: 1500,
+      generator: { provider: 'fake', model: 'fake-1' },
+    },
+    archive: null,
+    spill: null,
+    compression: { last: null, retry: null },
+  })
+  const historyStore = new SlimHistoryStore(dir)
+  await historyStore.saveIndex(sessionId, { schema: 1, sessionId, revision: 0, records: [] })
+  const service = new SlimHistoryService(dir, proofs)
+  const before = service.current(sessionId)
+  const beforeOverview = service.overview(sessionId)
+  assert.equal(before.memory.startTurn, null)
+  assert.equal(beforeOverview.currentRevision, before.revision)
+
+  // The success record reaches the index slightly after the memory state (the commit race).
+  await historyStore.saveIndex(sessionId, {
+    schema: 1,
+    sessionId,
+    revision: 1,
+    records: [{
+      turn: 4,
+      seq,
+      startTurn: 2,
+      endTurn: 4,
+      status: 'success',
+      reason: 'turn',
+      historyDigest: tag(seq),
+      updatedAt: 1500,
+      finishedAt: 1500,
+      coversThroughTurn: 4,
+      coversThroughSeq: seq,
+      revision: 1,
+    }],
+  })
+  const after = service.current(sessionId)
+  const afterOverview = service.overview(sessionId)
+  assert.equal(after.memory.startTurn, 2)
+  assert.equal(after.memory.endTurn, 4)
+  assert.equal(afterOverview.currentRevision, after.revision)
+  assert.notEqual(afterOverview.currentRevision, beforeOverview.currentRevision,
+    'the memory range must change the revision so polling refreshes the compression tab')
 })
 
 test('cold history reads show transient states as interrupted, then the next recorder persists that recovery', async () => {
@@ -372,6 +433,7 @@ test('the live RPC reports an in-flight round and then its persisted success wit
   assert.equal(active.value.records[0].turn, 1)
   assert.equal(active.value.records[0].attempts, 1)
   assert.ok(active.value.records[0].inputChars > 0)
+  assert.equal(active.value.records[0].totalInputChars, null, 'in-flight compressing record keeps totalInputChars null until completed')
   assert.ok(active.value.records[0].durationMs >= 0)
   const before = await query('compressionCurrent', { sessionId: 'history-live-1' })
   assert.equal(before.value.memory, null)
@@ -387,6 +449,7 @@ test('the live RPC reports an in-flight round and then its persisted success wit
   assert.ok(doneOverview.value.revision > activeOverview.value.revision)
   const done = await query('compressionRecords', { sessionId: 'history-live-1' })
   assert.equal(done.value.records[0].status, 'success')
+  assert.ok(done.value.records[0].totalInputChars > 0)
   assert.equal(done.value.records[0].outputChars, '## 记忆\nLIVE-MEMORY'.length)
   const current = await query('compressionCurrent', { sessionId: 'history-live-1' })
   assert.match(current.value.memory.summary, /LIVE-MEMORY/)
@@ -516,4 +579,239 @@ test('SlimHistoryService distinguishes active vs auto summaries and enforces one
 
   service.dismissNotice('session-notice', notice.id)
   assert.equal(service.failureNotice('session-notice'), null)
+})
+
+test('recordActiveSegment persists real startedAt, durationMs, attempts, char totals, and token fields with safe fallbacks', async t => {
+  const dir = tempDir(t, 'dsh-slim-active-segment-stats-')
+  const store = new SlimHistoryStore(dir)
+  const proofs = fixtureProofs(10, 20)
+  const recorder = new CompressionHistoryRecorder(store, 'sess-seg-stats', {}, () => null, proofs)
+
+  recorder.recordActiveSegment({
+    segmentId: 'seg:real',
+    startTurn: 1,
+    endTurn: 1,
+    startSeq: 10,
+    endSeq: 10,
+    mode: 'partial',
+    generation: 1,
+    summary: 'ACTIVE-SEG-SUMMARY',
+    startedAt: 1000,
+    durationMs: 420,
+    attempts: 2,
+    inputChars: 500,
+    totalInputChars: 980,
+    totalOutputChars: 18,
+    inputTokens: 120,
+    outputTokens: 30,
+    cacheReadTokens: 45,
+    maxTokens: 4096,
+    generator: { provider: 'fake', model: 'fake-1' },
+  }, 1420)
+
+  recorder.recordActiveSegment({
+    segmentId: 'seg:fallback',
+    startTurn: 2,
+    endTurn: 2,
+    startSeq: 20,
+    endSeq: 20,
+    mode: 'partial',
+    generation: 1,
+    summary: 'LEGACY-FALLBACK-SEG',
+    inputChars: 200,
+  }, 2000)
+  await recorder.chain
+
+  const loaded = store.load('sess-seg-stats')
+  const real = loaded.records.find(r => r.recordId === 'seg:real')
+  assert.equal(real.startedAt, 1000)
+  assert.equal(real.finishedAt, 1420)
+  assert.equal(real.durationMs, 420)
+  assert.equal(real.attempts, 2)
+  assert.equal(real.totalInputChars, 980)
+  assert.equal(real.totalOutputChars, 18)
+  assert.equal(real.inputTokens, 120)
+  assert.equal(real.outputTokens, 30)
+  assert.equal(real.cacheReadTokens, 45)
+
+  const fb = loaded.records.find(r => r.recordId === 'seg:fallback')
+  assert.equal(fb.startedAt, 2000)
+  assert.equal(fb.durationMs, 0)
+  assert.equal(fb.attempts, 1)
+  assert.equal(fb.totalInputChars, null)
+  assert.equal(fb.totalOutputChars, null)
+  assert.equal(fb.inputTokens, null)
+  assert.equal(fb.outputTokens, null)
+  assert.equal(fb.cacheReadTokens, null)
+})
+
+test('compressionContext RPC is owner-only, matches buildSlimMessages order, omits huge deferred tool outputs, and reports cold sessions honestly', async t => {
+  const dir = tempDir(t, 'dsh-slim-context-rpc-')
+  const sessionId = 'history-context-1'
+  const echoTool = {
+    name: 'echo',
+    description: 'Echo.',
+    parameters: { text: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async args => `echo:${args.text}`,
+  }
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir,
+      mode: 'standard',
+      compressionDelayTurns: 1,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 1,
+      catchupBackoffMs: 60000,
+    },
+    extraTools: [echoTool],
+  })
+  t.after(async () => { await host.dispose() })
+  host.ctx.provide('dshHomePath', (...parts) => join(dir, '_dsh_home', ...parts))
+  const query = await enableHistoryRpc(host)
+  host.ctx.get('slimSettings')?.update({ compressionDelayTurns: 1 })
+  const { textOf } = await import('../src/events.js')
+
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      return { kind: 'text', text: 'CONTEXT-ACTIVE-SEG-T1' }
+    }
+    return { kind: 'text', text: '## 记忆\nCONTEXT-AUTO-MEM-T2' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  // Turn 1 (will be active-compacted), Turn 2 (will be auto-compressed slim-round),
+  // Turn 3 (deferred with huge tool output that must NOT leak full text over RPC)
+  const hugeOutput = 'DEFERRED-HUGE-TOOL-SECRET-'.repeat(120)
+  for (let turn = 1; turn <= 3; turn += 1) {
+    if (turn === 3) {
+      host.adapter.pending.push(
+        { kind: 'tool-call', calls: [{ name: 'echo', args: { text: hugeOutput }, id: 't3-huge' }] },
+        { kind: 'text', text: 'answer-3' },
+      )
+    } else {
+      host.adapter.pending.push({ kind: 'text', text: `answer-${turn}` })
+    }
+    host.followup(handle.agent, `question-${turn}`)
+    await handle.agent.whenIdle()
+    if (turn === 2) await host.waitMemory(sessionId, 1)
+    if (turn === 3) await host.waitMemory(sessionId, 2)
+  }
+
+  // Active compact Turn 1 via bridge
+  const bridge = host.ctx.get('slimCompactBridge')?.get(sessionId)
+  assert.ok(bridge)
+  const ruler = bridge.inspect()
+  const preview = bridge.generate({ groups: [{ id: 'g1', itemIds: [ruler.items[0].id] }] })
+  await waitFor(() => bridge.progress(preview.previewId).status === 'ready')
+  await bridge.commit({ previewId: preview.previewId, selectedGroupIds: ['g1'] })
+
+  // Check compressionContext RIGHT NOW while Turn 3 (huge tool output) is deferred
+  const ctxAtT3 = await query('compressionContext', { sessionId })
+  assert.equal(ctxAtT3.ok, true)
+  const defT3 = ctxAtT3.value.items.find(i => i.kind === 'deferred-round' && i.turn === 3)
+  assert.ok(defT3, 'Turn 3 must be reported as deferred-round before Turn 4 closes')
+  assert.equal('text' in defT3, false)
+  assert.equal('messages' in defT3, false)
+  assert.equal(defT3.preview, 'question-3')
+  assert.equal(defT3.reason, 'delay-protect')
+  assert.ok(defT3.toolCallCount >= 1)
+  assert.ok(defT3.totalChars > hugeOutput.length)
+  assert.doesNotMatch(JSON.stringify(ctxAtT3.value), /DEFERRED-HUGE-TOOL-SECRET/)
+
+  // Trigger one more main call to inspect exact outgoing messages order
+  host.adapter.pending.push({ kind: 'text', text: 'answer-4' })
+  host.followup(handle.agent, 'question-4')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, 3)
+  const lastMain = host.adapter.calls.filter(c => c.purpose !== 'compaction').at(-1)
+  const joinedMain = lastMain.messages.map(textOf).join('\n')
+
+  // Owner-only access check
+  const guestRes = await query('compressionContext', { sessionId }, 'guest')
+  assert.equal(guestRes.ok, false)
+  assert.equal(guestRes.error.code, 'forbidden')
+  const missingId = await query('compressionContext', {})
+  assert.equal(missingId.ok, false)
+  assert.equal(missingId.error.code, 'invalid-request')
+
+  const ctxRes = await query('compressionContext', { sessionId })
+  assert.equal(ctxRes.ok, true)
+  const ctxVal = ctxRes.value
+  assert.equal(ctxVal.live, true)
+  assert.equal(ctxVal.mode, 'standard')
+  assert.equal(ctxVal.presetLabel, 'Essence-标准')
+  assert.equal(ctxVal.compressionDelayTurns, 1)
+  assert.ok(ctxVal.header && typeof ctxVal.header.totalChars === 'number')
+  assert.ok(typeof ctxVal.revision === 'string' && ctxVal.revision.length > 0)
+
+  // Verify chronological kinds and strict order parity with buildSlimMessages at the same snapshot
+  const { buildSlimMessages } = await import('../src/context.js')
+  const liveSnap = captureEffective(handle.agent.session)
+  const savedState = new SlimStore(dir).load(sessionId)
+  const projectedNow = buildSlimMessages({ view: liveSnap, state: savedState, sessionId, mode: 'standard' }).map(textOf).join('\n\n')
+
+  const kinds = ctxVal.items.map(i => i.kind)
+  assert.ok(kinds.includes('active-compaction'), `kinds=${kinds}`)
+  assert.ok(kinds.includes('slim-round'), `kinds=${kinds}`)
+  assert.ok(kinds.includes('auto-memory'), `kinds=${kinds}`)
+  assert.ok(kinds.includes('deferred-round'), `kinds=${kinds}`)
+
+  const idxActive = kinds.indexOf('active-compaction')
+  const idxSlim = kinds.indexOf('slim-round')
+  const idxMem = kinds.indexOf('auto-memory')
+  const idxDef = kinds.indexOf('deferred-round')
+  assert.ok(idxActive < idxSlim && idxSlim < idxMem && idxMem < idxDef,
+    `expected active < slim < memory < deferred, got ${kinds.join(' -> ')}`)
+
+  // Verify exact sent text matches buildSlimMessages output at the same state
+  const activeItem = ctxVal.items[idxActive]
+  const slimItem = ctxVal.items[idxSlim]
+  const memItem = ctxVal.items[idxMem]
+  const defItem = ctxVal.items[idxDef]
+  assert.match(activeItem.text, /CONTEXT-ACTIVE-SEG-T1/)
+  assert.match(slimItem.text, /\[第 2 轮 · 工具调用 0 次\]/)
+  assert.match(memItem.text, /CONTEXT-AUTO-MEM-T2/)
+
+  const posActive = projectedNow.indexOf(activeItem.text)
+  const posSlim = projectedNow.indexOf(slimItem.text)
+  const posMem = projectedNow.indexOf(memItem.text)
+  const posDef = projectedNow.indexOf(defItem.preview)
+  assert.ok(posActive >= 0 && posActive < posSlim && posSlim < posMem && posMem < posDef,
+    `RPC item order must match exact buildSlimMessages output order (pos=${[posActive, posSlim, posMem, posDef]})`)
+
+  // Also verify Turn 4's actual outgoing main request had active < slim < auto-memory < deferred Turn 3
+  const mainPosActive = joinedMain.indexOf('CONTEXT-ACTIVE-SEG-T1')
+  const mainPosSlim = joinedMain.indexOf('[第 2 轮 · 工具调用 0 次]')
+  const mainPosMem = joinedMain.indexOf('CONTEXT-AUTO-MEM-T2')
+  const mainPosDef = joinedMain.indexOf('question-3')
+  assert.ok(mainPosActive >= 0 && mainPosActive < mainPosSlim && mainPosSlim < mainPosMem && mainPosMem < mainPosDef,
+    'main request order must match active < slim < memory < deferred')
+
+  assert.equal('text' in defItem, false)
+  assert.equal('messages' in defItem, false)
+  assert.doesNotMatch(JSON.stringify(ctxVal), /DEFERRED-HUGE-TOOL-SECRET/)
+
+  // Verify cold session honestly returns live: false with empty items and no fabricated history
+  const coldWithDigests = new SlimHistoryService(
+    dir,
+    () => effectiveDigests(liveSnap.transcript),
+    () => liveSnap.transcript,
+  )
+  const coldValidated = coldWithDigests.context(sessionId)
+  assert.equal(coldValidated.live, false)
+  assert.deepEqual(coldValidated.items, [])
+  assert.equal(coldValidated.header, null)
+  assert.equal(coldValidated.compactions.length, 1)
+  assert.match(coldValidated.compactions[0].summary, /CONTEXT-ACTIVE-SEG-T1/)
+
+  await handle.dispose()
+  await waitFor(() => host.ctx.get('slimHistory').context(sessionId).live === false)
+  const coldRes = await query('compressionContext', { sessionId })
+  assert.equal(coldRes.ok, true)
+  assert.equal(coldRes.value.live, false)
+  assert.deepEqual(coldRes.value.items, [])
+  assert.equal(coldRes.value.header, null)
 })

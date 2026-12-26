@@ -272,6 +272,16 @@ export function apply(ctx, inputConfig = {}) {
     if (!adopted && raw?.memory && !state.memory) ctl.refresh()
     ctl.unregisterHistoryLive = history.registerLive(session.id, {
       snapshot: () => ctl.history.snapshot(),
+      contextSnapshot: () => {
+        const view = ctl.view()
+        const state = ctl.refresh(view)
+        return {
+          view,
+          state,
+          sessionId: session.id,
+          mode: config.mode === 'standard' ? 'standard' : 'ptc',
+        }
+      },
     })
     ctl.unregisterCompactBridge = ctx.get?.('slimCompactBridge')?.register(session.id, {
       inspect: () => inspectCompactionRuler(ctl),

@@ -2,7 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { buildSlimContextView } from './context.js'
 import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
+import { estimateMessagesTokens, estimateTextTokens } from './guard.js'
 import { matchesDigest, matchesRangeDigest, SlimStore } from './store.js'
 
 export const HISTORY_STATUSES = new Set([
@@ -120,6 +122,11 @@ function normalizeRecord(raw) {
     attempts: nonNegativeInteger(raw.attempts),
     inputChars: optionalInteger(raw.inputChars),
     outputChars: optionalInteger(raw.outputChars),
+    totalInputChars: optionalInteger(raw.totalInputChars),
+    totalOutputChars: optionalInteger(raw.totalOutputChars),
+    inputTokens: optionalInteger(raw.inputTokens),
+    outputTokens: optionalInteger(raw.outputTokens),
+    cacheReadTokens: optionalInteger(raw.cacheReadTokens),
     chunkCount: optionalInteger(raw.chunkCount),
     maxTokens: optionalInteger(raw.maxTokens),
     errorCode: typeof raw.errorCode === 'string' && ERROR_CODE.test(raw.errorCode) ? raw.errorCode : null,
@@ -338,11 +345,21 @@ function recordsRevision(history) {
   return String(history.revision).padStart(16, '0') + ':' + hash.digest('base64url')
 }
 
-function currentRevision(memory, compaction, compactions = []) {
+function memoryHistoryRow(history, memory) {
+  return memory?.coversThroughSeq != null
+    ? history.records.find(r => recordKindOf(r.kind) !== 'active' && r.status === 'success'
+      && r.seq === memory.coversThroughSeq && r.seq === r.coversThroughSeq)
+    : null
+}
+
+function currentRevision(memory, compaction, compactions = [], memoryRow = null) {
   if (!memory && !compaction && (!compactions || compactions.length === 0)) return 0
   const part = item => item ? [item.id ?? null, item.historyDigest ?? item.rangeDigest ?? null, item.updatedAt, item.generator, item.summary] : null
+  const memoryPart = memory
+    ? [...part(memory), memoryRow?.startTurn ?? null, memoryRow?.endTurn ?? null]
+    : null
   return createHash('sha256').update(JSON.stringify([
-    part(memory),
+    memoryPart,
     part(compaction),
     (compactions ?? []).map(part),
   ])).digest('hex')
@@ -440,7 +457,7 @@ export class SlimHistoryService {
     return {
       revision: recordsRevision(history),
       total: history.records.length,
-      currentRevision: currentRevision(memory, compaction, compactions),
+      currentRevision: currentRevision(memory, compaction, compactions, memoryHistoryRow(history, memory)),
       active: history.records.some(record => TRANSIENT_STATUSES.has(record.status)),
       live,
     }
@@ -448,10 +465,7 @@ export class SlimHistoryService {
 
   current(sessionId) {
     const { history, memory, compaction, compactions, live } = this._read(sessionId)
-    const memoryRow = memory?.coversThroughSeq != null
-      ? history.records.find(r => recordKindOf(r.kind) !== 'active' && r.status === 'success'
-        && r.seq === memory.coversThroughSeq && r.seq === r.coversThroughSeq)
-      : null
+    const memoryRow = memoryHistoryRow(history, memory)
     const memoryCurrent = memoryView(memory)
     return {
       memory: memoryCurrent
@@ -463,8 +477,136 @@ export class SlimHistoryService {
         : null,
       compaction: memoryView(compaction),
       compactions: compactions.map(segmentView).filter(Boolean),
-      revision: currentRevision(memory, compaction, compactions),
+      revision: currentRevision(memory, compaction, compactions, memoryRow),
       live,
+    }
+  }
+
+  context(sessionId) {
+    const provider = this.live.get(sessionId)
+    if (provider && typeof provider.contextSnapshot === 'function') {
+      const { view, state, mode } = provider.contextSnapshot()
+      const normalizedMode = mode === 'standard' ? 'standard' : 'ptc'
+      const presetLabel = normalizedMode === 'standard' ? 'Essence-标准' : 'Essence-PTC'
+      const projected = buildSlimContextView({
+        view,
+        state,
+        sessionId,
+        mode: normalizedMode,
+        estimateMessagesTokens,
+      })
+      const counts = {
+        activeCompaction: 0,
+        autoMemory: 0,
+        slimRound: 0,
+        archiveNotice: 0,
+        deferredRound: 0,
+      }
+      let modifiedChars = 0
+      let modifiedEstimatedTokens = 0
+      let deferredChars = 0
+      let deferredEstimatedTokens = 0
+      for (const item of projected.items) {
+        if (item.kind === 'active-compaction') {
+          counts.activeCompaction += 1
+          modifiedChars += item.chars
+          modifiedEstimatedTokens += item.estimatedTokens
+        } else if (item.kind === 'auto-memory') {
+          counts.autoMemory += 1
+          modifiedChars += item.chars
+          modifiedEstimatedTokens += item.estimatedTokens
+        } else if (item.kind === 'slim-round') {
+          counts.slimRound += 1
+          modifiedChars += item.chars
+          modifiedEstimatedTokens += item.estimatedTokens
+        } else if (item.kind === 'archive-notice') {
+          counts.archiveNotice += 1
+          modifiedChars += item.chars
+          modifiedEstimatedTokens += item.estimatedTokens
+        } else if (item.kind === 'deferred-round') {
+          counts.deferredRound += 1
+          deferredChars += item.totalChars
+          deferredEstimatedTokens += item.estimatedTokens
+        }
+      }
+      const compressionDelayTurns = Number.isSafeInteger(state?.compressionDelayTurns) && state.compressionDelayTurns >= 0
+        ? state.compressionDelayTurns
+        : 0
+      const digestInput = [
+        normalizedMode,
+        compressionDelayTurns,
+        projected.header,
+        projected.items.map(item => item.kind === 'deferred-round'
+          ? [item.kind, item.turn, item.endSeq, item.reason, item.messageCount, item.toolCallCount, item.totalChars, item.estimatedTokens, item.preview]
+          : [item.kind, item.segmentId ?? item.endSeq ?? item.coversThroughSeq ?? null, item.chars, item.estimatedTokens, summaryDigestFor(item.text)]),
+      ]
+      const revision = createHash('sha256').update(JSON.stringify(digestInput)).digest('hex')
+      return {
+        live: true,
+        mode: normalizedMode,
+        presetLabel,
+        compressionDelayTurns,
+        header: projected.header,
+        counts,
+        totals: {
+          modifiedChars,
+          modifiedEstimatedTokens,
+          deferredChars,
+          deferredEstimatedTokens,
+          historyChars: modifiedChars + deferredChars,
+          historyEstimatedTokens: modifiedEstimatedTokens + deferredEstimatedTokens,
+        },
+        items: projected.items,
+        revision,
+      }
+    }
+
+    const { history, memory, compaction, compactions } = this._read(sessionId)
+    const memoryRow = memoryHistoryRow(history, memory)
+    const memoryCurrent = memoryView(memory)
+    const compactionSegments = compactions.map(segmentView).filter(Boolean)
+    let modifiedChars = 0
+    let modifiedEstimatedTokens = 0
+    for (const seg of compactionSegments) {
+      modifiedChars += seg.summary.length
+      modifiedEstimatedTokens += Math.ceil(estimateTextTokens(seg.summary))
+    }
+    if (memoryCurrent) {
+      modifiedChars += memoryCurrent.summary.length
+      modifiedEstimatedTokens += Math.ceil(estimateTextTokens(memoryCurrent.summary))
+    }
+    return {
+      live: false,
+      mode: null,
+      presetLabel: null,
+      compressionDelayTurns: null,
+      header: null,
+      counts: {
+        activeCompaction: compactionSegments.length,
+        autoMemory: memoryCurrent ? 1 : 0,
+        slimRound: 0,
+        archiveNotice: 0,
+        deferredRound: 0,
+      },
+      totals: {
+        modifiedChars,
+        modifiedEstimatedTokens,
+        deferredChars: 0,
+        deferredEstimatedTokens: 0,
+        historyChars: modifiedChars,
+        historyEstimatedTokens: modifiedEstimatedTokens,
+      },
+      compaction: memoryView(compaction),
+      compactions: compactionSegments,
+      memory: memoryCurrent
+        ? {
+            ...memoryCurrent,
+            startTurn: memoryRow?.startTurn ?? null,
+            endTurn: memoryRow?.endTurn ?? null,
+          }
+        : null,
+      items: [],
+      revision: currentRevision(memory, compaction, compactions, memoryRow),
     }
   }
 
@@ -824,15 +966,20 @@ export class CompressionHistoryRecorder {
       historyDigest,
       status: 'success',
       reason: 'active',
-      queuedAt: now,
-      startedAt: now,
+      queuedAt: optionalTime(details.startedAt) ?? now,
+      startedAt: optionalTime(details.startedAt) ?? now,
       updatedAt: now,
       finishedAt: now,
-      durationMs: 0,
+      durationMs: nonNegativeInteger(details.durationMs, 0),
       activeStartedAt: null,
-      attempts: 1,
+      attempts: optionalInteger(details.attempts, 1) ?? 1,
       inputChars: optionalInteger(details.inputChars),
       outputChars: details.summary.length,
+      totalInputChars: optionalInteger(details.totalInputChars),
+      totalOutputChars: optionalInteger(details.totalOutputChars),
+      inputTokens: optionalInteger(details.inputTokens),
+      outputTokens: optionalInteger(details.outputTokens),
+      cacheReadTokens: optionalInteger(details.cacheReadTokens),
       chunkCount: 1,
       maxTokens: optionalInteger(details.maxTokens),
       errorCode: null,
@@ -906,6 +1053,11 @@ export class CompressionHistoryRecorder {
           inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
           chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
           maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+          totalInputChars: optionalInteger(details.totalInputChars, 1),
+          totalOutputChars: optionalInteger(details.totalOutputChars, 1),
+          inputTokens: optionalInteger(details.inputTokens) ?? null,
+          outputTokens: optionalInteger(details.outputTokens) ?? null,
+          cacheReadTokens: optionalInteger(details.cacheReadTokens) ?? null,
           outputChars: existing.status === 'success' ? null : existing.outputChars,
           memoryChars: existing.status === 'success' ? null : existing.memoryChars,
           coversThroughTurn: existing.status === 'success' ? null : existing.coversThroughTurn,
@@ -920,6 +1072,11 @@ export class CompressionHistoryRecorder {
           historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: now, attempts: 1,
           inputChars: optionalInteger(details.inputChars), outputChars: null,
+          totalInputChars: optionalInteger(details.totalInputChars, 1),
+          totalOutputChars: optionalInteger(details.totalOutputChars, 1),
+          inputTokens: optionalInteger(details.inputTokens),
+          outputTokens: optionalInteger(details.outputTokens),
+          cacheReadTokens: optionalInteger(details.cacheReadTokens),
           chunkCount: optionalInteger(details.chunkCount), maxTokens: optionalInteger(details.maxTokens),
           errorCode: null, errorMessage: null, coversThroughTurn: null, coversThroughSeq: null,
           memoryChars: null, revision,
@@ -947,6 +1104,11 @@ export class CompressionHistoryRecorder {
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+      ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
+      ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
+      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
       errorCode, errorMessage, revision,
     }
     this._write([
@@ -979,6 +1141,11 @@ export class CompressionHistoryRecorder {
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+      ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
+      ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
+      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
       revision,
     }
     const records = [

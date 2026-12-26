@@ -108,7 +108,7 @@ test('interactive compaction: click vs drag grouping (Cases A, B, C), recursive 
       activeCalls.push({ sys, user })
       return { kind: 'text', text: `SUMMARY-${activeCalls.length}` }
     }
-    return { kind: 'text', text: `AUTO-MEM-${host.adapter.calls.length}` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${host.adapter.calls.length}` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -293,7 +293,7 @@ test('interactive compaction: material selection (covered Q&A vs uncovered full 
       activeCalls.push({ sys, user })
       return { kind: 'text', text: `COMPACT-OUT-${activeCalls.length}` }
     }
-    return { kind: 'text', text: `AUTO-MEM-ONLY-T1` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-ONLY-T1` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -327,7 +327,7 @@ test('interactive compaction: material selection (covered Q&A vs uncovered full 
   assert.match(call1.user, /第1轮用户提问-Q1/)
   assert.match(call1.user, /第1轮助手完整回答-A1/)
   assert.doesNotMatch(call1.user, /TOOL-ARG-T1/, 'covered round must NOT resend tool call args/results')
-  assert.match(call1.user, /提问-Q2[\s\S]*<reference-memory>\s*AUTO-MEM-ONLY-T1\s*<\/reference-memory>/)
+  assert.match(call1.user, /提问-Q2[\s\S]*<reference-memory>\s*## Memory\nAUTO-MEM-ONLY-T1\s*<\/reference-memory>/)
   assert.doesNotMatch(call1.user, /TOOL-ARG-T2|SECRET-THINKING|SECRET-FINAL|<selected-work-records>/)
   assert.equal(done.groups[0].beforeTokens, ruler.items[0].estimatedMainTokens)
   assert.doesNotMatch(done.groups[0].beforeContent, /提问-Q2|AUTO-MEM/)
@@ -378,7 +378,7 @@ test('interactive compaction: token accounting, defaultChecked rules, partial fa
       if (activeIdx === 2) return { kind: 'text', text: '这是一段比原文更长的冗长摘要。'.repeat(40) } // longer -> defaultChecked: false
       throw new Error('simulated model timeout on group 3') // failed -> isolated
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -475,7 +475,7 @@ test('interactive compaction: concurrency — new turn during preview allowed; r
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'CONCURRENT-SUMMARY' }
     }
-    return { kind: 'text', text: `AUTO-MEM-${host.adapter.calls.length}` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${host.adapter.calls.length}` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -550,7 +550,7 @@ test('interactive compaction: auto-compression skips compacted rounds without sk
       return { kind: 'text', text: 'COMPACT-SEG' }
     }
     autoSeqs.push(user)
-    return { kind: 'text', text: `AUTO-MEM-${autoSeqs.length}` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${autoSeqs.length}` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -635,7 +635,7 @@ test('interactive compaction: dual preset RPC (slim-standard), legacy state upgr
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'STD-SUMMARY' }
     }
-    return { kind: 'text', text: 'STD-AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nSTD-AUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({
@@ -778,9 +778,9 @@ test('interactive compaction regression (Issue 3): live token recalculation & de
     }
     autoCount += 1
     if (autoCount === 3) {
-      return { kind: 'text', text: 'AUTO-MEM-T3-SECRET ' + '第三轮最新自动补充记忆。'.repeat(60) }
+      return { kind: 'text', text: '## Memory\nAUTO-MEM-T3-SECRET ' + '第三轮最新自动补充记忆。'.repeat(60) }
     }
-    return { kind: 'text', text: `AUTO-MEM-${autoCount} ` + '很长的自动补充记忆内容。'.repeat(90) }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${autoCount} ` + '很长的自动补充记忆内容。'.repeat(90) }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -857,9 +857,9 @@ test('interactive compaction regression (Issue 4): commit while resumed auto-com
       if (mode === 'gate-fail') {
         throw Object.assign(new Error('late network error'), { code: 'NETWORK_ERROR' })
       }
-      return { kind: 'text', text: 'LATE-AUTO-MEMORY' }
+      return { kind: 'text', text: '## Memory\nLATE-AUTO-MEMORY' }
     }
-    return { kind: 'text', text: `AUTO-MEM-${autoPrompts.length}` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${autoPrompts.length}` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -938,7 +938,7 @@ test('partial compaction: small windows drop distant context first, never trunca
       calls.push(textOf(options.messages[1]))
       return { kind: 'text', text: 'TARGET-ONLY' }
     }
-    return { kind: 'text', text: 'WORKING-MEMORY' }
+    return { kind: 'text', text: '## Memory\nWORKING-MEMORY' }
   }
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(() => handle.dispose())
@@ -962,7 +962,7 @@ test('partial compaction: small windows drop distant context first, never trunca
   assert.equal(calls.length, 1)
   assert.match(calls[0], /Q2[\s\S]*END2[\s\S]*Q3[\s\S]*END3[\s\S]*Q4[\s\S]*END4[\s\S]*WORKING-MEMORY[\s\S]*Target: Turn 3 only/)
   assert.doesNotMatch(calls[0], /Q1|Q5|远/)
-  assert.equal(result.groups[1].inputChars, calls[0].length)
+  assert.ok(result.groups[1].inputChars > calls[0].length, 'inputChars includes system prompt + user prompt total')
   assert.equal(result.groups[1].beforeTokens, items[2].estimatedMainTokens)
   assert.doesNotMatch(result.groups[1].beforeContent, /Q2|Q4|WORKING-MEMORY/)
   b.discard(job.previewId)
@@ -978,7 +978,7 @@ test('partial compaction: server overflow retries once with less context, rechec
   const overflow = { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'limited' } }
   host.adapter.compressionHandler = async options => {
     if (options.messages[1]?.source?.kind !== 'slim-active-compaction') {
-      return { kind: 'text', text: 'MEM-' + options.messages[1].content[0].text.slice(-12) }
+      return { kind: 'text', text: '## Memory\nMEM-' + options.messages[1].content[0].text.slice(-12).trim() }
     }
     calls.push(textOf(options.messages[1]))
     if (calls.length === 1) retractTurn(host, handle.agent.session, 5)
@@ -997,7 +997,7 @@ test('partial compaction: server overflow retries once with less context, rechec
   assert.match(calls[0], /提问-Q5/)
   assert.doesNotMatch(calls[1], /提问-Q5|回答-A5/)
   assert.ok(calls[1].length < calls[0].length)
-  assert.equal(success.groups[0].inputChars, calls[1].length)
+  assert.ok(success.groups[0].inputChars > calls[0].length + calls[1].length, 'inputChars sums total input of all preview calls')
   b.discard(success.previewId)
   const failed = await waitForPreviewDone(b, launch().previewId)
   assert.equal(calls.length, 4, 'no unbounded retry')
@@ -1018,7 +1018,7 @@ test('partial compaction: an unrelated retraction during model resolution remove
       calls.push(textOf(options.messages[1]))
       return { kind: 'text', text: 'TARGET' }
     }
-    return { kind: 'text', text: 'MEMORY-' + (++auto) }
+    return { kind: 'text', text: '## Memory\nMEMORY-' + (++auto) }
   }
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
   t.after(() => handle.dispose())
@@ -1060,7 +1060,7 @@ test('interactive compaction regression (Issue 5.1): retracting Turn 3 mid-gener
       }
       return { kind: 'text', text: `SEG-OUT-${activeSent.length}` }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1112,7 +1112,7 @@ test('interactive compaction regression (Issue 5.2): retraction during store.sav
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'ATOMIC-SEG' }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1168,7 +1168,7 @@ test('interactive compaction regression (Issue 5.3): retracting Turn 2 preserves
       activeIdx += 1
       return { kind: 'text', text: `ACTIVE-SEG-BODY-${activeIdx}` }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1222,7 +1222,7 @@ test('interactive compaction regression (Issue 6.1): deferred round with tool ca
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'DEFERRED-SUMMARY' }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1267,7 +1267,7 @@ test('interactive compaction regression (Round 2 Issue 1A): retracted preview gr
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'SECRET-CANDIDATE-SUMMARY-T2' }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1317,7 +1317,7 @@ test('interactive compaction regression (Round 2 Issue 1B): retracting Turn 3 wh
       activePromptInputs.push(JSON.stringify(options.messages))
       return { kind: 'text', text: 'SHOULD-NOT-BE-CALLED' }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1400,7 +1400,7 @@ test('interactive compaction regression (Round 2 Issue 2): discontinuous active 
         options.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
       })
     }
-    return { kind: 'text', text: `AUTO-MEM-${autoCalls.length}` }
+    return { kind: 'text', text: `## Memory\nAUTO-MEM-${autoCalls.length}` }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1455,7 +1455,7 @@ test('interactive compaction regression (Round 2 Issue 3): retracting unrelated 
     if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
       return { kind: 'text', text: 'TURN-3-INDEPENDENT-SUMMARY' }
     }
-    return { kind: 'text', text: 'AUTO-MEM' }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM' }
   }
 
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
@@ -1628,4 +1628,88 @@ test('interactive compaction ruler click vs drag commit: drag-and-return-to-anch
   assert.equal(returnedClose.hasDragged, true, 'once confirmed, returning near anchorClientX keeps hasDragged=true')
   assert.equal(returnedClose.currentIdx, 33, 'once confirmed, entering anchor tick immediately tracks back to anchorIdx')
   assert.deepEqual(spans(commitDragInteraction([], returnedClose)), [], 'releasing at anchor after confirmed drag restores baseTasks')
+})
+
+test('interactive and non-interactive active /compact persist real durationMs, char totals, and streaming tokens (including overflow retry)', async t => {
+  const dir = tempDir(t, 'dsh-slim-active-stats-')
+  const sessionId = 'session-active-stats'
+  const host = await createInteractiveHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionRetryDelayMs: 0,
+      catchupBackoffMs: 60000,
+    },
+  })
+  t.after(async () => { await host.dispose() })
+
+  let activeCalls = 0
+  host.adapter.compressionHandler = async options => {
+    if (options.messages[1]?.source?.kind === 'slim-active-compaction') {
+      activeCalls += 1
+      await new Promise(resolve => setTimeout(resolve, 25))
+      if (activeCalls === 1) {
+        return {
+          chunks: [
+            { type: 'usage', usage: { inputTokens: 90, outputTokens: 0, cacheReadTokens: 15 } },
+            { type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'overflow' } } },
+          ],
+        }
+      }
+      const text = activeCalls === 2 ? 'INTERACTIVE-SUMMARY-BODY' : 'FULL-SUMMARY-BODY'
+      const inTok = activeCalls === 2 ? 210 : 320
+      const outTok = activeCalls === 2 ? 42 : 55
+      const cacheTok = activeCalls === 2 ? 60 : 80
+      return {
+        chunks: [
+          { type: 'block-start', index: 0, blockType: 'text' },
+          { type: 'text-delta', index: 0, text },
+          { type: 'block-end', index: 0, block: { type: 'text', text } },
+          { type: 'usage', usage: { inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheTok } },
+          { type: 'finish', reason: { kind: 'stop' } },
+        ],
+      }
+    }
+    return { kind: 'text', text: '## Memory\nAUTO-MEM-STATS' }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  const b = host.bridge(sessionId)
+
+  await runTurns(host, handle, sessionId, 2)
+
+  // 1. Interactive preview + commit (triggers 1 overflow retry + 1 success = 2 attempts)
+  const ruler = b.inspect()
+  const job = b.generate({ groups: [{ id: 'g1', itemIds: [ruler.items[0].id] }] })
+  const done = await waitForPreviewDone(b, job.previewId)
+  assert.equal(done.status, 'ready')
+  await b.commit({ previewId: job.previewId, selectedGroupIds: ['g1'] })
+
+  const historySvc = host.ctx.get('slimHistory')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const recAfterInteractive = historySvc.records(sessionId).records.find(r => r.kind === 'active')
+  assert.ok(recAfterInteractive, 'interactive active record must exist')
+  assert.ok(recAfterInteractive.durationMs > 0, `expected non-zero durationMs, got ${recAfterInteractive.durationMs}`)
+  assert.ok(recAfterInteractive.startedAt > 0 && recAfterInteractive.startedAt <= recAfterInteractive.finishedAt)
+  assert.equal(recAfterInteractive.attempts, 2)
+  assert.ok(recAfterInteractive.totalInputChars > recAfterInteractive.inputChars, 'overflow retry must accumulate totalInputChars')
+  assert.equal(recAfterInteractive.totalOutputChars, 'INTERACTIVE-SUMMARY-BODY'.length)
+  assert.equal(recAfterInteractive.inputTokens, 300, '90 (retry) + 210 (success)')
+  assert.equal(recAfterInteractive.outputTokens, 42)
+  assert.equal(recAfterInteractive.cacheReadTokens, 75, '15 (retry) + 60 (success)')
+
+  // 2. Non-interactive full /compact command
+  const compactRes = await host.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
+  assert.equal(compactRes.result.kind, 'success')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const activeRecords = historySvc.records(sessionId).records.filter(r => r.kind === 'active')
+  const recFull = activeRecords.find(r => r.mode === 'full')
+  assert.ok(recFull, 'non-interactive full active record must exist')
+  assert.ok(recFull.durationMs > 0, `expected non-zero durationMs on full /compact, got ${recFull.durationMs}`)
+  assert.equal(recFull.totalInputChars, recFull.inputChars)
+  assert.equal(recFull.totalOutputChars, 'FULL-SUMMARY-BODY'.length)
+  assert.equal(recFull.inputTokens, 320)
+  assert.equal(recFull.outputTokens, 55)
+  assert.equal(recFull.cacheReadTokens, 80)
 })

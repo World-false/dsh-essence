@@ -36,6 +36,17 @@ function harness(session, store, onStream, cfg = {}) {
   ctl.ctx = {llm:{ resolveModelInfo:async () => ({context:{contextWindow:128000}}),
     async *stream(options) {
       const summary = await onStream(options)
+      if (options.tools?.some(t => t.name === 'finish_memory')) {
+        const args = JSON.stringify({ content: summary })
+        const wid = 'mp-w-' + Math.random().toString(36).slice(2, 10)
+        const fid = 'mp-f-' + Math.random().toString(36).slice(2, 10)
+        yield {type:'tool-call-delta',index:0,id:wid,name:'write',argumentsDelta:args}
+        yield {type:'block-end',index:0,block:{type:'tool-call',id:wid,name:'write',arguments:args}}
+        yield {type:'tool-call-delta',index:1,id:fid,name:'finish_memory',argumentsDelta:'{}'}
+        yield {type:'block-end',index:1,block:{type:'tool-call',id:fid,name:'finish_memory',arguments:'{}'}}
+        yield {type:'finish',reason:{kind:'tool-calls'}}
+        return
+      }
       yield {type:'text-delta',index:0,text:summary}
       yield {type:'finish',reason:{kind:'stop'}}
     } }}
@@ -83,7 +94,7 @@ test('cancelling active compaction during save keeps the last committed automati
     if (!canPublish()) return false
     persisted = state
     return true
-  }}, () => 'summary')
+  }}, () => '## Memory\nsummary')
   ctl.detached = new AbortController()
   await maybeStartCatchup(ctl)
   const before = persisted
@@ -134,7 +145,9 @@ test('a long complete memory survives unchanged and the compressor sees only ear
   assert.equal(inputs.length,3)
   assert.ok(inputs.every(o => o.maxTokens === 128000))
   const second = inputs[1].messages[1].content[0].text
-  assert.ok(second.includes('<previous-memory>\n'+large+'\n</previous-memory>'))
+  const secondPrior = inputs[1].messages.map(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('')).join('\n')
+  assert.ok(!second.includes('<previous-memory>'))
+  assert.ok(secondPrior.includes('证据A'.repeat(50)), 'prior read result contains previous memory body')
   assert.match(second,/<conversation-history>[^]*Q1[^]*reply 1[^]*<\/conversation-history>/)
   assert.equal(second.split('Q2').length,2)
   assert.ok(!second.includes('Q3'))
@@ -146,7 +159,8 @@ test('context rejection drops optional dialogue on retry and preserves both memo
   const session = appendOnlySession(turns('PRIOR_INPUT','TARGET_INPUT'))
   const inputs = []
   const ctl = harness(session, {save:async()=>{}}, opts => {
-    inputs.push(opts.messages[1].content[0].text)
+    const prior = (opts.messages[3]?.content ?? []).map(b => b.text ?? '').join('')
+    inputs.push(opts.messages[1].content[0].text + '\n' + prior)
     if (inputs.length === 2) throw Object.assign(Error('overflow'),{code:'CONTEXT_WINDOW_EXCEEDED'})
     return '## 记忆\nverified fact'
   }, {compressionRetries:1,compressionRetryDelayMs:0})
@@ -154,7 +168,7 @@ test('context rejection drops optional dialogue on retry and preserves both memo
   assert.equal(inputs.length,3)
   assert.match(inputs[1],/PRIOR_INPUT/)
   assert.doesNotMatch(inputs[2],/PRIOR_INPUT/)
-  assert.match(inputs[2],/verified fact[^]*TARGET_INPUT[^]*reply 2/)
+  assert.match(inputs[2],/TARGET_INPUT[^]*reply 2[^]*verified fact/)
   assert.equal(ctl.state.memory.coversThroughTurn,2)
 })
 
@@ -180,16 +194,16 @@ test('changed effective projection during a split chunk discards working memory 
     const body = JSON.stringify(opts.messages)
     calls.push(body)
     if (oldCall < 0 && body.includes('RETIRED-STUFF')) {
-      oldCall = calls.length - 1; replace('new visible source'); return 'summary contains RETIRED-STUFF'
+      oldCall = calls.length - 1; replace('new visible source'); return '## Memory\nsummary contains RETIRED-STUFF'
     }
-    return oldCall < 0 ? 'working' : 'new visible memory'
+    return oldCall < 0 ? '## Memory\nworking' : '## Memory\nnew visible memory'
   }, {compressionInputChars:1500})
   await maybeStartCatchup(ctl)
   assert.ok(oldCall >= 0)
   assert.ok(calls.length > oldCall+1, 'immediately rebuilt from the actual new history')
   assert.ok(calls.slice(oldCall+1).every(body => !body.includes('RETIRED-STUFF')))
   assert.ok(calls.slice(oldCall+1).some(body => body.includes('new visible source')))
-  assert.equal(ctl.state.memory.summary,'new visible memory')
+  assert.equal(ctl.state.memory.summary,'## Memory\nnew visible memory')
   assert.ok(saved.every(s => !s.memory?.summary.includes('RETIRED-STUFF')))
   assert.equal(events[1].data.content[0].text,old)
 })
@@ -204,7 +218,7 @@ test('retraction during asynchronous sidecar save fences both rename and publish
     if (!canPublish()) { rejected++; return false }
     published.push(structuredClone(state)); return true
   }}
-  const ctl = harness(s,store,opts => JSON.stringify(opts.messages).includes('OLD-FS') ? 'OLD-FS-summary' : 'fresh summary')
+  const ctl = harness(s,store,opts => JSON.stringify(opts.messages).includes('OLD-FS') ? '## Memory\nOLD-FS-summary' : '## Memory\nfresh summary')
   const worker = maybeStartCatchup(ctl)
   await writing.promise
   replace('fresh source')
@@ -212,7 +226,7 @@ test('retraction during asynchronous sidecar save fences both rename and publish
   release.resolve()
   await worker
   assert.ok(rejected > 0, 'old pending write was fenced')
-  assert.equal(ctl.state.memory.summary, 'fresh summary')
+  assert.equal(ctl.state.memory.summary, '## Memory\nfresh summary')
   assert.ok(published.every(st => !st.memory?.summary.includes('OLD-FS')))
 })
 
@@ -266,7 +280,8 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   host.adapter.compressionHandler = async opts => {
     const input = opts.messages[1].content[0].text
     const turn = Number(input.match(/^## Turn (\d+)$/m)?.[1])
-    inputs.push(input); rounds.push(turn)
+    const prior = (opts.messages[3]?.content ?? []).map(b => b.text ?? '').join('')
+    inputs.push(input + '\n' + prior); rounds.push(turn)
     return {kind:'text',text:'## memory\nverified-' + turn + '/' + inputs.length}
   }
   const ends = []
@@ -303,7 +318,7 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   replace(s2,s2,'edited turn two')
   await durable(3)
   assert.deepEqual(rounds.slice(3),[2,3],'the unchanged first turn did not cost another model call')
-  assert.match(inputs[3],/<previous-memory>\n## memory\nverified-1\/1/)
+  assert.match(inputs[3],/## memory[\s\S]*verified-1\/1/)
   assert.match(inputs[3],/edited turn two/)
   assert.doesNotMatch(inputs[3],/question 3|answer 3/)
   assert.match(inputs[4],/edited turn two/)
@@ -315,7 +330,7 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   await new Promise(resolve => setTimeout(resolve, 40))
   assert.deepEqual(rounds.slice(now),[], 'removing last round must reuse its predecessor; targets ' + rounds.join(',') +
     '; effective ' + captureEffective(session).transcript.closedRounds.map(r=>r.turn).join(',') +
-    '; extras ' + inputs.slice(now).map(s=>s.match(/<previous-memory>([\s\S]*?)<\/previous-memory>/)?.[1]).join('; '))
+    '; extras ' + inputs.slice(now).map(s=>s.length).join('; '))
 
   let prior='edited turn two'
   for (const defect of ['tampered','truncated','missing']) {

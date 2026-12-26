@@ -67,6 +67,13 @@ function recoveryFixture(options = {}) {
       async *stream(request) {
         calls.push(request)
         const kind = outcome(request, calls.length)
+        if (kind === 'stop' && request.tools?.some(t => t.name === 'finish_memory')) {
+          const args = JSON.stringify({ content: '## Memory\nsaved' })
+          yield { type: 'tool-call-delta', index: 0, id: 'fixture-write-' + calls.length, name: 'write', argumentsDelta: args }
+          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'fixture-write-' + calls.length, name: 'write', arguments: args } }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+          return
+        }
         yield { type: 'text-delta', index: 0, text: kind === 'stop' ? '## Memory\nsaved' : 'PARTIAL-SECRET' }
         yield { type: 'finish', reason: { kind, failure: { code: 'NETWORK', message: 'SECRET-ERROR' } } }
       },
@@ -129,7 +136,7 @@ test('a failed later batch preserves prior coverage and restarts from the commit
   await maybeStartCatchup(resumed)
   assert.equal(calls[3].maxTokens, 8192)
   assert.match(promptText(calls[3]), /Batch 1\//)
-  assert.match(promptText(calls[3]), /<previous-memory>\n## Memory\nsaved\n<\/previous-memory>/)
+  assert.match(textOf(calls[3].messages[3]), /## Memory[\s\S]*saved/)
   assert.doesNotMatch(promptText(calls[3]), /PARTIAL-SECRET/)
   assert.equal(resumed.state.memory.coversThroughTurn, 2)
   assert.equal(resumed.state.compression.retry, null)
@@ -312,8 +319,8 @@ test('after a wait timeout, fast turns still get independent serial compression 
 
   assert.equal(compressions.length, 3, 'three normal turns must produce three serial compression calls, not one merged catch-up')
   assert.deepEqual(compressions.map(call => call.rounds), [[1], [2], [3]])
-  assert.match(promptText(compressions[1].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
-  assert.match(promptText(compressions[2].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+  assert.match(textOf(compressions[1].options.messages[3]), /## 记忆[\s\S]*ROUND-1/)
+  assert.match(textOf(compressions[2].options.messages[3]), /## 记忆[\s\S]*ROUND-2/)
 
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
   host.followup(handle.agent, 'QUESTION-4')
@@ -357,12 +364,12 @@ test('after a failed first compression and its retry, already queued later turns
   await host.waitMemory('session-queue-failure-1', memory => memory?.coversThroughTurn === 3)
 
   assert.deepEqual(compressions.map(call => call.rounds), [[1], [1], [1], [2], [3]])
-  assert.match(promptText(compressions[2].options), /<previous-memory>\n\(No previous memory.\)\n<\/previous-memory>/)
+  assert.match(textOf(compressions[2].options.messages[3]), /empty file, 0 lines/)
   assert.equal(promptText(compressions[2].options).includes('## Turn 2'), false)
-  assert.match(promptText(compressions[3].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
+  assert.match(textOf(compressions[3].options.messages[3]), /## 记忆[\s\S]*ROUND-1/)
   assert.match(promptText(compressions[3].options), /## Turn 2/)
   assert.equal(promptText(compressions[3].options).includes('## Turn 1'), false)
-  assert.match(promptText(compressions[4].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+  assert.match(textOf(compressions[4].options.messages[3]), /## 记忆[\s\S]*ROUND-2/)
   assert.match(promptText(compressions[4].options), /## Turn 3/)
 
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
@@ -464,7 +471,7 @@ test('a compression stream ending without a successful finish signal never commi
   await host.waitMemory('session-incomplete-stream-1', memory => memory?.coversThroughTurn === 2)
   assert.deepEqual(compressions.map(roundsIn), [[1], [1], [2]])
   assert.doesNotMatch(promptText(compressions[1]), /PARTIAL-MEMORY-MUST-NOT-COMMIT/)
-  assert.match(promptText(compressions[2]), /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
+  assert.match(textOf(compressions[2].messages[3]), /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-3' })
   host.followup(handle.agent, 'QUESTION-3')
   await handle.agent.whenIdle()

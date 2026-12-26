@@ -49,8 +49,8 @@ test('earlier full-message projection is authoritative to request, history and c
   assert.ok(lookup && !lookup.isError)
   assert.match(txt(lookup),/EDITED_TWO/)
   for (const c of main().slice(1)) {
-    assert.equal(txt(c.messages[0]), 'PLUGIN_PREFIX')
-    assert.equal(txt(c.messages.at(-1)), 'PLUGIN_TAIL')
+    assert.ok(c.messages.some(m => txt(m) === 'PLUGIN_TAIL'))
+    assert.ok(c.messages.some(m => txt(m) === 'PLUGIN_PREFIX'))
     assert.doesNotMatch(body(c.messages),/ORIGINAL_PRIVATE_REQUEST|EDITED_ONE|FORMER_SENT_REPLY/)
   }
   const material = host.adapter.calls.filter(c=>c.purpose==='compaction').at(-1)

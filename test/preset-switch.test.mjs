@@ -80,8 +80,12 @@ async function createPresetHost(t, { root: sharedRoot, sessionRoot } = {}) {
     async *stream(options) {
       this.calls.push(options)
       if (options.purpose === 'compaction') {
-        this.compressionCount += 1
-        yield* textChunks(`## 记忆\nPRESET-MEMORY-${this.compressionCount}`)
+        if (options.tools?.some(t => t.name === 'finish_memory')) {
+          this.compressionCount += 1
+          yield* toolCallChunks([{ id: 'ps-write-' + this.compressionCount, name: 'write', args: { content: `## 记忆\nPRESET-MEMORY-${this.compressionCount}` } }])
+        } else {
+          yield* textChunks(`## 历史摘要\nPRESET-SUMMARY`)
+        }
         return
       }
       if (options.purpose !== undefined) {
@@ -313,7 +317,7 @@ test('blank session created as Standard then switched to slim-standard through t
     assert.match(textOf(call.messages[0]), /read_chat_turn/)
     assert.match(textOf(call.messages[0]), /read_tool_call/)
   }
-  assert.match(textOf(compressions[1].messages[1]), /<previous-memory>\n## 记忆\nPRESET-MEMORY-1\n<\/previous-memory>/)
+  assert.match(textOf(compressions[1].messages[3]), /PRESET-MEMORY-1/)
 
   // DSH itself locks the preset after the first turn starts. The rejected
   // reverse selection must leave the live Slim controller untouched.
@@ -436,7 +440,7 @@ test('after a live switch to Slim, restart with real persistence restores the re
   assert.equal(textOf(request.messages.at(-1)), 'RESTART-SLIM-QUESTION-TWO')
   const compression = host.compressionCalls()[0]
   assert.equal(compression.maxTokens, undefined)
-  assert.match(textOf(compression.messages[1]), /<previous-memory>\n## 记忆\nPRESET-MEMORY-1\n<\/previous-memory>/)
+  assert.match(textOf(compression.messages[3]), /PRESET-MEMORY-1/)
 })
 
 test('a blank session whose Slim selection is appended during setup, before the agent is published, still attaches on creation', async t => {

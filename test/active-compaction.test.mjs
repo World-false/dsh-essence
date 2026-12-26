@@ -36,7 +36,7 @@ test('active /compact: first compaction, continuing turns with read-only backgro
       activeCalls.push({ sys, user })
       return { kind: 'text', text: `## 历史摘要\nACTIVE-SUMMARY-${activeCalls.length}` }
     }
-    autoCalls.push({ sys, user })
+    autoCalls.push({ sys, user, options })
     return { kind: 'text', text: `## 记忆\nAUTO-MEMORY-${autoCalls.length}` }
   }
 
@@ -105,7 +105,8 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.match(autoCalls[2].sys, /Do not rewrite or repeat (?:that summary|them)/)
   assert.match(autoCalls[2].sys, /state what changed and which version applies/)
   assert.match(autoCalls[2].user, /<history-summary>\n## 历史摘要\nACTIVE-SUMMARY-1/)
-  assert.match(autoCalls[2].user, /<previous-memory>\n\(No previous memory.\)/)
+  assert.ok(!autoCalls[2].user.includes('<previous-memory>'))
+  assert.match(textOf(autoCalls[2].options.messages[3]), /empty file, 0 lines/)
   // Fixed historical summary was NOT modified by auto-compression
   assert.equal(store.load(sessionId).compaction.summary, '## 历史摘要\nACTIVE-SUMMARY-1')
   assert.equal(store.load(sessionId).memory.coversThroughTurn, 3)

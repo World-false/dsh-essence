@@ -6,9 +6,10 @@ export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   enableSlimPtc: true,
   enableSlimStandard: true,
   compressionDelayTurns: 0,
+  compressionMode: 'tools',
 })
 
-const SETTING_KEYS = ['enableSlimPtc', 'enableSlimStandard', 'compressionDelayTurns']
+const SETTING_KEYS = ['enableSlimPtc', 'enableSlimStandard', 'compressionDelayTurns', 'compressionMode']
 
 export function normalizeSlimSettings(input = {}) {
   const raw = input && typeof input === 'object' ? input : {}
@@ -18,6 +19,9 @@ export function normalizeSlimSettings(input = {}) {
     compressionDelayTurns: isValidDelay(raw.compressionDelayTurns)
       ? raw.compressionDelayTurns
       : DEFAULT_SLIM_SETTINGS.compressionDelayTurns,
+    compressionMode: isValidCompressionMode(raw.compressionMode)
+      ? raw.compressionMode
+      : DEFAULT_SLIM_SETTINGS.compressionMode,
   }
 }
 
@@ -27,6 +31,10 @@ export function resolveSettingsPath(ctx, config = {}) {
 
 export function isValidDelay(value) {
   return Number.isSafeInteger(value) && value >= 0
+}
+
+export function isValidCompressionMode(value) {
+  return value === 'tools' || value === 'text'
 }
 
 export class SlimSettingsStore {
@@ -80,7 +88,11 @@ export class SlimSettingsStore {
     const next = { ...this.current }
     let changed = false
     for (const key of SETTING_KEYS) {
-      const valid = key === 'compressionDelayTurns' ? isValidDelay(patch[key]) : typeof patch[key] === 'boolean'
+      const valid = key === 'compressionDelayTurns'
+        ? isValidDelay(patch[key])
+        : key === 'compressionMode'
+          ? isValidCompressionMode(patch[key])
+          : typeof patch[key] === 'boolean'
       if (valid && patch[key] !== next[key]) {
         next[key] = patch[key]
         changed = true

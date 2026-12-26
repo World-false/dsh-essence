@@ -3,7 +3,7 @@ name: automatic-compression
 description: "压缩单位分组、会话延迟与失败退避。排查异常轮保留、新会话默认值、多轮延迟、首次请求等待、分段后漏压、超窗或反复重试时读。"
 metadata:
   type: project
-  updated: 2026-12-23
+  updated: 2026-12-25
 ---
 
 # 压缩单位、会话延迟与失败退避
@@ -35,6 +35,15 @@ metadata:
 - 早期 `1b992734` 第 4 轮先发出时只看到第 2 轮记忆，事后却已追到第 4 轮。为避免下一轮暂时看不到刚移出主请求的工具过程，改为允许立即发送，由新轮在构造首次模型请求前等待。
 - 2026-12-17 用户把等待上限从 60 秒调至 5 分钟。`compressionWaitMs=300000` 是等待上限，完成就继续。超时使用上份有效记忆和问答，后台可继续。对同一个卡住的任务不反复等待。取消等待中的新轮不能连带取消上一轮后台任务。
 - `8caf1d50` 第 8 轮约 73 万字符、两批、用时约 74.5 秒，第 9 轮实际等待约 67 秒。不能用结束到发送的间隔推算全部压缩耗时。输入框等待文案只在确实等待时出现。末尾未正常结束的组不会产生等待。
+
+## 自动压缩伪文件编辑循环（2026-12-25 起，工作区未提交）
+
+- 为解决 5 万字记忆每次全量重抄导致的膨胀与浪费，自动压缩给模型维护纯内存伪文件 `/memory.md`（`src/memory-editor.js`）。最终定稿为 **4 个与 DSH 原生同名但无 `file_path` 参数的内存工具**：`read`（零参数一次返回全部当前内存文本，右对齐空格补齐行号 + 单空格 + 原文，无竖线，附「行号不要放进 `old_string`」提示，空文件返回 `(empty file, 0 lines)` 说明，不截断）、`write`（`content` 整份覆写）、`edit`（原生语义：`replace_all` 默认 false 要求唯一匹配、`true` 替换全部、`new_string:""` 删除；空 `old_string` 或与 `new_string` 相同报错）、`finish_memory`（无参数结束）。不碰真实磁盘、不进 `ctx.tools`。主动 `/compact` 保持一次性纯文本输出。
+- **伪造前置 `read` 上下文**：每个批次初始请求消息固定为 `[system, user, 伪造 assistant(tool-call read {}), 伪造 tool(当前记忆全文行号结果)]`（ID 按批次唯一配对，`source` 符合宿主 `dsh-llm` 格式）；`tools` 模式的 `buildCompressionUserPrompt` 不传 `previousMemory`、无 `<previous-memory>` 段（注意：`text` 模式和 `buildActiveCompactionUserPrompt` 的 `<previous-memory>` 以及 `escapeMaterial` 的同名标签转义仍保留，字面标签不是 `&lt;`）。多批次下一批伪造的 `read` 结果来自上一批修改后的最新 `workingMemory`。
+- **轮次与防呆**：不设固定轮次上限（已删除 `MEMORY_EDIT_MAX_ROUNDS` 和纯文本兜底）。模型一轮内工具按顺序对最新内存字符串执行：若前面已有工具报错再调 `finish_memory`，不结束本批而是回传明确错误要求先修复失败项；前面全部成功且文件非空时调 `finish_memory` 才停止后续写入并补发 `Skipped` 配对结果。只有本轮无工具错误、未超字数上限且文件非空时，调了 `finish_memory` 或至少成功 1 处 `edit`/`write` 才会结束本批。只调 `read` 不算完成会继续加轮；任一工具报错则保留成功修改、把全部配对结果回传后自动加一轮只修失败项。绝不从模型纯文本覆盖记忆：纯文本回复只追加 user nudge 提醒改用工具（无有效纯文本如仅输出 reasoning 时不追加 `content: []` 空助手消息，末尾已是提醒消息则合并）；连续 3 轮纯文本或连续 10 轮无有效进展（超上限、文件为空、纯报错或纯读取都不清零无进展计数）抛错走失败重试并保留旧记忆。已有两行空记忆（`## Memory\nNothing to retain.`）时不清空成空串，连续空记忆轮次可直接调 `finish_memory` 结束；文件确实为空时调 `finish_memory`（或被 `edit` 删空）在循环内返回错误/提醒让模型用 `write` 补写，不直接整次判失败。`collectMemoryStream` 只放行 `stop` 和 `tool-calls` 两种结束原因。提示词明确要求「不要只加不减」，已写进项目文档的长篇静态资料用 `edit` 换成带路径的短指针。
+- 测试适配注意：共享假适配器 `test/helpers/host.mjs` 会把带记忆工具请求返回的纯文本桩包装成 `write`+`finish_memory` 工具调用（`rawText:true` 可跳过包装以测试纯文本拒绝）；`test/compression-groups.test.mjs` 里原先按旧 `<previous-memory>`/纯文本协议写的两处模拟器也已适配新协议（读伪造 `read` 结果 `messages[3]`、返回 `write` 工具块），全套 204 个单元测试通过。
+- **记忆压缩模式设置 `compressionMode`（2026-12-25 追加，工作区未提交）**：`src/settings.js` 新增 `compressionMode`，合法值为 `'tools'`（默认）和 `'text'`，非法值拒绝/回退默认。`src/client.js` 设置页「自动压缩策略」卡片首行用下拉框切换（中英文案 `settings.mode*`），全局即时生效：`compressOnce` 每次 attempt 开头实时读 `ctx.get('slimSettings')?.get().compressionMode`，下一次自动压缩即用新模式，旧会话无需重开。`text` 模式走旧版直接输出：只发 `[system, user]` 两条消息（无伪造 `read`）、`buildCompressionUserPrompt({ mode:'text', previousMemory })` 恢复 `<previous-memory>` 段和原版 Task 文案、`buildCompressionSystemPrompt('text')` 用原版 `## Output`（`OUTPUT_RULES` 禁工具 + `## Memory` 开头输出全文）、请求不传 `tools`、用 `collectStreamText(stream, signal, usageOut)` 收纯文本提交；`tools` 模式走上面的伪文件循环。两种模式都共用 `ctl.mutate` 提交、校验、`maxMemoryChars` 限制和累计总输入/输出统计；主动 `/compact` 完全不受 `compressionMode` 影响。切换模式不会把 `text` 记忆存成另一字段，共用 `state.memory.summary` 无缝衔接。当时全套单测 **205/205 通过**（`test/memory-editor.test.mjs` 新增运行中来回切换测试，`settings-and-delay.test.mjs` 补 `compressionMode` 的 `deepEqual` 字段与非法值校验）。四预设集成与原生 SDK 集成（12/12，SDK 0.3.0-rc.4）均通过。
+- 压缩记录新增 `totalInputChars`（每次实际发给模型的完整消息字符 + 工具定义字符逐次累加）、`totalOutputChars`（模型所有轮次输出文本 + 工具参数累计字符）、`inputTokens`/`outputTokens`/`cacheReadTokens`（取流里 `usage` 累计）。保留旧 `inputChars`（新增材料字符）和 `outputChars`（最终记忆字符）以兼容旧字段和 `memoryChars`；压缩页 `client.js` 优先显示 `totalInputChars`/`totalOutputChars`。主动压缩预览的 `group.inputChars` 改为累加各次实际请求的 system+user 消息总字符，非交互 `/compact` 记 system+user 消息字符。
 
 ## 失败要有边界
 

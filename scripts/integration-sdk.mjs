@@ -81,7 +81,7 @@ const fakeIndex = [
   "        yield* chunksFor('## Historical Summary\\nSDK-ACTIVE-' + sid + '-' + count)",
   '        return',
   '      }',
-  "      yield* chunksFor('## Memory\\nSDK-MEMORY-' + sid + '-' + count)",
+  "      yield* toolChunks('sdk-mem-write-' + sid + '-' + count, 'write', { content: '## Memory\\nSDK-MEMORY-' + sid + '-' + count })",
   '      return',
   '    }',
   '    if (options.purpose !== undefined) {',

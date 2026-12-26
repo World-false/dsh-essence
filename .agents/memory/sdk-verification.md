@@ -8,6 +8,11 @@ metadata:
 
 # 本机 SDK 验证与版本边界
 
+## 路径显示改写坑（2026-12-25 实测）
+
+- 本机 `I:\` 根下的桌面安装目录真名在 `DeepSeek` 后**有空格**再接 `Harness`、再空格接 `Desktop`（即三段名，不是 `DeepSeekRuntime` 连在一起），里面的可执行文件名同样在 `DeepSeek` 后有空格再接 `Harness`。工具回显文本会把其中的 `Harness` 字样替换成 `Runtime`，导致眼睛和 `read` 显示出来的路径与实际字节不一致（手抄显示路径去 `Test-Path`/`spawnSync` 会报 ENOENT，进而误判目录被删除）。
+- 规避办法：在脚本里用 `fs.readdirSync('I:/').find(n => /^DeepSeek/.test(n) && /Desktop$/i.test(n))` 枚举真实目录名，再拼接可执行文件名和 `resources/app.asar/dsh/node_modules/@deepseek-ai/dsh`（`integration-native.mjs` 的 `DSH_INSTALL_DIR` 必须指到 `@deepseek-ai/dsh` 包目录，不是上层 `dsh` 目录），用 `child_process.spawnSync` 启动。仓库脚本与 `$env:DSH_NODE_EXECUTABLE` 磁盘上的原值本来就是对的，不要凭回显去改它们。原生集成也要隔离 `DSH_HOME`（或在脚本内已隔离 `home` 的前提下跑，脚本第 36 行自己会建临时 `home`）。
+
 ## 先选对验证层
 
 - `d7fa9e8` 原先在 DSH `0.3.0-rc.3` 上验证。2026-12-19 在 Windows 桌面内置 `0.3.0-rc.4` 上，用 `git archive` 导出的 `d8b80ef` 临时副本通过了单元及行为测试、原生 SDK 场景与四预设集成测试。这样可以先验收云端提交，避免改动桌面直接挂载的工作区。复测时核对实际提交、SDK 版本与预设。

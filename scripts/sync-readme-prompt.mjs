@@ -21,8 +21,14 @@ const previousMemory = '…Working memory through turn 31…'
 const records = '…第 32 轮的用户输入与失败记录、第 33 轮的修正进度、第 34 轮的工具调用、结果与最终回复…'
 const activeRecords = '…第 32 轮的用户输入、工具调用和结果、进度与已发送回复…'
 const automatic = buildCompressionUserPrompt({
+  historySummary, history, records,
+  startTurn: 32, endTurn: 34, batchIndex: 1, batchCount: 1,
+  mode: 'tools',
+})
+const automaticText = buildCompressionUserPrompt({
   historySummary, history, previousMemory, records,
   startTurn: 32, endTurn: 34, batchIndex: 1, batchCount: 1,
+  mode: 'text',
 })
 const active = buildActiveCompactionUserPrompt({
   previousCompaction: { summary: historySummary, coversThroughTurn: 30 },
@@ -41,9 +47,12 @@ const partial = buildActiveCompactionUserPrompt({
   ].map(formatActiveContextBlock).join(''),
 })
 const section = [
-  start, '', '#### 每轮自动压缩', '', '```text', buildCompressionSystemPrompt(), '```', '',
-  '示例中，第 1～30 轮已主动压缩，第 31 轮有自动记忆，正在处理第 32～34 轮（第 32 轮出错、第 33 轮继续修正、第 34 轮正常结束）。', '',
+  start, '', '#### 每轮自动压缩（默认：工具编辑 `tools`）', '', '```text', buildCompressionSystemPrompt('tools'), '```', '',
+  '示例中，第 1～30 轮已主动压缩，第 31 轮有自动记忆，正在处理第 32～34 轮（第 32 轮出错、第 33 轮继续修正、第 34 轮正常结束）。工具编辑模式下旧记忆通过紧随 user 消息的伪造 `read` 工具结果（带行号全文）提供，不在 user 消息里重复。', '',
   '```text', automatic, '```', '',
+  '#### 每轮自动压缩（`text`：直接输出，旧版模式）', '', '旧记忆放在 `<previous-memory>` 中，不附带工具定义，模型一次性返回整份记忆文本：', '',
+  '```text', buildCompressionSystemPrompt('text'), '```', '',
+  '```text', automaticText, '```', '',
   '#### 分段主动压缩', '', '```text', buildActiveCompactionSystemPrompt('range'), '```', '',
   '下面只压缩第 2～4 轮。第 1 轮帮助识别第二个方案，第 5 轮和自动记忆只提供背景。', '',
   '```text', partial, '```', '',

@@ -120,6 +120,7 @@ test('an already duplicated sidecar is collapsed at read time without rewriting 
   const sessionRoot = join(root, 'sessions')
   const config = { storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 1, catchupBackoffMs: 60000 }
   let host = await createHost({ slimConfig: config, sessionRoot })
+  host.adapter.compressionHandler = () => ({ kind: 'text', text: '## 记忆\n真实记忆第一段内容。' })
   let handle = await host.ctx.agents.create({ sessionId: 'dup-read', agentOptions: { provider: 'fake', model: 'fake-1' } })
   host.adapter.pending.push({ kind: 'text', text: '读回前的回答。' })
   host.followup(handle.agent, '读回前的问题。')
@@ -196,9 +197,10 @@ test('a duplicated whole-summary model output is collapsed before commit and doe
   await handle.agent.whenIdle()
   await waitFor(() => compressions.length === 2)
   await waitFor(() => store.load('dup-commit')?.memory?.summary?.includes('SECOND-MEMORY-BODY'))
-  const secondInput = textOf(compressions[1].messages[1])
+  const secondInput = textOf(compressions[1].messages[3])
+  assert.ok(!textOf(compressions[1].messages[1]).includes('<previous-memory>'))
   assert.equal((secondInput.match(/FIRST-MEMORY-BODY/g) ?? []).length, 1, 'the next compression reads the committed single copy only')
-  assert.match(secondInput, /<previous-memory>\n## 记忆\nFIRST-MEMORY-BODY/)
+  assert.match(secondInput, /## 记忆[\s\S]*FIRST-MEMORY-BODY/)
   const secondStored = store.load('dup-commit')
   assert.equal((secondStored.memory.summary.match(/SECOND-MEMORY-BODY/g) ?? []).length, 1)
 

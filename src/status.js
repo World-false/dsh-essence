@@ -109,6 +109,8 @@ export function apply(ctx) {
             return { ok: true, value: history.overview(sessionId) }
           case 'compressionCurrent':
             return { ok: true, value: history.current(sessionId) }
+          case 'compressionContext':
+            return { ok: true, value: history.context(sessionId) }
           case 'compressionRecords':
             return { ok: true, value: history.records(sessionId) }
           case 'compressionSummary': {

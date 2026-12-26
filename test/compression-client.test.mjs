@@ -462,3 +462,113 @@ test('conversation dock FailureNotice shows once on final auto-compression failu
   assert.match(textOf(tree), /第 2～4 轮自动压缩失败/)
   assert.match(textOf(tree), /覆盖至第 1 轮/)
 })
+
+test('expanded record details show token counts when present and hide them when null', async () => {
+  const data = dataset([
+    record(2, { inputTokens: 1200, outputTokens: 340, cacheReadTokens: 800 }),
+    record(1, { inputTokens: null, outputTokens: null, cacheReadTokens: null }),
+  ])
+  const view = mountCompressionView(method => ok(method === 'compressionSummary' ? { summary: 'BODY' } : data[method]))
+  await view.settle()
+
+  const detailEntries = () => view.nodes()
+    .filter(node => node.props && typeof node.props.label === 'string' && typeof node.props.value === 'string')
+    .map(node => `${node.props.label} ${node.props.value}`)
+    .join(' | ')
+
+  await view.click('展开第 2 轮压缩记录')
+  const expanded2 = detailEntries()
+  assert.match(expanded2, /输入 token 1,200/)
+  assert.match(expanded2, /输出 token 340/)
+  assert.match(expanded2, /缓存读取 token 800/)
+
+  await view.click('收起第 2 轮压缩记录')
+  await view.click('展开第 1 轮压缩记录')
+  const expanded1 = detailEntries()
+  assert.doesNotMatch(expanded1, /输入 token/)
+  assert.doesNotMatch(expanded1, /输出 token/)
+  assert.doesNotMatch(expanded1, /缓存读取 token/)
+})
+
+test('compression view loads compressionContext only on tab switch, supports filtering, refresh, and cold session hint', async () => {
+  let data = dataset([record(1)])
+  let contextData = {
+    live: true,
+    mode: 'standard',
+    presetLabel: 'Essence-标准',
+    compressionDelayTurns: 1,
+    header: { systemCount: 1, rulesCount: 1, catalogsCount: 1, runtimeCount: 1, totalChars: 500, estimatedTokens: 200 },
+    counts: { activeCompaction: 1, autoMemory: 1, slimRound: 1, archiveNotice: 0, deferredRound: 1 },
+    totals: { modifiedChars: 300, modifiedEstimatedTokens: 120, deferredChars: 900, deferredEstimatedTokens: 350, historyChars: 1200, historyEstimatedTokens: 470 },
+    revision: 'ctx-rev-1',
+    items: [
+      { kind: 'active-compaction', segmentId: 'seg-1', mode: 'partial', generation: 1, startTurn: 1, endTurn: 1, endSeq: 10, chars: 80, estimatedTokens: 30, text: '[Slim 历史摘要 · 已替代第 1 轮原始问答]\nACTIVE-TEXT' },
+      { kind: 'slim-round', turn: 2, endSeq: 20, endReason: 'completed', incomplete: false, toolCallCount: 2, messageCount: 2, chars: 120, estimatedTokens: 50, preview: 'Q2 preview line', text: '[第 2 轮 · 工具调用 2 次]\nQ2 full' },
+      { kind: 'auto-memory', coversThroughTurn: 2, coversThroughSeq: 20, chars: 100, estimatedTokens: 40, text: '[Slim 补充记忆 · 更新至第 2 轮]\nMEM-TEXT' },
+      { kind: 'deferred-round', turn: 3, endSeq: 30, reason: 'delay-protect', endReason: 'completed', incomplete: false, messageCount: 4, toolCallCount: 3, toolMessageCount: 3, totalChars: 900, estimatedTokens: 350, preview: 'DEFERRED-Q3-PREVIEW' },
+    ],
+  }
+  let contextCalls = 0
+  const view = mountCompressionView(method => {
+    if (method === 'compressionContext') {
+      contextCalls += 1
+      return ok(contextData)
+    }
+    return ok(data[method])
+  })
+
+  await view.settle()
+  assert.equal(contextCalls, 0, 'default tab must NOT request compressionContext')
+  assert.deepEqual(view.calls, ['compressionOverview', 'compressionRecords', 'compressionCurrent'])
+
+  // Switch to "发送上下文" tab -> fetches on demand
+  const contextTab = view.nodes().find(node => node.props?.role === 'tab' && textOf(node) === '发送上下文')
+  assert.ok(contextTab)
+  contextTab.props.onClick()
+  await view.settle()
+  assert.equal(contextCalls, 1)
+
+  // Default filter = "仅插件修改/注入" (active summary + auto memory expanded, slim collapsed, deferred hidden)
+  const modifiedText = view.text()
+  assert.match(modifiedText, /Essence-标准/)
+  assert.match(modifiedText, /延迟保留 1 轮/)
+  assert.match(modifiedText, /ACTIVE-TEXT/)
+  assert.match(modifiedText, /MEM-TEXT/)
+  assert.match(modifiedText, /Q2 preview line/)
+  assert.doesNotMatch(modifiedText, /Q2 full/)
+  assert.doesNotMatch(modifiedText, /DEFERRED-Q3-PREVIEW/)
+
+  // Switch filter to "全部时间线（含延迟保留轮）"
+  const allBtn = view.nodes().find(node => node.props?.className === 'slim-ctx-filter-btn' && /全部时间线/.test(textOf(node)))
+  assert.ok(allBtn)
+  allBtn.props.onClick()
+  await view.settle()
+  assert.match(view.text(), /DEFERRED-Q3-PREVIEW/)
+  assert.match(view.text(), /延迟保护/)
+
+  // Manual refresh triggers a new compressionContext fetch
+  await view.click('刷新发送上下文')
+  assert.equal(contextCalls, 2)
+
+  // Overview revision update while on context tab triggers automatic sync
+  data = dataset([record(2), record(1)])
+  await view.poll()
+  assert.equal(contextCalls, 3)
+
+  // Cold session view shows clear non-live hint
+  contextData = {
+    live: false,
+    mode: null,
+    presetLabel: null,
+    compressionDelayTurns: null,
+    header: null,
+    counts: { activeCompaction: 1, autoMemory: 0, slimRound: 0, archiveNotice: 0, deferredRound: 0 },
+    totals: { modifiedChars: 50, modifiedEstimatedTokens: 20, deferredChars: 0, deferredEstimatedTokens: 0, historyChars: 50, historyEstimatedTokens: 20 },
+    items: [],
+    revision: 'cold-rev',
+  }
+  await view.click('刷新发送上下文')
+  const emptyTitles = view.nodes().filter(node => node.props && typeof node.props.title === 'string').map(node => node.props.title)
+  assert.ok(emptyTitles.includes('会话未在运行，无法读取实时发送顺序'), `titles=${emptyTitles}`)
+  assert.match(view.text(), /已保存并校验/)
+})

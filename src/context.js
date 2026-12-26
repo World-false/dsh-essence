@@ -14,7 +14,6 @@ import {
   unitHasUncoveredRounds,
   visibleBlocks,
 } from './events.js'
-import { expandStoredText } from './describe.js'
 import { COMPACTION_CLOSE_TAG, COMPACTION_OPEN_TAG, isEmptyMemory, MEMORY_CLOSE_TAG, MEMORY_OPEN_TAG } from './prompts.js'
 import { compactedSeqSet, fullCompactionAnchor, getCompactionSegments, isRoundCompacted } from './controller.js'
 
@@ -98,47 +97,10 @@ function historyInfo(round) {
   return { finalSeq: finalEvent?.seq, toolCalls, interimReports, overflow, userCount: 0 }
 }
 
-// A loaded skill is the one historical tool output Slim keeps available in
-// full. Discover it from authorized operations only. Never scan raw log-only
-// skill events, nor re-read paths mentioned by tools. Deduplicate by name using
-// the latest effective load up to `limit` (keeping intra-turn prefix stable).
-function retainedSkills(closed, entries, limit = entries.length) {
-  const at = new Map()
-  for (const round of closed) {
-    for (const op of round.operations.records) {
-      if (op.name !== 'skill' || op.status !== 'ok' || !op.resultEvent) continue
-      const name = op.arguments?.name
-      if (typeof name !== 'string' || !name.trim()) continue
-      let root = op
-      const seen = new Set()
-      while (root.parent && !seen.has(root)) { seen.add(root); root = root.parent }
-      if (root.kind !== 'direct' || !root.resultEvent) continue
-      const seq = root.resultEvent.seq
-      const content = op.kind === 'direct' ? op.resultEvent.data.message?.content : op.resultEvent.data.content
-      if (!content?.length) continue
-      const list = at.get(seq) ?? []
-      list.push({ name, content, seq })
-      at.set(seq, list)
-    }
-  }
-  // Latest means latest in the effective input, not highest append seq. Keep
-  // slash invocations as native messages instead of duplicating their bodies.
-  const latest = new Map()
-  for (let i = 0; i < limit; i++) {
-    const { seq, message } = entries[i]
-    for (const skill of at.get(seq) ?? []) {
-      latest.delete(skill.name)
-      latest.set(skill.name, skill)
-    }
-    if (message.source?.kind === 'skill-invocation') latest.delete(message.source.name)
-  }
-  const output = []
-  for (const { name, content, seq } of latest.values()) {
-    const body = expandStoredText(content)
-    if (!body.trim()) continue
-    output.push(note('loaded-skill', 'slim:skill:' + seq + ':' + name, '[Slim 已加载技能：' + name + ']\n' + body))
-  }
-  return output
+// dsh-rewind replaces a withdrawn user prompt in place with this placeholder.
+// It is neither a real question nor a useful instruction for the model.
+function isRewindPlaceholder(message) {
+  return message?.role === 'user' && message.source?.kind === 'dsh-rewind' && textOf(message).trim() === '(empty message)'
 }
 
 function unfinished(round, hasReply) {
@@ -280,6 +242,9 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDefer
   if (round.endSeq <= archiveThrough && !isRoundCompacted(state, round.endSeq)) {
     return []
   }
+  const firstAssistant = entries.findIndex(entry => entry.message.role === 'assistant')
+  const initialContextEnd = firstAssistant >= 0 ? firstAssistant : entries.length
+  const effectiveDeferred = isDeferred && !isRoundCompacted(state, round.endSeq)
   let lastIdx = -1
   entries.forEach((entry, i) => {
     if (entry.turn === round.turn && (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool')) {
@@ -290,10 +255,11 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDefer
   entries.forEach((entry, i) => {
     if (entry.turn !== round.turn) return
     const { message } = entry
-    if (isTimeContext(message) || isAgentInstructions(message) || isSkillCatalog(message) || isRuntimeContext(message)) return
+    if (isTimeContext(message) || isRuntimeContext(message) || isRewindPlaceholder(message)) return
+    const keepStructured = effectiveDeferred && !roundInfo.overflow && i >= initialContextEnd && (isAgentInstructions(message) || isSkillCatalog(message))
     const realUser = isRealUserMessage(message)
-    if (!realUser && message.role !== 'assistant' && message.role !== 'tool') return
-    if (isDeferred && !roundInfo.overflow) {
+    if (!keepStructured && !realUser && message.role !== 'assistant' && message.role !== 'tool') return
+    if (effectiveDeferred && !roundInfo.overflow) {
       out.push(message)
     } else {
       appendDialogue(out, entry, round, roundInfo, 'main', mode)
@@ -347,7 +313,33 @@ export function deferredRoundSeqs(closedRounds, state) {
  * the last round it covers (`memory.coversThroughSeq`), before any newer
  * uncovered, delayed, or pending closed rounds.
  */
-export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
+function messageContentChars(message) {
+  let total = 0
+  for (const block of message?.content ?? []) {
+    if (!block) continue
+    if (block.type === 'text' || block.type === 'reasoning') total += (block.text ?? '').length
+    else if (block.type === 'tool-call') total += (block.name ?? '').length + (block.arguments ?? '').length
+    else if (block.type === 'tool-addition') total += (block.toolName ?? '').length
+    else if (block.type === 'file') total += (block.attachment?.name ?? '').length
+  }
+  return total
+}
+
+function roundFirstUserPreview(round, maxChars = 120) {
+  for (const event of round?.events ?? []) {
+    if (event?.type !== 'user/message') continue
+    const msg = event.data?.message ?? event.data
+    if (!isRealUserMessage(msg) || isRewindPlaceholder(msg)) continue
+    const blocks = msg.content ?? []
+    const text = blocks.filter(b => b.type === 'text' && b.text).map(b => b.text).join(' ').replace(/\s+/g, ' ').trim()
+    if (text) return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text
+    if (blocks.length > 0) return '[非文本输入]'
+  }
+  return ''
+}
+
+function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMessagesTokens = null }) {
+  const collectContext = typeof estimateMessagesTokens === 'function'
   const { entries, transcript: { closedRounds: closed, byTurn, openRound } } = view
   const info = new Map(closed.map(r => [r.turn, historyInfo(r)]))
   const segments = getCompactionSegments(state, view.transcript)
@@ -387,12 +379,16 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   }
 
   const last = new Map()
-  let firstDialogueIndex = entries.length
+  let initialContextEnd = entries.length
   let boundary = entries.length
-  let openStep2Index = entries.length
+  let openStep1End = entries.length
   entries.forEach((entry, i) => {
-    if (firstDialogueIndex === entries.length && (isRealUserMessage(entry.message) || entry.message.role === 'assistant' || entry.message.role === 'tool')) {
-      firstDialogueIndex = i
+    // Initial pre-step context ends at the first model reply (first assistant
+    // message). Baseline rules and the initial skill catalog are injected before
+    // the first model call; subdirectory rules only arrive after tool calls, so
+    // they always fall at or after the first assistant message.
+    if (initialContextEnd === entries.length && entry.message.role === 'assistant') {
+      initialContextEnd = i
     }
     const r = byTurn.get(entry.turn)
     if (r?.closed) {
@@ -400,30 +396,102 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
     }
     if (entry.turn !== undefined && entry.turn === openRound?.turn) {
       if (boundary === entries.length) boundary = i
-      if (openStep2Index === entries.length && (entry.message.role === 'assistant' || entry.message.role === 'tool')) {
-        openStep2Index = i
+      if (openStep1End === entries.length && (entry.message.role === 'assistant' || entry.message.role === 'tool')) {
+        openStep1End = i
       }
     }
   })
 
   let latestRuntime = null
-  for (let i = 0; i < openStep2Index; i++) {
+  for (let i = 0; i < openStep1End; i++) {
     if (isRuntimeContext(entries[i].message)) latestRuntime = entries[i].message
   }
 
-  const leading = []
+  const systemMessages = []
   const rules = []
   const catalogs = []
+  const pendingTail = collectContext ? compressionUnits(closed).pending : null
+  const pendingSeqs = new Set(pendingTail?.roundEndSeqs ?? [])
   const deferred = deferredRoundSeqs(closed, state)
   const eligibleClosed = deferred.size ? closed.filter(r => !deferred.has(r.endSeq)) : closed
-  const loadedSkills = retainedSkills(eligibleClosed, entries, openStep2Index)
   const history = []
+  const contextItems = collectContext ? [] : null
+  let activeGroup = null
+  const flushGroup = () => {
+    if (!collectContext || !activeGroup) return
+    const g = activeGroup
+    activeGroup = null
+    if (g.kind === 'deferred-round') {
+      contextItems.push({
+        kind: 'deferred-round',
+        turn: g.turn,
+        endSeq: g.endSeq,
+        reason: pendingSeqs.has(g.endSeq) ? 'pending-abnormal' : 'delay-protect',
+        endReason: g.endReason,
+        incomplete: g.incomplete,
+        messageCount: g.messages.length,
+        toolCallCount: g.toolCallCount,
+        toolMessageCount: g.messages.filter(m => m.role === 'tool').length,
+        totalChars: g.messages.reduce((sum, m) => sum + messageContentChars(m), 0),
+        estimatedTokens: estimateMessagesTokens(g.messages),
+        preview: g.preview,
+      })
+    } else {
+      const joined = g.messages.map(m => textOf(m)).join('\n\n')
+      contextItems.push({
+        kind: 'slim-round',
+        turn: g.turn,
+        endSeq: g.endSeq,
+        endReason: g.endReason,
+        incomplete: g.incomplete,
+        toolCallCount: g.toolCallCount,
+        interimReports: g.interimReports,
+        messageCount: g.messages.length,
+        chars: joined.length,
+        estimatedTokens: estimateMessagesTokens(g.messages),
+        preview: g.preview,
+        text: joined,
+      })
+    }
+  }
+  const pushGroupMessage = (kind, round, roundInfo, message) => {
+    if (!collectContext) return
+    if (!activeGroup || activeGroup.kind !== kind || activeGroup.endSeq !== round.endSeq) {
+      flushGroup()
+      activeGroup = {
+        kind,
+        turn: round.turn,
+        endSeq: round.endSeq,
+        endReason: round.endReason?.kind ?? null,
+        incomplete: round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined,
+        toolCallCount: roundInfo.toolCalls,
+        interimReports: roundInfo.interimReports,
+        preview: roundFirstUserPreview(round),
+        messages: [],
+      }
+    }
+    activeGroup.messages.push(message)
+  }
   const memory = memoryMessage(state?.memory, sessionId, eligibleClosed, fullCompactionThrough, compactedSeqs)
   const memoryThrough = memory ? state.memory.coversThroughSeq : null
   let memoryInserted = false
+  const emitMemoryItem = () => {
+    if (!collectContext || !memory) return
+    flushGroup()
+    const memText = textOf(memory)
+    contextItems.push({
+      kind: 'auto-memory',
+      coversThroughTurn: state.memory?.coversThroughTurn ?? null,
+      coversThroughSeq: state.memory?.coversThroughSeq ?? null,
+      chars: memText.length,
+      estimatedTokens: estimateMessagesTokens([memory]),
+      text: memText,
+    })
+  }
   const emitMemoryBefore = (shouldInsert) => {
     if (memory && !memoryInserted && shouldInsert) {
       history.push(memory)
+      emitMemoryItem()
       memoryInserted = true
     }
   }
@@ -433,30 +501,44 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     const { seq, message, turn } = entry
-    if (isTimeContext(message)) continue
+    if (isTimeContext(message) || isRewindPlaceholder(message)) continue
+    if (message.role === 'system' && i < initialContextEnd) { systemMessages.push(message); continue }
 
-    // Turn-start structured context (before open turn's first assistant/tool
-    // message) is placed into its canonical layer. Mid-turn updates at or after
-    // openStep2Index stay appended in the open turn to preserve intra-turn prefix cache.
-    if (i < openStep2Index) {
+    // Only initial baseline rules and the initial skill catalog stay in the
+    // stable header. Later rule updates, subdirectory AGENTS.md injections and
+    // catalog updates follow their round's lifecycle (native in open/deferred
+    // rounds, omitted once the round is slimmed, compacted or archived).
+    if (i < initialContextEnd && !isRealUserMessage(message) && message.role !== 'assistant' && message.role !== 'tool') {
       if (isAgentInstructions(message)) { rules.push(message); continue }
       if (isSkillCatalog(message)) { catalogs.push(message); continue }
-      if (isRuntimeContext(message)) continue
     }
-
-    if (i < firstDialogueIndex) {
-      leading.push(message)
+    // Runtime context: keep only the latest snapshot in the header (tracked up
+    // to open turn's first model step); keep mid-step updates in the open turn;
+    // never duplicate closed-turn snapshots elsewhere.
+    if (isRuntimeContext(message)) {
+      if (i < openStep1End) continue
+      if (i >= boundary) live.push(message)
       continue
     }
 
     const round = byTurn.get(turn)
     const roundInfo = info.get(turn)
     const realUser = isRealUserMessage(message)
+    const isRoundStructured = isAgentInstructions(message) || isSkillCatalog(message)
 
     if (i < boundary) {
-      if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
+      if (isRoundStructured) {
+        if (round && !segmentBySeq.has(round.endSeq) && !archivedSeqSet.has(round.endSeq)
+          && deferred.has(round.endSeq) && !roundInfo?.overflow) {
+          const pos = round.endSeq
+          emitMemoryBefore(memoryThrough !== null && Number.isInteger(pos) && pos > memoryThrough)
+          history.push(message)
+          pushGroupMessage('deferred-round', round, roundInfo, message)
+        }
+      } else if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
         const pos = round?.endSeq ?? entry.originSeq ?? entry.seq
         emitMemoryBefore(memoryThrough !== null && Number.isInteger(pos) && pos > memoryThrough)
+        if (collectContext) flushGroup()
         history.push(message) // native system updates, developer messages, skill-invocations and plugin context
       } else if (!round) {
         // A closed empty/cancelled turn is not a conversation.
@@ -468,6 +550,23 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
           if (msg) {
             emitMemoryBefore(memoryThrough !== null && seg.endSeq > memoryThrough)
             history.push(msg)
+            if (collectContext) {
+              flushGroup()
+              const msgText = textOf(msg)
+              contextItems.push({
+                kind: 'active-compaction',
+                segmentId: seg.id ?? null,
+                mode: seg.mode === 'full' ? 'full' : 'partial',
+                generation: seg.generation ?? 1,
+                startTurn: Number.isInteger(seg.startTurn) ? seg.startTurn : 1,
+                endTurn: Number.isInteger(seg.endTurn) ? seg.endTurn : seg.coversThroughTurn,
+                startSeq: seg.startSeq ?? null,
+                endSeq: seg.endSeq ?? seg.coversThroughSeq,
+                chars: msgText.length,
+                estimatedTokens: estimateMessagesTokens([msg]),
+                text: msgText,
+              })
+            }
           }
         }
       } else if (archivedSeqSet.has(round.endSeq)) {
@@ -476,21 +575,48 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
           run.emitted = true
           emitMemoryBefore(memoryThrough !== null && run.rounds[0].endSeq > memoryThrough)
           const first = run.rounds[0].turn, tail = run.rounds.at(-1).turn
-          history.push(note('archive-notice', 'slim:archive:' + run.rounds.at(-1).endSeq,
-            '[Slim 历史归档]\n较早的 ' + run.rounds.length + ' 个' + (run.rounds.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。'))
+          const noticeMsg = note('archive-notice', 'slim:archive:' + run.rounds.at(-1).endSeq,
+            '[Slim 历史归档]\n较早的 ' + run.rounds.length + ' 个' + (run.rounds.every(r => r.endReason?.kind === 'completed') ? '已完成' : '已结束') + '轮次（第 ' + first + (first === tail ? '' : '–' + tail) + ' 轮）已移出逐字问答区。原始日志没有被删除；可用 read_chat_turn({turn:轮次号}) 回查仍有效的记录。')
+          history.push(noticeMsg)
+          if (collectContext) {
+            flushGroup()
+            const noticeText = textOf(noticeMsg)
+            contextItems.push({
+              kind: 'archive-notice',
+              startTurn: first,
+              endTurn: tail,
+              roundCount: run.rounds.length,
+              endSeq: run.rounds.at(-1).endSeq,
+              chars: noticeText.length,
+              estimatedTokens: estimateMessagesTokens([noticeMsg]),
+              text: noticeText,
+            })
+          }
         }
       } else if (deferred.has(round.endSeq) && !roundInfo.overflow) {
         emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
         history.push(message)
+        pushGroupMessage('deferred-round', round, roundInfo, message)
       } else {
         emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
+        const beforeLen = history.length
         appendDialogue(history, entry, round, roundInfo, 'main', mode)
+        if (collectContext && history.length > beforeLen) {
+          for (let k = beforeLen; k < history.length; k += 1) {
+            pushGroupMessage('slim-round', round, roundInfo, history[k])
+          }
+        }
       }
       if (round?.closed && !segmentBySeq.has(round.endSeq) && !archivedSeqSet.has(round.endSeq)
         && last.get(turn) === i
         && (round.endReason?.kind !== 'completed' || roundInfo.finalSeq === undefined)) {
         emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
-        history.push(unfinished(round, roundInfo.finalSeq !== undefined))
+        const statusMsg = unfinished(round, roundInfo.finalSeq !== undefined)
+        history.push(statusMsg)
+        if (collectContext) {
+          const isDeferredRound = deferred.has(round.endSeq) && !roundInfo.overflow
+          pushGroupMessage(isDeferredRound ? 'deferred-round' : 'slim-round', round, roundInfo, statusMsg)
+        }
       }
       continue
     }
@@ -513,10 +639,46 @@ export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
     }
   }
 
-  const result = [...leading, ...rules, ...catalogs]
-  if (latestRuntime) result.push(latestRuntime)
-  result.push(...loadedSkills, ...history)
-  if (memory && !memoryInserted) result.push(memory)
+  const headerMessages = [...systemMessages, ...rules, ...catalogs]
+  if (latestRuntime) headerMessages.push(latestRuntime)
+  const result = [...headerMessages, ...history]
+  if (memory && !memoryInserted) {
+    result.push(memory)
+    emitMemoryItem()
+  }
+  if (collectContext) flushGroup()
   result.push(...live)
-  return result
+
+  if (!collectContext) return { messages: result, context: null }
+  const sumChars = list => list.reduce((sum, m) => sum + messageContentChars(m), 0)
+  const systemChars = sumChars(systemMessages)
+  const rulesChars = sumChars(rules)
+  const catalogsChars = sumChars(catalogs)
+  const runtimeChars = latestRuntime ? messageContentChars(latestRuntime) : 0
+  return {
+    messages: result,
+    context: {
+      header: {
+        systemCount: systemMessages.length,
+        systemChars,
+        rulesCount: rules.length,
+        rulesChars,
+        catalogsCount: catalogs.length,
+        catalogsChars,
+        runtimeCount: latestRuntime ? 1 : 0,
+        runtimeChars,
+        totalChars: systemChars + rulesChars + catalogsChars + runtimeChars,
+        estimatedTokens: estimateMessagesTokens(headerMessages),
+      },
+      items: contextItems,
+    },
+  }
+}
+
+export function buildSlimMessages({ view, state, sessionId, mode = 'ptc' }) {
+  return projectSlimMessages({ view, state, sessionId, mode, estimateMessagesTokens: null }).messages
+}
+
+export function buildSlimContextView({ view, state, sessionId, mode = 'ptc', estimateMessagesTokens }) {
+  return projectSlimMessages({ view, state, sessionId, mode, estimateMessagesTokens }).context
 }

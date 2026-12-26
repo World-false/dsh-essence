@@ -72,6 +72,7 @@ export function apply(ctx) {
   const raced = new Set(), hideOnStep = new Map()
   const queued = Promise.withResolvers()
   let releaseFirstQueueCompression = true
+  let compSeq = 0
   // These are the same read-only APIs used by the compression page. Include
   // previously seen turn/end IDs as a reader may still have an old row open.
   function panel(session, label, turn) {
@@ -180,7 +181,11 @@ export function apply(ctx) {
           replace(s,find(s,'COMPAT:RACE RACE_OLD_AQ5'),find(s,'RACE_REPLY_ZZ'),'SAFE_RACE_REPLACEMENT','race')
           await tick()
         }
-        yield* answer(summary)
+        if (options.tools?.some(t => t.name === 'finish_memory')) {
+          yield* toolCalls([{ id:'auto-mem-write-' + (compSeq++), name:'write', args:{ content: summary } }])
+        } else {
+          yield* answer(summary)
+        }
         return
       }
       if (purpose !== 'main') { yield* answer('auxiliary'); return }
