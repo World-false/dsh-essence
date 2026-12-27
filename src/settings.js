@@ -4,26 +4,87 @@ import { dirname, join } from 'node:path'
 import { resolveStorageDir } from './storage-dir.js'
 import { renameAtomicSync } from './store.js'
 
+const PRESET_ID_PTC = 'slim'
+const PRESET_ID_STANDARD = 'slim-standard'
+
 export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   enableSlimPtc: true,
   enableSlimStandard: true,
+  hiddenPresetIds: Object.freeze([]),
   compressionDelayTurns: 0,
   compressionMode: 'tools',
+  useGitBashInFullAccess: false,
 })
 
-const SETTING_KEYS = ['enableSlimPtc', 'enableSlimStandard', 'compressionDelayTurns', 'compressionMode']
+function cloneSettings(settings) {
+  return {
+    enableSlimPtc: settings.enableSlimPtc,
+    enableSlimStandard: settings.enableSlimStandard,
+    hiddenPresetIds: [...settings.hiddenPresetIds],
+    compressionDelayTurns: settings.compressionDelayTurns,
+    compressionMode: settings.compressionMode,
+    useGitBashInFullAccess: settings.useGitBashInFullAccess === true,
+  }
+}
+
+export function normalizeHiddenPresetIds(value) {
+  if (!Array.isArray(value)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function sameStringArray(a, b) {
+  return a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+function syncPresetFieldsFromHidden(hiddenPresetIds) {
+  const hidden = new Set(hiddenPresetIds)
+  return {
+    hiddenPresetIds,
+    enableSlimPtc: !hidden.has(PRESET_ID_PTC),
+    enableSlimStandard: !hidden.has(PRESET_ID_STANDARD),
+  }
+}
+
+function setPresetHidden(hiddenPresetIds, presetId, shouldHide) {
+  const next = normalizeHiddenPresetIds(hiddenPresetIds)
+  const index = next.indexOf(presetId)
+  if (shouldHide && index === -1) next.push(presetId)
+  if (!shouldHide && index !== -1) next.splice(index, 1)
+  return next
+}
 
 export function normalizeSlimSettings(input = {}) {
   const raw = input && typeof input === 'object' ? input : {}
+  const legacyPtc = typeof raw.enableSlimPtc === 'boolean' ? raw.enableSlimPtc : DEFAULT_SLIM_SETTINGS.enableSlimPtc
+  const legacyStandard = typeof raw.enableSlimStandard === 'boolean' ? raw.enableSlimStandard : DEFAULT_SLIM_SETTINGS.enableSlimStandard
+  let hiddenPresetIds
+  if (Array.isArray(raw.hiddenPresetIds)) {
+    hiddenPresetIds = normalizeHiddenPresetIds(raw.hiddenPresetIds)
+  } else {
+    hiddenPresetIds = []
+    if (!legacyPtc) hiddenPresetIds.push(PRESET_ID_PTC)
+    if (!legacyStandard) hiddenPresetIds.push(PRESET_ID_STANDARD)
+  }
   return {
-    enableSlimPtc: typeof raw.enableSlimPtc === 'boolean' ? raw.enableSlimPtc : DEFAULT_SLIM_SETTINGS.enableSlimPtc,
-    enableSlimStandard: typeof raw.enableSlimStandard === 'boolean' ? raw.enableSlimStandard : DEFAULT_SLIM_SETTINGS.enableSlimStandard,
+    ...syncPresetFieldsFromHidden(hiddenPresetIds),
     compressionDelayTurns: isValidDelay(raw.compressionDelayTurns)
       ? raw.compressionDelayTurns
       : DEFAULT_SLIM_SETTINGS.compressionDelayTurns,
     compressionMode: isValidCompressionMode(raw.compressionMode)
       ? raw.compressionMode
       : DEFAULT_SLIM_SETTINGS.compressionMode,
+    useGitBashInFullAccess: typeof raw.useGitBashInFullAccess === 'boolean'
+      ? raw.useGitBashInFullAccess
+      : DEFAULT_SLIM_SETTINGS.useGitBashInFullAccess,
   }
 }
 
@@ -44,7 +105,24 @@ export class SlimSettingsStore {
     this.filePath = filePath
     this.logger = logger
     this.sessionDefaults = new WeakMap()
+    this.listeners = new Set()
     this.current = this.#readFromDisk()
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  #notify(snapshot) {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(cloneSettings(snapshot))
+      } catch (error) {
+        this.logger?.warn?.(`dsh-slim: settings listener failed: ${String(error)}`)
+      }
+    }
   }
 
   // A blank session may switch to Slim long after creation.
@@ -63,7 +141,7 @@ export class SlimSettingsStore {
       if (error?.code !== 'ENOENT') {
         this.logger?.warn?.(`dsh-slim: could not read settings from ${this.filePath}, using defaults: ${String(error)}`)
       }
-      return { ...DEFAULT_SLIM_SETTINGS }
+      return cloneSettings(DEFAULT_SLIM_SETTINGS)
     }
   }
 
@@ -80,7 +158,7 @@ export class SlimSettingsStore {
   }
 
   get() {
-    return { ...this.current }
+    return cloneSettings(this.current)
   }
 
   reload() {
@@ -92,22 +170,38 @@ export class SlimSettingsStore {
     if (!patch || typeof patch !== 'object') {
       return { changed: false, settings: this.get() }
     }
-    const next = { ...this.current }
-    let changed = false
-    for (const key of SETTING_KEYS) {
-      const valid = key === 'compressionDelayTurns'
-        ? isValidDelay(patch[key])
-        : key === 'compressionMode'
-          ? isValidCompressionMode(patch[key])
-          : typeof patch[key] === 'boolean'
-      if (valid && patch[key] !== next[key]) {
-        next[key] = patch[key]
-        changed = true
-      }
+    let nextHidden = Array.isArray(patch.hiddenPresetIds)
+      ? normalizeHiddenPresetIds(patch.hiddenPresetIds)
+      : [...this.current.hiddenPresetIds]
+    if (typeof patch.enableSlimPtc === 'boolean') {
+      nextHidden = setPresetHidden(nextHidden, PRESET_ID_PTC, !patch.enableSlimPtc)
+    }
+    if (typeof patch.enableSlimStandard === 'boolean') {
+      nextHidden = setPresetHidden(nextHidden, PRESET_ID_STANDARD, !patch.enableSlimStandard)
+    }
+    const next = {
+      ...cloneSettings(this.current),
+      ...syncPresetFieldsFromHidden(nextHidden),
+    }
+    let changed = !sameStringArray(next.hiddenPresetIds, this.current.hiddenPresetIds)
+      || next.enableSlimPtc !== this.current.enableSlimPtc
+      || next.enableSlimStandard !== this.current.enableSlimStandard
+    if (isValidDelay(patch.compressionDelayTurns) && patch.compressionDelayTurns !== next.compressionDelayTurns) {
+      next.compressionDelayTurns = patch.compressionDelayTurns
+      changed = true
+    }
+    if (isValidCompressionMode(patch.compressionMode) && patch.compressionMode !== next.compressionMode) {
+      next.compressionMode = patch.compressionMode
+      changed = true
+    }
+    if (typeof patch.useGitBashInFullAccess === 'boolean' && patch.useGitBashInFullAccess !== next.useGitBashInFullAccess) {
+      next.useGitBashInFullAccess = patch.useGitBashInFullAccess
+      changed = true
     }
     if (!changed) return { changed: false, settings: this.get() }
     this.#writeToDisk(next)
     this.current = next
+    this.#notify(next)
     return { changed: true, settings: this.get() }
   }
 }

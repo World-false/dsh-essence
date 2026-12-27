@@ -24,6 +24,7 @@ import { resolveStorageDir } from './storage-dir.js'
 import { CompressionHistoryRecorder, SlimHistoryService } from './compression-history.js'
 import { registerSlimTools } from './tools.js'
 import { buildSlimMessages } from './context.js'
+import { createGitBashManager } from './git-bash.js'
 
 export const name = 'dsh-slim'
 export const inject = ['llm', 'tools', 'systemPrompt']
@@ -189,6 +190,49 @@ export function apply(ctx, inputConfig = {}) {
   getHistory()
   const controllers = new Map()
   const bySession = new WeakMap()
+  const gitBash = createGitBashManager(ctx)
+
+  function syncShellTool(ctl) {
+    if (!ctl || ctl.disposed) return
+    try {
+      gitBash.syncAgent(ctl.agent)
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-slim: could not sync Git Bash tool state for ${ctl.session?.id ?? '?'}: ${String(error)}`)
+    }
+  }
+
+  function syncAllShellTools() {
+    for (const ctl of controllers.values()) syncShellTool(ctl)
+  }
+
+  // Only include the dynamic Git Bash registry on Windows; on POSIX hosts
+  // native tool-bash is already mounted and unscoped inclusion would conflict.
+  if (gitBash.platform === 'win32' && typeof ctx.tools?.include === 'function') {
+    const disposeInclude = ctx.tools.include(gitBash.registry)
+    ctx.effect(() => disposeInclude, 'dsh-slim.git-bash-tools')
+    ctx.inject(['jobs'], (jobCtx) => {
+      gitBash.setJobs(jobCtx.jobs)
+      syncAllShellTools()
+      jobCtx.effect(() => () => {
+        gitBash.setJobs(ctx.get?.('jobs'))
+        syncAllShellTools()
+      }, 'dsh-slim.git-bash-jobs')
+    })
+    ctx.inject(['slimSettings'], (settingsCtx) => {
+      const store = settingsCtx.slimSettings
+      const unsub = typeof store?.subscribe === 'function'
+        ? store.subscribe(() => syncAllShellTools())
+        : null
+      syncAllShellTools()
+      if (unsub) settingsCtx.effect(() => unsub, 'dsh-slim.git-bash-settings')
+    })
+    ctx.inject(['subprocess'], (subCtx) => {
+      syncAllShellTools()
+      subCtx.effect(() => () => {
+        syncAllShellTools()
+      }, 'dsh-slim.git-bash-subprocess')
+    })
+  }
 
   const getController = session => session ? bySession.get(session) ?? controllers.get(session.id) : undefined
 
@@ -249,6 +293,7 @@ export function apply(ctx, inputConfig = {}) {
     ctl.unregisterCompactBridge?.()
     ctl.unregisterCompactBridge = null
     ctl.restoreRequestView?.()
+    gitBash.releaseAgent(ctl.agent)
     abortCompression(ctl)
     if (controllers.get(ctl.session.id) === ctl) controllers.delete(ctl.session.id)
     bySession.delete(ctl.session)
@@ -325,6 +370,7 @@ export function apply(ctx, inputConfig = {}) {
       controllers.set(session.id, ctl)
       bySession.set(session, ctl)
       activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
+      syncShellTool(ctl)
     } catch (error) {
       detachController(ctl)
       throw error
@@ -437,6 +483,11 @@ export function apply(ctx, inputConfig = {}) {
       } catch (error) {
         ctx.logger?.warn?.(`dsh-slim: could not reconcile preset for session ${session?.id ?? '?'}: ${String(error)}`)
       }
+      return
+    }
+    if (event.type === 'sandbox/mode') {
+      const ctl = bySession.get(session)
+      if (ctl && !ctl.disposed) syncShellTool(ctl)
       return
     }
     const ctl = bySession.get(session)
@@ -565,6 +616,7 @@ export function apply(ctx, inputConfig = {}) {
 
   ctx.effect(() => () => {
     for (const ctl of [...controllers.values()]) detachController(ctl)
+    gitBash.dispose()
   }, 'dsh-slim.controllers')
 }
 

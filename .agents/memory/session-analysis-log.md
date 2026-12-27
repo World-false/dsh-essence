@@ -3,7 +3,7 @@ name: session-analysis-log
 description: "用户要求分析某个 DSH 会话时读。按会话追加评估结果；每条都是单次样本，不能外推成规律。"
 metadata:
   type: project
-  updated: 2026-12-26
+  updated: 2026-12-27
 ---
 
 # 会话分析案例记录
@@ -31,6 +31,7 @@ metadata:
 | 2026-12-25 | `session-c79deb58-b4ec-4164-8120-8743099c8bec` | 表现是否达到完美预期（事实/记忆/中断重发/子代理衔接/缓存与压缩成本） | 记忆与续跑内容质量高，但非完美：2 条撤回标记 `(empty message)` 常驻、记忆膨胀至 4–6 万字致压缩重抄（可探索伪记忆文件+编辑工具增量编辑）、部分轮次因前置区新增规则/技能掉缓存；异常轮合组未经本轮检验（用户撤回重发后非有效异常轮） | 见下 |
 | 2026-12-26 | `session-4a22c022-9bc9-4a49-aee2-b07d10e16a62` | 新版伪文件 `tools` 自动压缩实测质量与效果 | 3 次自动压缩 + 1 次主动 `/compact` 零失败、事实核对全准、会主动瘦身；第 2 轮大改时疑似大块 `edit` 比 `write` 多输出约 31%，主动预览记录 `durationMs=0` 且缺 token（随后已修） | 见下 |
 | 2026-12-26 | `session-846ae6db-bfd0-48de-ba5f-84263238d190` | 审查插件 bug 为何子代理跑到 365K–495K 上下文且迟迟未完 | 非插件故障；三因素叠加：① 全部 6 个 `ddd/deepseek-v4.1-flash-1214` 实例出现严重“拼写/乱码幻觉”（把正常英文 API/CSS/变量名当错别字，反复做字节/hex 核对与“是否注入 bug 基准测试”内耗）；② 严重雷霆大思考（单步最高 14.16 万字/3.5 万输出 token）且单轮内思考全文保留；③ 无范围约束的过度深挖（5 个 `standard` 子代理共读代码、挖宿主 `app.asar` 与历史日志，主会话自身又重读一遍） | 见下 |
+| 2026-12-27 | `session-b81ec458-c362-4aac-a578-b2ec9fa7063d` | 不看具体需求，只评判 AI 智商是否正常、是否满血、有无异常 | **正常**（`fenghe / deepseek-flash`，9 轮 135 步）：零拼写幻觉、零 `X vs X` 鬼打墙、推理克制（均 1.5K 字、最大 12.6K 字）、缓存命中 94.96%、逻辑自纠与证据意识强；仅在已知 `Harness→Runtime` 路径改写坑上多绕了几步，并有 1 次跨调用 `$env` 丢失的小失误；单次对话不能绝对证明权重满血 | 见下 |
 
 ## 2026-12-21 · session-c2854387-aef0-4ba4-ac0b-ed7707e8bd5e
 
@@ -152,3 +153,21 @@ metadata:
 - **补充对照（同模型跨渠道首步 token 数）**：初查误将 12-26 的 `ddd`（`16,898`）比 12-24 的 `bbb`（`16,462`）多出约 430 token 归因于 `ddd` 渠道膨胀；**2026-12-26 复核更正**：核对全部 `user/message` 总长后发现，12-24（`9,322` 字）到 12-26（`10,636–10,741` 字）之间 `<system-reminder>` 技能/指令增加了约 1.3K 字符；同日 `fenghe / deepseek-flash` 对照会话 `session-41c74787-011d-4b73-b246-431ec85a3d06`（`totalUserChars=10,741`）首步为 `16,931` token，与 `ddd` 的 `session-64fef634`（`10,728` 字，`16,940` token）基本一致，因此**不能**凭 token 数差值推断存在大规模多字节字符注入。
 - **同日双渠道最小对照（`session-64fef634` vs `session-41c74787`，均为 `reasoningEffort: high`）**：同样 5 词拆写与拼写检查任务下，`ddd / deepseek-v4.1-flash-1214`（`session-64fef634`）首轮发 `enableSlimPtc|enableSlimPtc`、次轮耗 2,763 输出 token 坚称 `The word "Slim" doesn't exist` / 像瑞典语并在正文判 `Slim 可疑`、思考自发拼错 `Number.isIniteger`；而 `fenghe / deepseek-flash`（`session-41c74787`）仅耗 377 输出 token 一步准确完成，无任何拼写幻觉或自我错拼。证实问题出在 `ddd` 渠道（或该端点上的 1214 实例），`fenghe` 渠道正常。
 - **2026-12-27 降思考强度复测（`session-1ad7ce3d-96d8-472e-8532-50de582c1762`，`ddd / deepseek-v4.1-flash-1214`，`reasoningEffort: low`）**：同样 5 词且明确禁止调用工具，首步 `16,936` token，在 **`low` 思考**下仍暴走烧出 **3,039 输出 token / 9,250 字符思考**（为 `fenghe` `high` 思考 377 token 的 8 倍）。虽然最终正文 5 个词勉强答对，但思考过程里对 `Array.isArray`、`Number.isFinite`、`enableSlimPtc`、`configured` 四个词全线鬼打墙（如 `Truth: Array.isArray is NOT the real one; the real is Array.isArray`、`Number.isFinite is not real; real is Number.isFinite`），且反复出现“整词判断必称拼错，被迫逐字母拆开 `f-i-n-i-t-e` / `c-o-n-f-i-g-u-r-e-d` 后才惊讶发现字母一致”的模式。说明降低 `reasoningEffort` 无法消除 `ddd` 的拼写幻觉，且进一步指向服务端推理/词级表征或引擎异常而非单纯代理文本改写。
+
+## 2026-12-27 · session-b81ec458-c362-4aac-a578-b2ec9fa7063d
+
+**单次样本，有偶然性，不能外推。** 用户只问这个 AI 是否正常、智商如何、是否满血、有无问题（不评判业务需求本身）。预设 `slim-standard`，路由 `fenghe / deepseek-flash`（`reasoningEffort: high`），延迟 `1` 轮。截至核查时已完成全部 9 轮（135 步，约 29 分钟），6 次自动压缩均成功（第 4 轮压缩耗时 158.9s，其余 3.4–9.6s）。
+
+- **健康度与推理指标（对比之前异常的 `ddd` 会话）**：
+  - 首步 `18,501` token，截至第 9 轮第 10 步 `199,098` token，总输出 `84,691` token，加权缓存命中 **`94.96%`**。
+  - 推理非常克制且正常：132 步样本内平均思考仅 **1,526 字符**（第 1 轮均 734、第 8 轮均 1,847、第 9 轮均 3,957），最长单步思考仅 **12,621 字符 / 3,215 输出 token**（超过 15K 字的步数为 **0**），自我转折词平均 **1.8 次/步**。
+  - **拼写/乱码幻觉：0 起**。`X vs X` 重复对比匹配为 **0**，没有任何把正常英文 API/变量名当错别字的内耗。
+- **思维质量与智商表现（正面证据）**：
+  - **证据边界和自我纠错很强**：第 5 轮用户追问外部软件内部实现时，没有编造，明确区分“我只查过 DSH，没看过对方代码”并给出两种可验证假设；第 6 轮实际去翻本机文档后，主动推翻自己上一轮的猜测并同步纠正用户。
+  - **架构理解与权衡清晰**：能拆清独立文件工具与命令行工具、沙箱边界、多代理工具可见性（`tools.restrict`）、以及“按步切换 vs 会话级锁定”对安全与前缀缓存的取舍。
+  - **工程习惯稳**：查完主动清理临时文件，明确声明哪些只是读代码推断、哪些没实跑，且注意到仓库已有 5 个非本轮改动的文件。
+- **观察到的小瑕疵（均非模型变笨或渠道拼写污染）**：
+  1. 多次踩中 [[sdk-verification]] 已记录的本机/链路 **`Harness → Runtime` 路径改写坑**（`seq=15` 日志为 `DeepSeek Harness Desktop`，模型看到/调用时混用 `DeepSeekRuntime Desktop` 和 `DeepSeekHarness Desktop`）；读到记忆卡后的 `T8S12` 仍顺手手打了一次字面量触发 `ENOENT`，但在 `T8S13` 立刻用 `fs.readdirSync('I:/')` 枚举真实目录名绕过。
+  2. `T4S2` 出现 1 次普通的无状态 shell 疏忽（以为上一次 `pwsh` 调用设置的 `$env:DSH_REAL` 能跨调用保留，结果为 `undefined`）。
+  3. 仅有的 1 次异常耗时在第 4 轮自动压缩（158.9 秒，其余 5 次均 3–10 秒），属后台压缩侧单次波动。**2026-12-27 补查**：`compression` 记录显示 `attempts: 2`、`errorCode: TRANSPORT`、`terminated: other side closed (UND_ERR_SOCKET)`，`durationMs: 158,853ms` 与墙钟差 `501ms`（对应默认 `500ms` 重试间隔），`totalInputChars: 83,818`（约单次 4.2 万字符×2）、`totalOutputChars: 4,569` / `outputTokens: 1,232`（3.71 字符/token，与第 6 轮单次 3.76 一致，表明第 1 次断连前几乎无输出），`inputTokens: 144` / `cacheReadTokens: 15,232`（第 2 次命中缓存），导致第 7 轮首步等待约 45.8 秒后才发出，最终 `1003.json` 哈希校验一致。同日 `fenghe / deepseek-flash` 主对话也出现两次零内容块干等后报 `other side closed (UND_ERR_SOCKET)`（`session-67f8ae44` `1:30` 为 67.4s，`session-1ad7ce3d` `3:1` 为 396.9s），高度吻合同一类上游挂死（未拆记分次耗时、未抓包，不能完全排除宿主底层重试或第 2 次偏慢）。
+- **未验证项**：单次会话无法从权重/指纹层面 100% 证明“绝对无损满血”；亦未抓 `fenghe` 出入站原始 HTTP 包，无法确认 `Harness → Runtime` 改写具体发生在链路哪一跳。

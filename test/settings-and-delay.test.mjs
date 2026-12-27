@@ -49,8 +49,10 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
   assert.deepEqual(first.settings, {
     enableSlimPtc: false,
     enableSlimStandard: true,
+    hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    useGitBashInFullAccess: false,
   })
   assert.equal(store.captureSession(blank), 0)
 
@@ -66,9 +68,52 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
   assert.deepEqual(reloaded.get(), {
     enableSlimPtc: false,
     enableSlimStandard: true,
+    hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    useGitBashInFullAccess: false,
   })
+
+  // Bidirectional sync, dedupe/trim, and preserving unloaded plugin IDs
+  const withHidden = store.update({ hiddenPresetIds: [' unloaded-plugin ', 'standard', 'standard', '', 42, 'slim'] })
+  assert.equal(withHidden.changed, true)
+  assert.deepEqual(withHidden.settings.hiddenPresetIds, ['unloaded-plugin', 'standard', 'slim'])
+  assert.equal(withHidden.settings.enableSlimPtc, false)
+  assert.equal(withHidden.settings.enableSlimStandard, true)
+  assert.equal(store.update({ hiddenPresetIds: 'not-an-array' }).changed, false)
+
+  // Updating legacy booleans preserves unloaded-plugin and standard
+  const reopenPtc = store.update({ enableSlimPtc: true, enableSlimStandard: false })
+  assert.equal(reopenPtc.changed, true)
+  assert.deepEqual(reopenPtc.settings.hiddenPresetIds, ['unloaded-plugin', 'standard', 'slim-standard'])
+  assert.equal(reopenPtc.settings.enableSlimPtc, true)
+  assert.equal(reopenPtc.settings.enableSlimStandard, false)
+
+  // Returned array is a defensive copy
+  const snap = store.get()
+  snap.hiddenPresetIds.push('mutated')
+  assert.deepEqual(store.get().hiddenPresetIds, ['unloaded-plugin', 'standard', 'slim-standard'])
+
+  // Combined patch applies hiddenPresetIds first, then explicit boolean overrides
+  const combined = store.update({ hiddenPresetIds: ['slim', 'ptc'], enableSlimPtc: true })
+  assert.equal(combined.changed, true)
+  assert.deepEqual(combined.settings.hiddenPresetIds, ['ptc'])
+  assert.equal(combined.settings.enableSlimPtc, true)
+
+  // Legacy-only file migrates into hiddenPresetIds
+  writeFileSync(filePath, JSON.stringify({ enableSlimPtc: false, enableSlimStandard: false, compressionDelayTurns: 2 }), 'utf8')
+  const migrated = new SlimSettingsStore(filePath).get()
+  assert.deepEqual(migrated.hiddenPresetIds, ['slim', 'slim-standard'])
+  assert.equal(migrated.enableSlimPtc, false)
+  assert.equal(migrated.enableSlimStandard, false)
+  assert.equal(migrated.compressionDelayTurns, 2)
+
+  // When a valid hiddenPresetIds array exists on disk, it is authoritative over conflicting legacy booleans
+  writeFileSync(filePath, JSON.stringify({ hiddenPresetIds: [], enableSlimPtc: false, enableSlimStandard: false }), 'utf8')
+  const authoritativeEmpty = new SlimSettingsStore(filePath).get()
+  assert.deepEqual(authoritativeEmpty.hiddenPresetIds, [])
+  assert.equal(authoritativeEmpty.enableSlimPtc, true)
+  assert.equal(authoritativeEmpty.enableSlimStandard, true)
 
   assert.equal(store.update({ compressionMode: 'text' }).changed, true)
   assert.equal(store.get().compressionMode, 'text')
@@ -116,12 +161,77 @@ test('status RPC serves getSettings/updateSettings to owner only and persists ch
   assert.deepEqual(updated.value, {
     enableSlimPtc: true,
     enableSlimStandard: false,
+    hiddenPresetIds: ['slim-standard'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    useGitBashInFullAccess: false,
   })
 
   const reread = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
   assert.deepEqual(reread.value, updated.value)
+
+  // listPresets is owner-only and safely returns empty list without agentPresets
+  const deniedList = await rpcHandler('listPresets', {}, new AbortController().signal, { principal: { kind: 'guest' } })
+  assert.equal(deniedList.ok, false)
+  assert.equal(deniedList.error.code, 'forbidden')
+  const emptyList = await rpcHandler('listPresets', {}, new AbortController().signal, ownerPeer)
+  assert.deepEqual(emptyList, { ok: true, value: { presets: [] } })
+  await ctx.fiber.dispose()
+})
+
+test('listPresets returns unfiltered presets to owner, filters hidden built-in/custom/Essence presets, and cleans up on unload', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-list-presets-rpc-')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: {
+      handle(channel, handler) {
+        if (channel === '/dsh-slim') rpcHandler = handler
+      },
+    },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin)
+
+  const samplePresets = [
+    { id: 'slim', name: 'Essence-PTC', description: 'PTC wrapper', order: 10, isDefault: false },
+    { id: 'slim-standard', name: 'Essence-标准', description: 'Standard wrapper', order: 11, isDefault: false },
+    { id: 'standard', order: 1, isDefault: true },
+    { id: 'ptc', order: 2, isDefault: false },
+    { id: 'third-party', name: 'Custom Helper', description: 'External preset', order: 20, isDefault: false, broken: 'missing plugin' },
+  ]
+  const rawListFn = async function () {
+    return { presets: samplePresets.map(item => ({ ...item })) }
+  }
+  const presetsService = { remoteExportList: rawListFn }
+  const presetPlugin = await ctx.plugin({
+    name: 'mock-presets',
+    apply(inner) { inner.provide('agentPresets', presetsService) },
+  })
+  await nextTick()
+
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const guestPeer = { principal: { kind: 'guest' } }
+  assert.equal((await rpcHandler('listPresets', {}, new AbortController().signal, guestPeer)).error.code, 'forbidden')
+
+  await rpcHandler('updateSettings', { hiddenPresetIds: ['slim', 'standard', 'ptc', 'third-party'] }, new AbortController().signal, ownerPeer)
+  const filtered = await presetsService.remoteExportList()
+  assert.deepEqual(filtered.presets.map(p => p.id), ['slim-standard'])
+
+  const unfiltered = await rpcHandler('listPresets', {}, new AbortController().signal, ownerPeer)
+  assert.equal(unfiltered.ok, true)
+  assert.deepEqual(unfiltered.value.presets.map(p => p.id), ['slim', 'slim-standard', 'standard', 'ptc', 'third-party'])
+  assert.equal(unfiltered.value.presets.find(p => p.id === 'standard').isDefault, true)
+  assert.equal(unfiltered.value.presets.find(p => p.id === 'third-party').broken, 'missing plugin')
+
+  // Unloading agentPresets restores original remoteExportList and clears saved reader reference
+  await presetPlugin.dispose()
+  assert.equal(presetsService.remoteExportList, rawListFn)
+  const afterDispose = await rpcHandler('listPresets', {}, new AbortController().signal, ownerPeer)
+  assert.deepEqual(afterDispose, { ok: true, value: { presets: [] } })
+
   await ctx.fiber.dispose()
 })
 
@@ -239,12 +349,24 @@ test('disabling a Slim preset hides it from remoteExportList while existing sess
     await waitFor(() => sidecarStore.load(sessionId)?.memory?.coversThroughTurn === 1
       && !host.ctx.get('slimHistory').overview(sessionId).active)
 
-    // Hide slim-standard from new-session list
-    host.ctx.get('slimSettings').update({ enableSlimStandard: false })
+    // Hide slim-standard and built-in standard & ptc from new-session list
+    host.ctx.get('slimSettings').update({ hiddenPresetIds: ['slim-standard', 'standard', 'ptc'] })
     const afterHide = (await host.ctx.agentPresets.remoteExportList()).presets.map(item => item.id)
     assert.ok(afterHide.includes('slim'))
     assert.ok(!afterHide.includes('slim-standard'))
-    assert.ok(afterHide.includes('standard'))
+    assert.ok(!afterHide.includes('standard'))
+
+    // Hidden native preset can still be explicitly mounted and selected
+    const hiddenNative = await host.ctx.agents.create({
+      sessionId: 'hidden-native-mount',
+      agentOptions: { provider: 'mock', model: 'm1' },
+      setup: async (agentCtx, nativeAgent) => {
+        await host.ctx.agentPresets.mount(agentCtx, 'standard')
+        await host.ctx.agentPresets.select(nativeAgent, 'standard')
+      },
+    })
+    assert.equal(host.ctx.agentPresets.presetForSession(hiddenNative.agent.session), 'standard')
+    await hiddenNative.dispose()
 
     // Existing slim-standard session still runs normally, uses memory & history lookup
     host.adapter.mainQueue.push(
@@ -678,6 +800,221 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   assert.match(source, /slim-wait-shimmer/)
   assert.match(source, /slim-cv-copy-btn\[data-copy-state="copied"\]/)
   assert.match(source, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.slim-cv-status\[data-status="compressing"\]::after,\s*\.slim-cv-status\[data-status="waiting"\]::after,\s*\.slim-cv-status\[data-status="retrying"\]::after[^}]*animation: none;/)
+})
+
+test('client settings panel renders dynamic preset groups, localizes built-ins, warns on hidden default, guards last visible, and falls back without locking', async () => {
+  const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+
+  function createReactHarness() {
+    let index = 0
+    let dirty = true
+    let effects = []
+    const hooks = []
+    const React = {
+      Fragment: Symbol('Fragment'),
+      createElement(tag, props, ...children) { return { tag, props, children } },
+      useRef(initial) { return hooks[index++] ??= { current: initial } },
+      useState(initial) {
+        const slot = hooks[index++] ??= { value: typeof initial === 'function' ? initial() : initial }
+        return [slot.value, update => {
+          const next = typeof update === 'function' ? update(slot.value) : update
+          if (Object.is(slot.value, next)) return
+          slot.value = next
+          dirty = true
+        }]
+      },
+      useEffect(effect, deps) {
+        const slot = hooks[index++] ??= {}
+        if (slot.deps && deps && deps.length === slot.deps.length
+          && deps.every((dep, i) => Object.is(dep, slot.deps[i]))) return
+        slot.deps = deps
+        effects.push(() => {
+          slot.cleanup?.()
+          slot.cleanup = effect()
+        })
+      },
+    }
+    return {
+      React,
+      async settle(render) {
+        let tree
+        for (let attempt = 0; attempt < 16; attempt++) {
+          if (dirty) {
+            index = 0
+            dirty = false
+            tree = render()
+            const pending = effects
+            effects = []
+            for (const effect of pending) effect()
+          }
+          await nextTick()
+          if (!dirty) return tree
+        }
+        assert.fail('Component did not settle')
+      },
+    }
+  }
+
+  function nodes(value) {
+    if (Array.isArray(value)) return value.flatMap(child => nodes(child))
+    if (typeof value?.tag === 'function') return nodes(value.tag({ ...value.props, children: value.children }))
+    return value?.tag ? [value, ...nodes(value.children)] : []
+  }
+  function textContent(value) {
+    if (value?.tag === 'style') return ''
+    if (typeof value === 'string' || typeof value === 'number') return String(value)
+    if (Array.isArray(value)) return value.map(textContent).join(' ')
+    return value?.children ? textContent(value.children) : ''
+  }
+
+  async function mountSettings({ lang = 'zh', initialSettings, presetListResponse, failSave = false }) {
+    const harness = createReactHarness()
+    const registered = new Map()
+    let bundle, messages
+    let state = { ...DEFAULT_SLIM_SETTINGS, ...initialSettings, hiddenPresetIds: [...(initialSettings?.hiddenPresetIds ?? [])] }
+    const savedPayloads = []
+    const t = (key, values = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name])
+    runInNewContext(source, {
+      window: { __ModuleLoader__: { load: entry => { bundle = entry } } },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+    })
+    bundle.factory(() => harness.React).apply({
+      effect(fn) { return fn() },
+      locale: {
+        register(_ns, dicts) {
+          messages = dicts[lang]
+          assert.doesNotMatch(Object.values(dicts.zh).join('\n'), /\bslim\b/i)
+          assert.doesNotMatch(Object.values(dicts.en).join('\n'), /\bslim\b/i)
+          assert.equal(/[\u4e00-\u9fff]/.test(Object.values(dicts.en).join('\n')), false)
+        },
+        bind() { return t },
+      },
+      slots: {
+        inject(_name, mount) { mount() },
+        register(slot, component) { registered.set(`${slot.name}:${slot.id}`, { slot, component }) },
+      },
+      connection: {
+        rpc: {
+          async call(_channel, method, payload) {
+            if (method === 'getSettings') return { ok: true, value: { ...state, hiddenPresetIds: [...state.hiddenPresetIds] } }
+            if (method === 'listPresets') {
+              if (typeof presetListResponse === 'function') return presetListResponse()
+              return presetListResponse
+            }
+            if (method === 'updateSettings') {
+              savedPayloads.push(payload)
+              if (failSave) return { ok: false, error: { message: 'SAVE-FAIL' } }
+              const nextHidden = Array.isArray(payload.hiddenPresetIds) ? [...payload.hiddenPresetIds] : state.hiddenPresetIds
+              state = {
+                ...state,
+                ...payload,
+                hiddenPresetIds: nextHidden,
+                enableSlimPtc: !nextHidden.includes('slim'),
+                enableSlimStandard: !nextHidden.includes('slim-standard'),
+              }
+              return { ok: true, value: { ...state, hiddenPresetIds: [...state.hiddenPresetIds] } }
+            }
+            return { ok: true, value: null }
+          },
+        },
+      },
+    })
+    const SettingsComp = registered.get('settings.section:dsh-slim').component
+    const tree = await harness.settle(() => SettingsComp())
+    return { harness, SettingsComp, tree, savedPayloads, getState: () => state }
+  }
+
+  const fullPresets = {
+    ok: true,
+    value: {
+      presets: [
+        { id: 'slim', name: 'Essence-PTC', order: 10, isDefault: false },
+        { id: 'slim-standard', name: 'Essence-标准', order: 11, isDefault: false },
+        { id: 'standard', order: 1, isDefault: true },
+        { id: 'chat', order: 2, isDefault: false },
+        { id: 'ptc', order: 3, isDefault: false },
+        { id: 'minimal', order: 4, isDefault: false },
+        { id: 'cordis', order: 5, isDefault: false },
+        { id: 'ext-helper', name: 'External Helper', description: 'Third-party preset', order: 30, isDefault: false, broken: 'failed to load' },
+      ],
+    },
+  }
+
+  // 1. ZH mode renders all 3 groups, localized built-ins, default badge, broken badge, and preserves unloaded IDs
+  const zh = await mountSettings({
+    lang: 'zh',
+    initialSettings: { hiddenPresetIds: ['unloaded-id'] },
+    presetListResponse: fullPresets,
+  })
+  let tree = zh.tree
+  const zhText = textContent(tree)
+  for (const label of ['Essence 预设', '系统内置预设', '其他插件预设', 'Essence-PTC', 'Essence-标准', '标准模式', '聊天模式', 'PTC 模式', '极简模式', '创造模式', 'External Helper', 'Third-party preset', '当前默认', '异常']) {
+    assert.ok(zhText.includes(label), `missing ZH text: ${label}`)
+  }
+  const brokenBadge = nodes(tree).find(n => n.props?.['data-tone'] === 'broken')
+  assert.equal(brokenBadge?.props?.title, 'failed to load')
+
+  // Hide current default preset ('standard') -> warning appears and unloaded-id is preserved
+  const standardSwitch = () => nodes(tree).find(n => n.props?.role === 'switch' && n.props['aria-label'] === '标准模式')
+  await standardSwitch().props.onClick()
+  tree = await zh.harness.settle(() => zh.SettingsComp())
+  assert.deepEqual(JSON.parse(JSON.stringify(zh.savedPayloads.at(-1))), { hiddenPresetIds: ['unloaded-id', 'standard'] })
+  assert.match(textContent(tree), /未手动选择预设的新会话仍会使用当前默认预设「标准模式」/)
+  assert.match(textContent(tree), /设置 → Agent 预设/)
+
+  // Save failure on a dynamic preset rolls back switch and surfaces error
+  const failZh = await mountSettings({
+    lang: 'zh',
+    initialSettings: { hiddenPresetIds: [] },
+    presetListResponse: fullPresets,
+    failSave: true,
+  })
+  let failTree = failZh.tree
+  const chatSwitch = () => nodes(failTree).find(n => n.props?.role === 'switch' && n.props['aria-label'] === '聊天模式')
+  await chatSwitch().props.onClick()
+  failTree = await failZh.harness.settle(() => failZh.SettingsComp())
+  assert.equal(chatSwitch().props['aria-checked'], 'true')
+  assert.match(textContent(failTree), /SAVE-FAIL/)
+
+  // 2. EN mode renders English built-ins and zero Chinese characters
+  const en = await mountSettings({
+    lang: 'en',
+    initialSettings: { hiddenPresetIds: ['standard'] },
+    presetListResponse: fullPresets,
+  })
+  const enText = textContent(en.tree)
+  for (const label of ['Essence presets', 'Built-in presets', 'Other plugin presets', 'Essence-PTC', 'Essence-Standard', 'Standard mode', 'Chat mode', 'PTC mode', 'Minimal mode', 'Creator mode', 'Default', 'Broken']) {
+    assert.ok(enText.includes(label), `missing EN text: ${label}`)
+  }
+  assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `unexpected Chinese in EN settings view: ${enText}`)
+  assert.match(enText, /Settings → Agent Presets/)
+
+  // 3. Last visible preset switch is disabled with explicit hint
+  const onlyOneLeft = await mountSettings({
+    lang: 'zh',
+    initialSettings: { hiddenPresetIds: ['slim', 'slim-standard', 'standard', 'chat', 'ptc', 'minimal', 'ext-helper'] },
+    presetListResponse: fullPresets,
+  })
+  const cordisSwitch = nodes(onlyOneLeft.tree).find(n => n.props?.role === 'switch' && n.props['aria-label'] === '创造模式')
+  assert.equal(cordisSwitch.props['aria-checked'], 'true')
+  assert.equal(cordisSwitch.props.disabled, true)
+  assert.match(textContent(onlyOneLeft.tree), /至少保留一个显示中的预设/)
+
+  // 4. listPresets failure / null falls back to 2 Essence presets WITHOUT locking panel
+  for (const badResp of [
+    () => { throw new Error('boom') },
+    { ok: false, error: { message: 'list failed' } },
+    { ok: true, value: null },
+    { ok: true, value: { presets: [] } },
+  ]) {
+    const fb = await mountSettings({ lang: 'zh', presetListResponse: badResp })
+    const fbSwitches = nodes(fb.tree).filter(n => n.props?.role === 'switch')
+    assert.equal(fbSwitches.length, 2)
+    assert.equal(fbSwitches.every(sw => sw.props.disabled === false), true, 'listPresets failure must not lock controls')
+    assert.equal(nodes(fb.tree).some(n => n.tag === 'button' && textContent(n) === '重试'), false)
+  }
 })
 
 test('compressionDelayTurns preserves deferred round across cold restart and recalculates on retraction without blocking wait', async (t) => {

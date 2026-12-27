@@ -174,6 +174,13 @@ window.__ModuleLoader__.load({
       '.slim-mode-select:disabled { opacity: .4; cursor: default; }',
       '.slim-settings-row-desc { margin-top: 4px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
       '.slim-settings-row-note { margin-top: 3px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.5; }',
+      '.slim-settings-subhead { padding: 8px 16px 6px; font: var(--dsw-font-xxs-12); font-weight: 600; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 55%, transparent); border-bottom: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-settings-subhead-spaced { border-top: 0.5px solid var(--dsw-alias-border-l1); }',
+      '.slim-settings-badge { display: inline-flex; align-items: center; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); line-height: 1.35; white-space: nowrap; }',
+      '.slim-settings-badge[data-tone="default"] { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }',
+      '.slim-settings-badge[data-tone="ok"] { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }',
+      '.slim-settings-badge[data-tone="broken"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 32%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }',
+      '.slim-settings-warning { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 35%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 9%, transparent); color: var(--dsw-alias-state-warn-primary, #b45309); font: var(--dsw-font-xxs-12); line-height: 1.55; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
       '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
       '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 200ms var(--slim-ease-out), border-color 200ms var(--slim-ease-out); }',
@@ -505,13 +512,30 @@ window.__ModuleLoader__.load({
       'error.unknown': '读取失败',
       'settings.nav': 'Essence',
       'settings.title': 'Essence 设置',
-      'settings.subtitle': '管理新建会话的 Essence 预设显示与自动压缩时机。',
+      'settings.subtitle': '管理新建会话的预设显示与自动压缩时机。',
       'settings.presetsTitle': '新建会话预设',
+      'settings.presetGroupEssence': 'Essence 预设',
+      'settings.presetGroupBuiltin': '系统内置预设',
+      'settings.presetGroupOther': '其他插件预设',
       'settings.presetPtcLabel': 'Essence-PTC',
       'settings.presetPtcDesc': '在新建会话的预设列表中显示 Essence-PTC（代码工具编排模式）。',
       'settings.presetStandardLabel': 'Essence-标准',
       'settings.presetStandardDesc': '在新建会话的预设列表中显示 Essence-标准（直接工具调用模式）。',
-      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设正是已隐藏的 Essence 预设，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
+      'settings.presetBuiltinStandardLabel': '标准模式',
+      'settings.presetBuiltinStandardDesc': 'DSH 内置的直接工具调用模式。',
+      'settings.presetBuiltinChatLabel': '聊天模式',
+      'settings.presetBuiltinChatDesc': 'DSH 内置的轻量对话模式。',
+      'settings.presetBuiltinPtcLabel': 'PTC 模式',
+      'settings.presetBuiltinPtcDesc': 'DSH 内置的代码工具编排模式。',
+      'settings.presetBuiltinMinimalLabel': '极简模式',
+      'settings.presetBuiltinMinimalDesc': 'DSH 内置的精简工具模式。',
+      'settings.presetBuiltinCordisLabel': '创造模式',
+      'settings.presetBuiltinCordisDesc': 'DSH 内置的扩展与创造模式。',
+      'settings.presetDefaultBadge': '当前默认',
+      'settings.presetBrokenBadge': '异常',
+      'settings.presetLastVisibleHint': '至少保留一个显示中的预设。',
+      'settings.presetHiddenDefaultWarning': '未手动选择预设的新会话仍会使用当前默认预设「{name}」，且它也会从系统「设置 → Agent 预设」列表中隐藏；如需切换默认预设，请先打开目标预设再到系统预设设置中切换。',
+      'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设被隐藏，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
       'settings.compressionTitle': '自动压缩策略',
       'settings.modeLabel': '记忆压缩模式',
       'settings.modeTools': '工具编辑（默认）',
@@ -524,6 +548,15 @@ window.__ModuleLoader__.load({
       'settings.delayError': '请输入有效的非负整数。',
       'settings.delayMinus': '减少一轮',
       'settings.delayPlus': '增加一轮',
+      'settings.shellTitle': '命令执行环境',
+      'settings.gitBashLabel': '完全权限下改用 Git Bash',
+      'settings.gitBashDesc': '仅在 Windows 生效。开启后，处于「完全权限（danger-full-access）」的 Essence 会话自动改用 Git Bash 执行命令（模型只看到 bash，隐藏 pwsh）；非完全权限或未检测到 Git Bash 时自动回退为 pwsh。',
+      'settings.gitBashNote': '即时保存并同步到当前已挂载的 Essence 会话，无需重启。会话中途切换权限时，工具清单会随之切换，导致下一步提示词前缀缓存重新计算一次。',
+      'settings.gitBashDetected': '当前检测到 Git Bash：{path}',
+      'settings.gitBashNotFound': '未检测到可用的 Git Bash（已排除 WSL 的 System32\\bash.exe），当前仍自动使用 pwsh。',
+      'settings.gitBashBadgeDetected': '已检测',
+      'settings.gitBashBadgeMissing': '未检测到',
+      'settings.gitBashBadgeUsrBin': 'usr\\bin 回退',
       'settings.loading': '正在读取 Essence 设置…',
       'settings.loadError': '读取 Essence 设置失败，当前显示默认值。',
       'settings.saveError': '保存 Essence 设置失败，请稍后重试。',
@@ -808,13 +841,30 @@ window.__ModuleLoader__.load({
       'error.unknown': 'Could not load',
       'settings.nav': 'Essence',
       'settings.title': 'Essence settings',
-      'settings.subtitle': 'Manage Essence preset visibility for new sessions and automatic compression timing.',
+      'settings.subtitle': 'Manage preset visibility for new sessions and automatic compression timing.',
       'settings.presetsTitle': 'New-session presets',
+      'settings.presetGroupEssence': 'Essence presets',
+      'settings.presetGroupBuiltin': 'Built-in presets',
+      'settings.presetGroupOther': 'Other plugin presets',
       'settings.presetPtcLabel': 'Essence-PTC',
       'settings.presetPtcDesc': 'Show Essence-PTC (code-orchestrated tool mode) in the new-session preset list.',
       'settings.presetStandardLabel': 'Essence-Standard',
       'settings.presetStandardDesc': 'Show Essence-Standard (direct tool-calling mode) in the new-session preset list.',
-      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If a hidden Essence preset is still your default preset, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
+      'settings.presetBuiltinStandardLabel': 'Standard mode',
+      'settings.presetBuiltinStandardDesc': 'Built-in direct tool-calling mode.',
+      'settings.presetBuiltinChatLabel': 'Chat mode',
+      'settings.presetBuiltinChatDesc': 'Built-in lightweight conversation mode.',
+      'settings.presetBuiltinPtcLabel': 'PTC mode',
+      'settings.presetBuiltinPtcDesc': 'Built-in code-orchestrated tool mode.',
+      'settings.presetBuiltinMinimalLabel': 'Minimal mode',
+      'settings.presetBuiltinMinimalDesc': 'Built-in minimal tool mode.',
+      'settings.presetBuiltinCordisLabel': 'Creator mode',
+      'settings.presetBuiltinCordisDesc': 'Built-in extension and creator mode.',
+      'settings.presetDefaultBadge': 'Default',
+      'settings.presetBrokenBadge': 'Broken',
+      'settings.presetLastVisibleHint': 'Keep at least one visible preset.',
+      'settings.presetHiddenDefaultWarning': 'New sessions created without choosing a preset will still use the current default preset "{name}", and it will also be hidden from Settings → Agent Presets. To switch the default preset, show the target preset first and change it in system preset settings.',
+      'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If your current default preset is hidden, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
       'settings.compressionTitle': 'Automatic compression',
       'settings.modeLabel': 'Memory compression mode',
       'settings.modeTools': 'Tool editing (default)',
@@ -827,6 +877,15 @@ window.__ModuleLoader__.load({
       'settings.delayError': 'Enter a valid non-negative integer.',
       'settings.delayMinus': 'Decrease by one turn',
       'settings.delayPlus': 'Increase by one turn',
+      'settings.shellTitle': 'Command shell',
+      'settings.gitBashLabel': 'Use Git Bash in full-access mode',
+      'settings.gitBashDesc': 'Windows only. When enabled, Essence sessions in full-access mode (danger-full-access) automatically switch to Git Bash (exposing bash and hiding pwsh). Other permission modes or hosts without Git Bash fall back to pwsh.',
+      'settings.gitBashNote': 'Saved and synced immediately to active Essence sessions without restarting. Switching permission mode mid-session changes the tool list, triggering one prompt prefix-cache rebuild on the next step.',
+      'settings.gitBashDetected': 'Detected Git Bash: {path}',
+      'settings.gitBashNotFound': 'No usable Git Bash detected (WSL System32\\bash.exe is excluded); sessions continue using pwsh.',
+      'settings.gitBashBadgeDetected': 'Detected',
+      'settings.gitBashBadgeMissing': 'Not found',
+      'settings.gitBashBadgeUsrBin': 'usr\\bin fallback',
       'settings.loading': 'Loading Essence settings…',
       'settings.loadError': 'Could not load Essence settings; showing defaults.',
       'settings.saveError': 'Could not save Essence settings. Please try again.',
@@ -3732,13 +3791,115 @@ window.__ModuleLoader__.load({
         }, h('span', { className: 'slim-switch-thumb', 'aria-hidden': 'true' }))
       }
 
+      const FALLBACK_PRESETS = [
+        { id: 'slim', isDefault: false },
+        { id: 'slim-standard', isDefault: false },
+      ]
+      const BUILTIN_PRESET_META = {
+        standard: { labelKey: 'settings.presetBuiltinStandardLabel', descKey: 'settings.presetBuiltinStandardDesc' },
+        chat: { labelKey: 'settings.presetBuiltinChatLabel', descKey: 'settings.presetBuiltinChatDesc' },
+        ptc: { labelKey: 'settings.presetBuiltinPtcLabel', descKey: 'settings.presetBuiltinPtcDesc' },
+        minimal: { labelKey: 'settings.presetBuiltinMinimalLabel', descKey: 'settings.presetBuiltinMinimalDesc' },
+        cordis: { labelKey: 'settings.presetBuiltinCordisLabel', descKey: 'settings.presetBuiltinCordisDesc' },
+      }
+
+      function normalizeClientSettings(raw) {
+        const value = raw && typeof raw === 'object' ? raw : {}
+        const legacyPtc = value.enableSlimPtc !== false
+        const legacyStandard = value.enableSlimStandard !== false
+        const hiddenPresetIds = []
+        if (Array.isArray(value.hiddenPresetIds)) {
+          const seen = new Set()
+          for (const item of value.hiddenPresetIds) {
+            if (typeof item !== 'string') continue
+            const trimmed = item.trim()
+            if (!trimmed || seen.has(trimmed)) continue
+            seen.add(trimmed)
+            hiddenPresetIds.push(trimmed)
+          }
+        } else {
+          if (!legacyPtc) hiddenPresetIds.push('slim')
+          if (!legacyStandard) hiddenPresetIds.push('slim-standard')
+        }
+        const hidden = new Set(hiddenPresetIds)
+        return {
+          enableSlimPtc: !hidden.has('slim'),
+          enableSlimStandard: !hidden.has('slim-standard'),
+          hiddenPresetIds,
+          compressionDelayTurns: value.compressionDelayTurns ?? 0,
+          compressionMode: value.compressionMode === 'text' ? 'text' : 'tools',
+          useGitBashInFullAccess: value.useGitBashInFullAccess === true,
+        }
+      }
+
+      function normalizePresetList(result) {
+        const rows = result?.ok && Array.isArray(result.value?.presets) ? result.value.presets : null
+        if (!rows || rows.length === 0) return FALLBACK_PRESETS
+        const seen = new Set()
+        const out = []
+        for (const item of rows) {
+          if (!item || typeof item.id !== 'string') continue
+          const id = item.id.trim()
+          if (!id || seen.has(id)) continue
+          seen.add(id)
+          out.push({
+            id,
+            name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : undefined,
+            description: typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined,
+            order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : undefined,
+            isDefault: item.isDefault === true,
+            broken: item.broken !== undefined && item.broken !== null && item.broken !== false && item.broken !== ''
+              ? (typeof item.broken === 'string' ? item.broken : String(item.broken))
+              : undefined,
+          })
+        }
+        return out.length > 0 ? out : FALLBACK_PRESETS
+      }
+
+      function presetDisplay(preset) {
+        if (preset.id === 'slim') {
+          return { label: t('settings.presetPtcLabel'), description: t('settings.presetPtcDesc') }
+        }
+        if (preset.id === 'slim-standard') {
+          return { label: t('settings.presetStandardLabel'), description: t('settings.presetStandardDesc') }
+        }
+        const builtin = BUILTIN_PRESET_META[preset.id]
+        if (builtin) {
+          return { label: t(builtin.labelKey), description: t(builtin.descKey) }
+        }
+        return {
+          label: preset.name || preset.id,
+          description: preset.description || '',
+        }
+      }
+
+      function groupPresets(presets) {
+        const essence = []
+        const builtin = []
+        const other = []
+        for (const preset of presets) {
+          if (preset.id === 'slim' || preset.id === 'slim-standard') essence.push(preset)
+          else if (Object.prototype.hasOwnProperty.call(BUILTIN_PRESET_META, preset.id)) builtin.push(preset)
+          else other.push(preset)
+        }
+        const groups = []
+        if (essence.length > 0) groups.push({ key: 'essence', title: t('settings.presetGroupEssence'), items: essence })
+        if (builtin.length > 0) groups.push({ key: 'builtin', title: t('settings.presetGroupBuiltin'), items: builtin })
+        if (other.length > 0) groups.push({ key: 'other', title: t('settings.presetGroupOther'), items: other })
+        return groups
+      }
+
       function SlimSettingsSection() {
         const [settings, setSettings] = React.useState({
           enableSlimPtc: true,
           enableSlimStandard: true,
+          hiddenPresetIds: [],
           compressionDelayTurns: 0,
           compressionMode: 'tools',
+          useGitBashInFullAccess: false,
         })
+        const [presets, setPresets] = React.useState(FALLBACK_PRESETS)
+        const [shellInfo, setShellInfo] = React.useState(null)
         const [loading, setLoading] = React.useState(true)
         const [loadFailed, setLoadFailed] = React.useState(false)
         const [reloadNonce, setReloadNonce] = React.useState(0)
@@ -3751,16 +3912,20 @@ window.__ModuleLoader__.load({
           setLoading(true)
           setLoadFailed(false)
           async function load() {
+            const settingsPromise = ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal)
+            const presetsPromise = Promise.resolve()
+              .then(() => ctx.connection.rpc.call('/dsh-slim', 'listPresets', {}, controller.signal))
+              .catch(() => null)
+            const shellInfoPromise = Promise.resolve()
+              .then(() => ctx.connection.rpc.call('/dsh-slim', 'getShellInfo', {}, controller.signal))
+              .catch(() => null)
             try {
-              const result = await ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal)
+              const [result, presetsResult, shellResult] = await Promise.all([settingsPromise, presetsPromise, shellInfoPromise])
               if (!active || controller.signal.aborted) return
+              setPresets(normalizePresetList(presetsResult))
+              setShellInfo(shellResult?.ok && shellResult.value && typeof shellResult.value === 'object' ? shellResult.value : null)
               if (result?.ok && result.value) {
-                setSettings({
-                  enableSlimPtc: result.value.enableSlimPtc !== false,
-                  enableSlimStandard: result.value.enableSlimStandard !== false,
-                  compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
-                  compressionMode: result.value.compressionMode === 'text' ? 'text' : 'tools',
-                })
+                setSettings(normalizeClientSettings(result.value))
                 setLoadFailed(false)
                 setError(null)
               } else {
@@ -3769,6 +3934,7 @@ window.__ModuleLoader__.load({
               }
             } catch {
               if (active && !controller.signal.aborted) {
+                setPresets(FALLBACK_PRESETS)
                 setLoadFailed(true)
                 setError(t('settings.loadError'))
               }
@@ -3800,18 +3966,14 @@ window.__ModuleLoader__.load({
         async function saveSetting(key, nextValue = !settings[key]) {
           if (loading || loadFailed || savingKey) return
           const previous = settings
-          setSettings({ ...previous, [key]: nextValue })
+          const optimisticPatch = { [key]: nextValue }
+          setSettings(normalizeClientSettings({ ...previous, ...optimisticPatch }))
           setSavingKey(key)
           setError(null)
           try {
-            const result = await ctx.connection.rpc.call('/dsh-slim', 'updateSettings', { [key]: nextValue })
+            const result = await ctx.connection.rpc.call('/dsh-slim', 'updateSettings', optimisticPatch)
             if (result?.ok && result.value) {
-              setSettings({
-                enableSlimPtc: result.value.enableSlimPtc !== false,
-                enableSlimStandard: result.value.enableSlimStandard !== false,
-                compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
-                compressionMode: result.value.compressionMode === 'text' ? 'text' : 'tools',
-              })
+              setSettings(normalizeClientSettings(result.value))
             } else {
               setSettings(previous)
               setError(result?.error?.message || t('settings.saveError'))
@@ -3822,6 +3984,23 @@ window.__ModuleLoader__.load({
           } finally {
             setSavingKey(null)
           }
+        }
+
+        const hiddenSet = new Set(settings.hiddenPresetIds)
+        const visibleCount = presets.filter(preset => !hiddenSet.has(preset.id)).length
+        const hiddenDefaultPreset = presets.find(preset => preset.isDefault && hiddenSet.has(preset.id)) || null
+        const presetGroups = groupPresets(presets)
+
+        function togglePreset(presetId) {
+          if (loading || loadFailed || savingKey) return
+          const isVisible = !hiddenSet.has(presetId)
+          if (isVisible && visibleCount <= 1) {
+            setError(t('settings.presetLastVisibleHint'))
+            return
+          }
+          const nextHidden = settings.hiddenPresetIds.filter(id => id !== presetId)
+          if (isVisible) nextHidden.push(presetId)
+          return saveSetting('hiddenPresetIds', nextHidden)
         }
 
         const busy = loading || loadFailed || savingKey !== null
@@ -3843,31 +4022,48 @@ window.__ModuleLoader__.load({
           ) : null,
           h('section', { className: 'slim-settings-group' },
             h('h3', { className: 'slim-settings-group-title' }, t('settings.presetsTitle')),
+            hiddenDefaultPreset
+              ? h('div', { className: 'slim-settings-warning', role: 'alert' },
+                  t('settings.presetHiddenDefaultWarning', { name: presetDisplay(hiddenDefaultPreset).label }),
+                )
+              : null,
             h('div', { className: 'slim-settings-card' },
-              h('div', { className: 'slim-settings-row' },
-                h('div', { className: 'slim-settings-row-text' },
-                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetPtcLabel')),
-                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetPtcDesc')),
-                ),
-                h(ToggleSwitch, {
-                  checked: settings.enableSlimPtc,
-                  disabled: busy,
-                  label: t('settings.presetPtcLabel'),
-                  onToggle: () => saveSetting('enableSlimPtc'),
+              ...presetGroups.flatMap((group, groupIndex) => [
+                h('div', {
+                  key: `group:${group.key}`,
+                  className: groupIndex > 0 ? 'slim-settings-subhead slim-settings-subhead-spaced' : 'slim-settings-subhead',
+                }, group.title),
+                ...group.items.map(preset => {
+                  const display = presetDisplay(preset)
+                  const isVisible = !hiddenSet.has(preset.id)
+                  const isLastVisible = isVisible && visibleCount <= 1
+                  return h('div', { key: `preset:${preset.id}`, className: 'slim-settings-row' },
+                    h('div', { className: 'slim-settings-row-text' },
+                      h('div', { className: 'slim-settings-row-head' },
+                        h('div', { className: 'slim-settings-row-label' }, display.label),
+                        preset.isDefault
+                          ? h('span', { className: 'slim-settings-badge', 'data-tone': 'default' }, t('settings.presetDefaultBadge'))
+                          : null,
+                        preset.broken
+                          ? h('span', { className: 'slim-settings-badge', 'data-tone': 'broken', title: preset.broken }, t('settings.presetBrokenBadge'))
+                          : null,
+                      ),
+                      display.description
+                        ? h('div', { className: 'slim-settings-row-desc' }, display.description)
+                        : null,
+                      isLastVisible
+                        ? h('div', { className: 'slim-settings-row-note' }, t('settings.presetLastVisibleHint'))
+                        : null,
+                    ),
+                    h(ToggleSwitch, {
+                      checked: isVisible,
+                      disabled: busy || isLastVisible,
+                      label: display.label,
+                      onToggle: () => togglePreset(preset.id),
+                    }),
+                  )
                 }),
-              ),
-              h('div', { className: 'slim-settings-row' },
-                h('div', { className: 'slim-settings-row-text' },
-                  h('div', { className: 'slim-settings-row-label' }, t('settings.presetStandardLabel')),
-                  h('div', { className: 'slim-settings-row-desc' }, t('settings.presetStandardDesc')),
-                ),
-                h(ToggleSwitch, {
-                  checked: settings.enableSlimStandard,
-                  disabled: busy,
-                  label: t('settings.presetStandardLabel'),
-                  onToggle: () => saveSetting('enableSlimStandard'),
-                }),
-              ),
+              ]),
             ),
             h('p', { className: 'slim-settings-hint' }, t('settings.presetsHint')),
           ),
@@ -3923,6 +4119,39 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          shellInfo?.isWindows === true
+            ? h('section', { className: 'slim-settings-group' },
+                h('h3', { className: 'slim-settings-group-title' }, t('settings.shellTitle')),
+                h('div', { className: 'slim-settings-card' },
+                  h('div', { className: 'slim-settings-row' },
+                    h('div', { className: 'slim-settings-row-text' },
+                      h('div', { className: 'slim-settings-row-head' },
+                        h('div', { className: 'slim-settings-row-label' }, t('settings.gitBashLabel')),
+                        shellInfo.gitBash?.available
+                          ? h('span', { className: 'slim-settings-badge', 'data-tone': 'ok' }, t('settings.gitBashBadgeDetected'))
+                          : h('span', { className: 'slim-settings-badge', 'data-tone': 'broken' }, t('settings.gitBashBadgeMissing')),
+                        shellInfo.gitBash?.available && shellInfo.gitBash?.kind === 'usr-bin'
+                          ? h('span', { className: 'slim-settings-badge' }, t('settings.gitBashBadgeUsrBin'))
+                          : null,
+                      ),
+                      h('div', { className: 'slim-settings-row-desc' }, t('settings.gitBashDesc')),
+                      h('div', { className: 'slim-settings-row-note' },
+                        shellInfo.gitBash?.available && shellInfo.gitBash?.path
+                          ? t('settings.gitBashDetected', { path: shellInfo.gitBash.path })
+                          : t('settings.gitBashNotFound'),
+                      ),
+                      h('div', { className: 'slim-settings-row-note' }, t('settings.gitBashNote')),
+                    ),
+                    h(ToggleSwitch, {
+                      checked: settings.useGitBashInFullAccess === true,
+                      disabled: busy,
+                      label: t('settings.gitBashLabel'),
+                      onToggle: () => saveSetting('useGitBashInFullAccess', !settings.useGitBashInFullAccess),
+                    }),
+                  ),
+                ),
+              )
+            : null,
         )
       }
 

@@ -5,6 +5,7 @@ import { resolveStorageDir } from './storage-dir.js'
 import { captureEffective, hasNativeSource } from './effective.js'
 import { effectiveDigests } from './store.js'
 import { resolveSettingsPath, SlimSettingsStore } from './settings.js'
+import { detectGitBash } from './git-bash.js'
 
 export function apply(ctx) {
   const waiting = new Map()
@@ -35,30 +36,30 @@ export function apply(ctx) {
   ctx.provide('slimSettings', settings)
   ctx.on('session/created', session => { settings.captureSession(session) }, { global: true })
 
-  // Filter disabled Slim presets from the new-session preset picker without
+  let readRawPresets = null
+  // Filter hidden presets from the new-session preset picker without
   // unregistering them from agentPresets.definitions, so existing sessions
   // created with those presets continue to open and run normally.
   ctx.inject(['agentPresets'], presetsCtx => {
     const presets = presetsCtx.agentPresets
     if (typeof presets?.remoteExportList !== 'function') return
     const original = presets.remoteExportList
-    const isPresetVisible = (item, current) => {
-      if (item?.id === 'slim') return current.enableSlimPtc
-      if (item?.id === 'slim-standard') return current.enableSlimStandard
-      return true
-    }
+    const reader = () => original.call(presets)
+    readRawPresets = reader
     const wrapped = async function (...args) {
       const result = await original.apply(this, args)
-      const current = settings.get()
-      if (Array.isArray(result)) return result.filter(item => isPresetVisible(item, current))
+      const hidden = new Set(settings.get().hiddenPresetIds)
+      const isPresetVisible = item => typeof item?.id !== 'string' || !item.id || !hidden.has(item.id)
+      if (Array.isArray(result)) return result.filter(isPresetVisible)
       if (result && Array.isArray(result.presets)) {
-        return { ...result, presets: result.presets.filter(item => isPresetVisible(item, current)) }
+        return { ...result, presets: result.presets.filter(isPresetVisible) }
       }
       return result
     }
     presets.remoteExportList = wrapped
     presetsCtx.effect(() => () => {
       if (presets.remoteExportList === wrapped) presets.remoteExportList = original
+      if (readRawPresets === reader) readRawPresets = null
     }, 'dsh-slim.preset-visibility')
   })
 
@@ -104,6 +105,36 @@ export function apply(ctx) {
       if (!owner) return failure('forbidden', '仅会话所有者可以查看或修改 Essence 设置与压缩记录')
       if (method === 'getSettings') {
         return { ok: true, value: settings.get() }
+      }
+      if (method === 'getShellInfo') {
+        const isWindows = process.platform === 'win32'
+        const gitBash = detectGitBash()
+        return {
+          ok: true,
+          value: {
+            platform: process.platform,
+            isWindows,
+            gitBash: {
+              available: gitBash.available,
+              path: gitBash.path,
+              kind: gitBash.kind,
+              reason: gitBash.reason,
+            },
+          },
+        }
+      }
+      if (method === 'listPresets') {
+        if (!readRawPresets) return { ok: true, value: { presets: [] } }
+        try {
+          const result = await readRawPresets()
+          const rows = Array.isArray(result)
+            ? result
+            : (result && Array.isArray(result.presets) ? result.presets : [])
+          return { ok: true, value: { presets: rows.map(normalizePresetEntry).filter(Boolean) } }
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not list presets: ${String(error)}`)
+          return failure('internal', '读取预设列表失败')
+        }
       }
       if (method === 'updateSettings') {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -211,6 +242,23 @@ export function apply(ctx) {
       }
     })
   })
+}
+
+function normalizePresetEntry(item) {
+  if (!item || typeof item.id !== 'string') return null
+  const id = item.id.trim()
+  if (!id) return null
+  const entry = {
+    id,
+    isDefault: item.isDefault === true,
+  }
+  if (typeof item.name === 'string') entry.name = item.name
+  if (typeof item.description === 'string') entry.description = item.description
+  if (typeof item.order === 'number' && Number.isFinite(item.order)) entry.order = item.order
+  if (item.broken !== undefined && item.broken !== null && item.broken !== false && item.broken !== '') {
+    entry.broken = typeof item.broken === 'string' ? item.broken : String(item.broken)
+  }
+  return entry
 }
 
 function failure(code, message) {
