@@ -324,7 +324,7 @@ export function buildActiveCompactionUserPrompt({
         '',
       )
     }
-    const targetEnd = endTurn ?? throughTurn ?? items.at(-1)?.endTurn ?? targetStart
+    const targetEnd = endTurn ?? throughTurn ?? items.at(-1)?.endTurn ?? startTurn
     sections.push('[Task]', `Consolidate history through turn ${targetEnd} by topic into a standalone English summary. Preserve key conclusions and context for continuing the conversation. Return only the summary.`)
     return sections.join('\n')
   }

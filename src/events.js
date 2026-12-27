@@ -15,6 +15,10 @@ export function visibleBlocks(content) {
   return (content ?? []).filter(block => block && !HIDDEN_BLOCKS.has(block.type))
 }
 
+export function hasMeaningfulBlocks(blocks) {
+  return blocks?.some(block => block?.type === 'text' ? Boolean(block.text?.trim()) : Boolean(block)) ?? false
+}
+
 export function hasToolCall(message) {
   return (message?.content ?? []).some(block => block?.type === 'tool-call')
 }
@@ -331,8 +335,7 @@ export function finalAssistantEvent(round) {
   const candidates = assistantEvents(round).filter((event) => {
     const message = event.data.message
     if (hasToolCall(message)) return false
-    const visible = visibleBlocks(message.content)
-    return visible.length > 0
+    return hasMeaningfulBlocks(visibleBlocks(message.content))
   })
   const last = candidates.at(-1)
   if (!last) return undefined
@@ -352,7 +355,7 @@ export function priorReplyEvents(round, finalEvent) {
   return assistantEvents(round).filter((event) => {
     if (event === finalEvent) return false
     const message = event.data.message
-    return !hasToolCall(message) && visibleBlocks(message.content).length > 0
+    return !hasToolCall(message) && hasMeaningfulBlocks(visibleBlocks(message.content))
   })
 }
 

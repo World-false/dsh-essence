@@ -3,7 +3,7 @@ name: context-labels-and-cache
 description: "角色、记忆标题与前缀缓存。核对双模式上下文顺序、自动时间注入、标准模式的 PTC 提醒、环境位置、轮次标签或缓存回退时读。"
 metadata:
   type: project
-  updated: 2026-12-25
+  updated: 2026-12-26
 ---
 
 # 角色、记忆标题与前缀缓存
@@ -22,7 +22,7 @@ metadata:
 2026-12-19 用户重申，`Essence-PTC` 和 `Essence-标准` 共用 [README 的主请求顺序](../../README.md#两种-essence-预设的主请求顺序)。2026-12-25 起（工作区未提交改动）按用户要求取消轮内规则/技能正文置顶，现行顺序为：系统提示词（`role:'system'` 集中在最前）→ 初始全局及项目规则（`initialContextEnd` = 第一条 `assistant` 消息之前的 `agent-instructions`）→ 初始技能目录（同窗口 `skill-catalog`）→ 最新运行环境（`openStep1End` 之前最后一条 `runtime-context`）→ 依时间排列的精简问答、原位替换的主动摘要及紧跟覆盖轮次后的有效补充记忆 → 延迟保护轮原生过程（含子目录规则、后续规则/目录更新、技能工具调用与结果）→ 当前轮提问与原生过程。缺项跳过。
 
 - 用户明确反对把子目录 `AGENTS.md` 和 `skill` 工具读到的技能正文抽成数组放最上面（打断历史前缀缓存、长期占头部浪费注意力）。现行规则：只有第一条 `assistant` 消息之前的基线规则与初始技能目录进头部；轮内的子目录 `AGENTS.md`、规则更新、目录更新和技能正文不抽离，未压缩（当前轮/延迟轮）按原生顺序原位保留，所属轮次精简/被摘要替换/归档后随工具过程一起省略。`retainedSkills` 已删除。模型后续需要技能时重新调 `skill` 工具或回查。
-- 非首轮规则/目录在已精简关闭轮中不进入 `history`；在延迟保护轮中原生保留。`dsh-rewind` 原位替换留下的 `(empty message)`（`source.kind === 'dsh-rewind'`）在 `buildSlimMessages` 直接过滤，不进主请求（原生日志不动）。第三方插件消息不挪位置（曾因放进 `leading` 破坏 `PRE < INJECT < POST` 顺序，已改为只把 `role:'system'` 置顶）。`mainMessagesForRound` 同步了对延迟轮保留 `agent-instructions`/`skill-catalog`、过滤撤回占位的规则。
+- 非首轮规则/目录在已精简关闭轮中不进入 `history`；在延迟保护轮中原生保留，但若该延迟轮已被 `/compact` 替换或压力归档，轮内 `agent-instructions`/`skill-catalog` 也必须省略（2026-12-26 补齐 `buildSlimMessages` 与 `mainMessagesForRound` 同步守卫，且 `mainMessagesForRound` 不把首条助手消息前的初始基线规则/目录计入单轮体积）。主请求拼接与压缩页「发送上下文」视图共用 `projectSlimMessages` 保持顺序严格同源。`dsh-rewind` 原位替换留下的 `(empty message)`（`source.kind === 'dsh-rewind'`）在 `buildSlimMessages` 与 `mainMessagesForRound` 直接过滤，不进主请求（原生日志不动，不误伤用户字面发送的 `(empty message)`）。第三方插件消息不挪位置（曾因放进 `leading` 破坏 `PRE < INJECT < POST` 顺序，已改为只把 `role:'system'` 置顶）。
 - 两种 Slim 都取消自动时间注入。旧会话、预设切换和重启后，原生 `time-context` 也不进入主请求及两类压缩请求。只按来源识别，不能误删用户提到的时间、工具查到的时间或其他正常内容。
 - `da7e554` 的两种模式曾把规则、环境、目录夹在首轮问答之间，标准模式还带有时间提醒。`d8b80ef` 修复了这两点。用原来两个会话的 12 次请求离线回放，并用本机 DSH `0.3.0-rc.4` 隔离验证了主动压缩、重启后的排列。原生 `ptc-mode` 提醒仍可出现在当前提问后。排查时先核实宿主加载的版本，再查实际请求数组，区分回放、DSH 出站和网关后续处理。有效历史的判定见 [[native-effective-history]]。
 - 2026-12-19 更新后的标准模式会话 `bab591f7` 前 6 次实际主请求均符合约定。第 6 轮模型把环境列在历史之前，出站数组却是前五轮问答 → 第 5 轮补充记忆 → 运行环境 → 当前提问。前 3 轮空记忆未注入，第 5、6 轮分别只收到第 4、5 轮记忆。核查方法见 [[session-inspection]]。这次桌面样本只覆盖标准模式。

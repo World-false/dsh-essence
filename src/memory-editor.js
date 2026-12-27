@@ -5,6 +5,11 @@
 
 const VIRTUAL_PATH = '/memory.md'
 const LINE_NUMBER_NOTE = 'Line numbers above are for locating only; never include the line number prefix or its leading space in edit old_string.'
+let fallbackToolCallSeq = 0
+
+export function normalizeMemoryNewlines(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n')
+}
 
 export const MEMORY_EDIT_TOOLS = [
   {
@@ -112,18 +117,20 @@ export function runMemoryEditTool(name, rawArgs, state) {
       if (typeof args.content !== 'string' || args.content.trim().length === 0) {
         return { content: 'Error: write requires a non-empty string "content".', isError: true, finished: false, mutated: false }
       }
-      state.text = args.content
+      state.text = normalizeMemoryNewlines(args.content)
       return { content: `The file ${VIRTUAL_PATH} has been updated successfully.`, isError: false, finished: false, mutated: true }
     }
     case 'edit': {
       if (typeof args.old_string !== 'string' || args.old_string.length === 0 || typeof args.new_string !== 'string') {
         return { content: 'Error: edit requires a non-empty string "old_string" and string "new_string".', isError: true, finished: false, mutated: false }
       }
-      if (args.old_string === args.new_string) {
+      const oldString = normalizeMemoryNewlines(args.old_string)
+      const newString = normalizeMemoryNewlines(args.new_string)
+      if (oldString === newString) {
         return { content: 'Error: old_string and new_string are identical; provide a real change or omit this edit.', isError: true, finished: false, mutated: false }
       }
       const replaceEvery = args.replace_all === true
-      const matches = countOccurrences(state.text, args.old_string)
+      const matches = countOccurrences(state.text, oldString)
       if (matches === 0) {
         return { content: 'Error: old_string was not found in /memory.md. Call read to inspect the exact current text before retrying (do not include line numbers).', isError: true, finished: false, mutated: false }
       }
@@ -131,8 +138,8 @@ export function runMemoryEditTool(name, rawArgs, state) {
         return { content: `Error: old_string matched ${matches} times in /memory.md. Supply more surrounding context so it matches exactly once, or pass replace_all: true.`, isError: true, finished: false, mutated: false }
       }
       state.text = replaceEvery
-        ? replaceAll(state.text, args.old_string, args.new_string)
-        : state.text.replace(args.old_string, () => args.new_string)
+        ? replaceAll(state.text, oldString, newString)
+        : state.text.replace(oldString, () => newString)
       return {
         content: replaceEvery
           ? `The file ${VIRTUAL_PATH} has been updated. All occurrences were successfully replaced.`
@@ -151,11 +158,13 @@ export function runMemoryEditTool(name, rawArgs, state) {
  * Collect one stream into { text, toolCalls, inputTokens, outputTokens, cacheReadTokens }.
  * Finish reason 'tool-calls' is valid when tool calls exist.
  */
-export async function collectMemoryStream(stream, signal) {
+export async function collectMemoryStream(stream, signal, usageOut = null) {
   const partials = new Map()
   const order = []
   let finish
-  let usage
+  let inputTokens
+  let outputTokens
+  let cacheReadTokens
   let rawReplayState
   const ensure = (index, type = 'text') => {
     let entry = partials.get(index)
@@ -166,58 +175,90 @@ export async function collectMemoryStream(stream, signal) {
     }
     return entry
   }
-  for await (const chunk of stream) {
-    if (signal?.aborted) {
-      throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('compression aborted'), { name: 'AbortError' })
+  const measureOutputChars = () => {
+    let chars = 0
+    for (const index of order) {
+      const entry = partials.get(index)
+      if (!entry) continue
+      if (entry.type === 'tool-call') {
+        chars += (entry.args || '{}').length + (entry.name?.length ?? 0)
+      } else {
+        chars += String(entry.final ?? entry.text ?? '').length
+      }
     }
-    if (!chunk || typeof chunk !== 'object') continue
-    switch (chunk.type) {
-      case 'block-start':
-        ensure(chunk.index, chunk.blockType || 'text')
-        break
-      case 'text-delta': {
-        const entry = ensure(chunk.index, 'text')
-        if (entry.final === undefined) entry.text += chunk.text ?? ''
-        break
+    return chars
+  }
+  try {
+    for await (const chunk of stream) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('compression aborted'), { name: 'AbortError' })
       }
-      case 'reasoning-delta': {
-        const entry = ensure(chunk.index, 'reasoning')
-        entry.type = 'reasoning'
-        if (entry.final === undefined) entry.text += chunk.text ?? ''
-        break
-      }
-      case 'tool-call-delta': {
-        const entry = ensure(chunk.index, 'tool-call')
-        entry.type = 'tool-call'
-        if (chunk.id) entry.id = chunk.id
-        if (chunk.name) entry.name = chunk.name
-        if (entry.final === undefined) entry.args += chunk.argumentsDelta ?? ''
-        break
-      }
-      case 'block-end': {
-        const entry = ensure(chunk.index, chunk.block?.type || 'text')
-        if (chunk.block?.type === 'tool-call') {
-          entry.type = 'tool-call'
-          entry.id = chunk.block.id ?? entry.id
-          entry.name = chunk.block.name ?? entry.name
-          entry.args = typeof chunk.block.arguments === 'string' ? chunk.block.arguments : JSON.stringify(chunk.block.arguments ?? {})
-        } else if (chunk.block?.type === 'text' || chunk.block?.type === 'reasoning') {
-          entry.type = chunk.block.type
-          entry.final = chunk.block.text
-          entry.text = chunk.block.text
+      if (!chunk || typeof chunk !== 'object') continue
+      switch (chunk.type) {
+        case 'block-start':
+          ensure(chunk.index, chunk.blockType || 'text')
+          break
+        case 'text-delta': {
+          const entry = ensure(chunk.index, 'text')
+          if (entry.final === undefined) entry.text += chunk.text ?? ''
+          break
         }
-        break
+        case 'reasoning-delta': {
+          const entry = ensure(chunk.index, 'reasoning')
+          entry.type = 'reasoning'
+          if (entry.final === undefined) entry.text += chunk.text ?? ''
+          break
+        }
+        case 'tool-call-delta': {
+          const entry = ensure(chunk.index, 'tool-call')
+          entry.type = 'tool-call'
+          if (chunk.id) entry.id = chunk.id
+          if (chunk.name) entry.name = chunk.name
+          if (entry.final === undefined) entry.args += chunk.argumentsDelta ?? ''
+          break
+        }
+        case 'block-end': {
+          const entry = ensure(chunk.index, chunk.block?.type || 'text')
+          if (chunk.block?.type === 'tool-call') {
+            entry.type = 'tool-call'
+            entry.id = chunk.block.id ?? entry.id
+            entry.name = chunk.block.name ?? entry.name
+            entry.args = typeof chunk.block.arguments === 'string' ? chunk.block.arguments : JSON.stringify(chunk.block.arguments ?? {})
+          } else if (chunk.block?.type === 'text' || chunk.block?.type === 'reasoning') {
+            entry.type = chunk.block.type
+            if (typeof chunk.block.text === 'string') {
+              entry.final = chunk.block.text
+              entry.text = chunk.block.text
+            }
+          }
+          break
+        }
+        case 'usage': {
+          const u = chunk.usage ?? {}
+          if (Number.isFinite(u.inputTokens)) {
+            inputTokens = (inputTokens ?? 0) + u.inputTokens
+            if (usageOut) usageOut.inputTokens = (usageOut.inputTokens ?? 0) + u.inputTokens
+          }
+          if (Number.isFinite(u.outputTokens)) {
+            outputTokens = (outputTokens ?? 0) + u.outputTokens
+            if (usageOut) usageOut.outputTokens = (usageOut.outputTokens ?? 0) + u.outputTokens
+          }
+          if (Number.isFinite(u.cacheReadTokens)) {
+            cacheReadTokens = (cacheReadTokens ?? 0) + u.cacheReadTokens
+            if (usageOut) usageOut.cacheReadTokens = (usageOut.cacheReadTokens ?? 0) + u.cacheReadTokens
+          }
+          break
+        }
+        case 'finish':
+          finish = chunk.reason
+          rawReplayState = chunk.replayState
+          break
+        default:
+          break
       }
-      case 'usage':
-        usage = chunk.usage ?? usage
-        break
-      case 'finish':
-        finish = chunk.reason
-        rawReplayState = chunk.replayState
-        break
-      default:
-        break
     }
+  } finally {
+    if (usageOut) usageOut.outputChars = measureOutputChars()
   }
   if (signal?.aborted) {
     throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('compression aborted'), { name: 'AbortError' })
@@ -232,7 +273,7 @@ export async function collectMemoryStream(stream, signal) {
         : `压缩模型调用失败${failure.code ? `（${failure.code}）` : ''}：${failure.message ?? '未知错误'}`
     const error = new Error(message)
     error.code = code
-    if (usage?.outputTokens !== undefined) error.outputTokens = usage.outputTokens
+    if (outputTokens !== undefined) error.outputTokens = outputTokens
     throw error
   }
   if (finish?.kind !== 'stop' && finish?.kind !== 'tool-calls') {
@@ -252,18 +293,18 @@ export async function collectMemoryStream(stream, signal) {
       outputChars += argsText.length + (entry.name?.length ?? 0)
       const block = {
         type: 'tool-call',
-        id: String(entry.id || `slim-mem-call-${index}`),
+        id: String(entry.id || `slim-mem-call-${++fallbackToolCallSeq}-${index}`),
         name: entry.name || '',
         arguments: argsText,
       }
       toolCalls.push(block)
       orderedBlocks.push(block)
     } else if (entry.type === 'reasoning') {
-      const text = entry.final ?? entry.text
+      const text = entry.final ?? entry.text ?? ''
       outputChars += text.length
       if (text.trim()) orderedBlocks.push({ type: 'reasoning', text })
     } else {
-      const text = entry.final ?? entry.text
+      const text = entry.final ?? entry.text ?? ''
       outputChars += text.length
       if (text) textParts.push(text)
       if (text) orderedBlocks.push({ type: 'text', text })
@@ -282,9 +323,9 @@ export async function collectMemoryStream(stream, signal) {
     orderedBlocks,
     replayState,
     outputChars,
-    inputTokens: usage?.inputTokens,
-    outputTokens: usage?.outputTokens,
-    cacheReadTokens: usage?.cacheReadTokens,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
     finishKind: finish?.kind ?? 'stop',
   }
 }

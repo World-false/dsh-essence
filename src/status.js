@@ -2,7 +2,7 @@
 export const name = 'dsh-slim-status'
 import { SlimHistoryService } from './compression-history.js'
 import { resolveStorageDir } from './storage-dir.js'
-import { captureEffective } from './effective.js'
+import { captureEffective, hasNativeSource } from './effective.js'
 import { effectiveDigests } from './store.js'
 import { resolveSettingsPath, SlimSettingsStore } from './settings.js'
 
@@ -62,17 +62,34 @@ export function apply(ctx) {
     }, 'dsh-slim.preset-visibility')
   })
 
+  let defaultProgramToolName = 'run_code'
+  const sessionProgramToolNames = new Map()
+  const programToolNameFor = sessionId => sessionProgramToolNames.get(sessionId) ?? defaultProgramToolName
+  const captureForHistory = session => captureEffective(
+    session,
+    programToolNameFor(session?.id),
+    hasNativeSource(session) ? undefined : session.deriveMessages(),
+  )
   const history = new SlimHistoryService(
     resolveStorageDir(ctx, {}),
     sessionId => {
       const session = ctx.get?.('sessions')?.get?.(sessionId)
-      return session ? effectiveDigests(captureEffective(session, undefined, session.deriveMessages()).transcript) : undefined
+      return session ? effectiveDigests(captureForHistory(session).transcript) : undefined
     },
     sessionId => {
       const session = ctx.get?.('sessions')?.get?.(sessionId)
-      return session ? captureEffective(session, undefined, session.deriveMessages()).transcript : undefined
+      return session ? captureForHistory(session).transcript : undefined
     },
   )
+  history.setProgramToolName = (toolName, sessionId) => {
+    const normalized = typeof toolName === 'string' && toolName.trim() ? toolName.trim() : ''
+    if (!normalized) return
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      sessionProgramToolNames.set(sessionId, normalized)
+    } else if (normalized !== 'run_code' || defaultProgramToolName === 'run_code') {
+      defaultProgramToolName = normalized
+    }
+  }
   ctx.provide('slimHistory', history)
 
   // Headless SDK profiles have no web channel.

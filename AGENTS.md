@@ -13,7 +13,7 @@
 - [历史工具、全文读取与计数](.agents/memory/history-lookup.md) — 核对 read_chat_turn、read_tool_call、双模式回查、关键词搜索、PTC 父子编号或长返回时读。
 - [上下文超窗与安全裁剪](.agents/memory/context-pressure.md) — 核对 128K 输出预算、主请求或压缩超窗、误归档和回查循环时读。
 - [记忆有效性与跨实例写入](.agents/memory/memory-provenance.md) — 调查子代理或分叉继承、旧记忆回退、重启恢复、迟到写入、详情缺失或摘要整份重复时读。
-- [桌面端挂载、设置与压缩页](.agents/memory/desktop-runtime.md) — 核对 Essence 改名、安装或重载、隐藏预设仍被默认选中、双预设切换、普通与分叉子代理的预设、重复接管或压缩入口消失时读。
+- [桌面端挂载、设置与压缩页](.agents/memory/desktop-runtime.md) — 核对 Essence 改名、安装或重载、隐藏预设仍被默认选中、双预设切换、普通与分叉子代理的预设、压缩页发送上下文视图、重复接管或压缩入口消失时读。
 - [本机 SDK 验证与版本边界](.agents/memory/sdk-verification.md) — 运行隔离回归、复核云端结论、排查 DSH_HOME 隔离、Windows 测试目录或 DSH 升级兼容性时读。
 <!-- memory-index:end -->
 

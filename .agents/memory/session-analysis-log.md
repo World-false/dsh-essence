@@ -3,7 +3,7 @@ name: session-analysis-log
 description: "用户要求分析某个 DSH 会话时读。按会话追加评估结果；每条都是单次样本，不能外推成规律。"
 metadata:
   type: project
-  updated: 2026-12-25
+  updated: 2026-12-26
 ---
 
 # 会话分析案例记录
@@ -29,6 +29,8 @@ metadata:
 | 2026-12-23 | `session-b21caa79-0907-4926-b499-5a1f54ff0851` | 会话质量、子代理预设与异常轮合组方案 | 9 次自动压缩成功，复核发现两处语义错误。第 10 轮方案可行，部分理由有误 | 见下 |
 | 2026-12-23 | `session-640fa084-f959-4beb-913f-b1780177885e` | 核对第 6–8 轮意图与延迟轮次下补充记忆位置 | 助手误读提案并错称延迟轮带提醒，直接促成按覆盖位插记忆 | 见下 |
 | 2026-12-25 | `session-c79deb58-b4ec-4164-8120-8743099c8bec` | 表现是否达到完美预期（事实/记忆/中断重发/子代理衔接/缓存与压缩成本） | 记忆与续跑内容质量高，但非完美：2 条撤回标记 `(empty message)` 常驻、记忆膨胀至 4–6 万字致压缩重抄（可探索伪记忆文件+编辑工具增量编辑）、部分轮次因前置区新增规则/技能掉缓存；异常轮合组未经本轮检验（用户撤回重发后非有效异常轮） | 见下 |
+| 2026-12-26 | `session-4a22c022-9bc9-4a49-aee2-b07d10e16a62` | 新版伪文件 `tools` 自动压缩实测质量与效果 | 3 次自动压缩 + 1 次主动 `/compact` 零失败、事实核对全准、会主动瘦身；第 2 轮大改时疑似大块 `edit` 比 `write` 多输出约 31%，主动预览记录 `durationMs=0` 且缺 token（随后已修） | 见下 |
+| 2026-12-26 | `session-846ae6db-bfd0-48de-ba5f-84263238d190` | 审查插件 bug 为何子代理跑到 365K–495K 上下文且迟迟未完 | 非插件故障；三因素叠加：① 全部 6 个 `ddd/deepseek-v4.1-flash-1214` 实例出现严重“拼写/乱码幻觉”（把正常英文 API/CSS/变量名当错别字，反复做字节/hex 核对与“是否注入 bug 基准测试”内耗）；② 严重雷霆大思考（单步最高 14.16 万字/3.5 万输出 token）且单轮内思考全文保留；③ 无范围约束的过度深挖（5 个 `standard` 子代理共读代码、挖宿主 `app.asar` 与历史日志，主会话自身又重读一遍） | 见下 |
 
 ## 2026-12-21 · session-c2854387-aef0-4ba4-ac0b-ed7707e8bd5e
 
@@ -118,3 +120,35 @@ metadata:
 ### 未验证项
 
 未抓实际出站请求体（缓存对比中的 Slim 消息序列为本地按 `surfaceOp` 与已提交记忆时间戳离线回放，非逐字节出站抓包）；网关后续转发与缓存淘汰策略未知；记忆正文只做了关键决策、状态、来源区分与部分源码事实抽查，未逐句核对全部 5 万字的静态台账是否有细微数字漂移。
+
+## 2026-12-26 · session-4a22c022-9bc9-4a49-aee2-b07d10e16a62
+
+**单次样本，有偶然性，不能外推。** 用户请核查全部使用新版代码后的压缩质量与效果。预设 `slim-standard`，工作区 `I:\WebChat`，主模型与压缩模型均为 `fenghe / deepseek-flash`（主请求 `reasoningEffort: high`），延迟 `1` 轮，`compressionMode: "tools"`。共 5 轮全部正常结束，367 步，第 4 轮后有 1 次手动分段 `/compact`（`seg:b26d7371`）。以下为本机时间。
+
+- **版本分界**：桌面端当前进程启动于 `2026-12-26 12:33:29`。第 1～3 轮（02:14–05:33）及前两次自动压缩（`1386.json`、`2092.json`）运行于复核修复前的新版 `tools` 代码；第 4 轮（12:50 起）、第 3 轮自动压缩（`3792.json`，13:13）、第 4 轮 `/compact`（13:30）和第 5 轮运行于最终修复版。
+- **稳定性与速度**：3 次自动压缩均 1 次请求、1 批、0 重试成功，耗时 12.1s / 12.3s / 13.3s；各轮 `turn/start→step1` 仅 56–298ms；4 份正文 SHA-256 与索引全部一致。第 4 轮主动 `/compact` 后，第 5 轮首步上下文由 45.3 万 token 降至 2.89 万 token（首步缓存命中 71.8%），且第 5 轮结束后未对已被主动覆盖的第 4 轮重复自动压缩。全会话 367 步加权缓存命中 98.25%（第 3、4 轮首步 0.7% / 7.5% 为跨 1.7h / 7.2h 间隔及重启后的正常缓存过期）。
+- **记忆质量与回查**：抽查 `I:\WebChat` 磁盘源码确认 `src/webchat/` 13+1 个文件、`tests/` 5 个文件、`pyproject.toml` 依赖、CLI 退出码、DeepSeek SSE 根因与未验证边界全部准确；第 3 轮从 PoC 升级正式包时主动将前两轮 7.9k PoC 细节压缩成 1 行总结，总记忆控制在 8,837 字符。第 2 轮用户误留占位符时，主模型主动调用 `read_chat_turn({mode:"search"})` 查证前文未给链接并拒绝猜测。
+- **观察到的两点问题（直接促成 12-26 后续优化）**：
+  1. 第 1、3 轮 `totalOutputChars` 仅比 `memoryChars` 多 105 / 286 字符（1 次 `write` 开销），但第 2 轮记忆从 5,225 涨到 7,942（仅保留开头 5 行 1,150 字符）时 `totalOutputChars` 达 10,424（比整份 `write` 多约 31%），推测系大块 `edit` 在 `old_string + new_string` 重复输出所致（未抓压缩出站体，不能完全排除思考文本）。随后已在提示词中补充小锚点 `edit` 与超半篇 `write` 边界。
+  2. 第 4 轮主动 `/compact` 预览提交在历史索引中记 `inputChars: 204,018`、`outputChars: 5,811`，但 `durationMs: 0` 且缺 token（旧预览提交流程未透传统计）。随后已修复并补齐压缩页「发送上下文」视图。
+- **未验证项**：未抓实际压缩出站请求体；本会话未出现子目录 `AGENTS.md`、技能加载、`dsh-rewind` 撤回或异常轮合组，也未进入数万字稳定记忆下局部小改的省输出检验。
+
+## 2026-12-26 · session-846ae6db-bfd0-48de-ba5f-84263238d190
+
+**单次样本，有偶然性，不能外推。** 用户询问为何审查本插件（`src/` 仅 19 文件、12,935 行、约 654 KB）时，各子代理跑到接近 500K 上下文且迟迟未跑完，是否进入雷霆大思考或思考异常。核查截至本机时间 2026-12-26 约 16:48（活动会话，主会话与 `review-storage` 仍在运行中）。主会话预设 `slim-standard`，5 个并行子代理均为原生 `standard`（未启用 Slim），路由均为 `ddd / deepseek-v4.1-flash-1214`（`reasoningEffort: high`，窗口 1,000,000），全流程仍停留在第 1 轮（无轮间压缩）。
+
+- **截至核查时的实测规模**：
+  - 主会话（`session-846ae6db`）：运行 34.4 min，113 步，324K token（模型输出占增长 23.4%），派发子代理后自己又 `read` 47 次、`pwsh` 54 次，随后进入 `wait_agent` 轮询等待。
+  - `review-effective-context`（`4b5ab8c2`）：已完成（22.0 min，69 步，**494.6K** token），累计推理 82.0 万字符，**单步第 23 步推理达 141,605 字符 / 35,204 输出 token**，第 33 步 102,104 字符 / 26,238 输出 token；自身输出占上下文增长 **47.8%**。
+  - `review-storage`（`59f8c459`）：**仍在运行**（29.4 min，142 步，**474.6K** token，156 次工具调用，含 120+ 次 `pwsh`、63 次翻查宿主 `app.asar`/历史日志），输出占增长 34.3%；至第 142 步仍在对 `web_search` 参数名做逐字节比对。
+  - `review-client`（`6356ed77`）：已完成（25.5 min，116 步，**374.0K** token，90 次 `pwsh` 切片读文件），输出占增长 41.2%。
+  - `review-runtime-tools`（`9f22c55c`）：已完成（19.9 min，114 步，**394.0K** token，单步第 111 步推理 74,538 字符，另调 10 次 `cordis_inspect` 与读宿主 `app.asar`），输出占增长 41.8%。
+  - `review-compression`（`f542222b`）：已完成（17.5 min，85 步，**377.7K** token，单步第 83/32/60 步均超 5.1 万字符），输出占增长 45.9%。
+- **三项叠加根因（均非 `dsh-slim` 插件缺陷）**：
+  1. **严重的“拼写/乱码幻觉”贯穿全部 6 个实例**：本地磁盘与 DSH 日志里的原文完全干净（ASCII 正常），但模型在思考中普遍把标准 API/CSS/变量名（`Object.assign`、`Array.isArray`、`Number.isFinite`、`Date.now`、`AbortSignal`、`border-box`、`configured`、`abnormal`、`programToolName` 等）误认为“故意拼错的方言/被注入 bug 的测试环境”，出现 `Array.isArray vs Array.isArray`、`configured|configured`、`isFinite|isFinite` 等自我打转，并花大量步骤跑 PowerShell/Node 导出十六进制字节、查 `run-tests.mjs` 是否有转译器、翻同级插件核对 CSS。交叉检查同日其他 `ddd / deepseek-v4.1-flash-1214` 无关会话亦复现类似现象（`session-a8aaaace` 把正常域名当“mangled names”，`session-f36bf90f` 把正常越南语当“heavy diacritics mangled”）。
+  2. **雷霆大思考 + 同轮推理全程留存**：`reasoningEffort: high` 下多次出现单步 3 万～14 万字符的反复自我推翻（`review-effective-context` 推理中“Wait/Actually/Hold on/Hmm”类转折达 945 次）；相邻步 `promptTokens` 增量与上步 `outputTokens` 逐一吻合，证明第 1 轮内所有思考 token 全量累积进后续上下文，直接贡献了各子代理 **34%～48%** 的上下文膨胀。
+  3. **范围失控与高重复检索**：父提示词未设步数/外部文件边界且要求“通读相关文件并核对属性拼写”，各子代理除反复跨读其他模块与测试外，还大量翻查宿主 `app.asar`、`cordis_inspect`、同级插件与真实历史日志，加之主会话等待期间自己重读代码，导致 6 个并发上下文合计超过 240 万 token。
+- **未验证项**：未抓 DSH 与 `ddd` 端点之间的原始 HTTP 出入站请求/响应体，无法仅凭会话日志区分“拼写幻觉”究竟源自 `ddd` 代理/网关侧的双向文本混淆、服务端分词/映射故障，还是其他中间层处理；亦未逐条复核各子代理最终产出的候选 bug 报告质量。
+- **补充对照（同模型跨渠道首步 token 数）**：初查误将 12-26 的 `ddd`（`16,898`）比 12-24 的 `bbb`（`16,462`）多出约 430 token 归因于 `ddd` 渠道膨胀；**2026-12-26 复核更正**：核对全部 `user/message` 总长后发现，12-24（`9,322` 字）到 12-26（`10,636–10,741` 字）之间 `<system-reminder>` 技能/指令增加了约 1.3K 字符；同日 `fenghe / deepseek-flash` 对照会话 `session-41c74787-011d-4b73-b246-431ec85a3d06`（`totalUserChars=10,741`）首步为 `16,931` token，与 `ddd` 的 `session-64fef634`（`10,728` 字，`16,940` token）基本一致，因此**不能**凭 token 数差值推断存在大规模多字节字符注入。
+- **同日双渠道最小对照（`session-64fef634` vs `session-41c74787`，均为 `reasoningEffort: high`）**：同样 5 词拆写与拼写检查任务下，`ddd / deepseek-v4.1-flash-1214`（`session-64fef634`）首轮发 `enableSlimPtc|enableSlimPtc`、次轮耗 2,763 输出 token 坚称 `The word "Slim" doesn't exist` / 像瑞典语并在正文判 `Slim 可疑`、思考自发拼错 `Number.isIniteger`；而 `fenghe / deepseek-flash`（`session-41c74787`）仅耗 377 输出 token 一步准确完成，无任何拼写幻觉或自我错拼。证实问题出在 `ddd` 渠道（或该端点上的 1214 实例），`fenghe` 渠道正常。
+- **2026-12-27 降思考强度复测（`session-1ad7ce3d-96d8-472e-8532-50de582c1762`，`ddd / deepseek-v4.1-flash-1214`，`reasoningEffort: low`）**：同样 5 词且明确禁止调用工具，首步 `16,936` token，在 **`low` 思考**下仍暴走烧出 **3,039 输出 token / 9,250 字符思考**（为 `fenghe` `high` 思考 377 token 的 8 倍）。虽然最终正文 5 个词勉强答对，但思考过程里对 `Array.isArray`、`Number.isFinite`、`enableSlimPtc`、`configured` 四个词全线鬼打墙（如 `Truth: Array.isArray is NOT the real one; the real is Array.isArray`、`Number.isFinite is not real; real is Number.isFinite`），且反复出现“整词判断必称拼错，被迫逐字母拆开 `f-i-n-i-t-e` / `c-o-n-f-i-g-u-r-e-d` 后才惊讶发现字母一致”的模式。说明降低 `reasoningEffort` 无法消除 `ddd` 的拼写幻觉，且进一步指向服务端推理/词级表征或引擎异常而非单纯代理文本改写。

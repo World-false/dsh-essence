@@ -60,8 +60,11 @@ function integerOr(value, fallback, minimum = 0) {
   return Number.isFinite(value) && Number.isInteger(value) && value >= minimum ? value : fallback
 }
 
-export function normalizeConfig(input = {}) {
+export function normalizeConfig(input = {}, logger = undefined) {
   const raw = input && typeof input === 'object' ? input : {}
+  const warnInvalid = (key, reason) => {
+    if (raw[key] !== undefined) logger?.warn?.(`dsh-slim: ignoring config.${key}=${JSON.stringify(raw[key])} (${reason})`)
+  }
   const config = { ...CONFIG_DEFAULTS, ...raw }
   config.presetId = typeof config.presetId === 'string' ? config.presetId.trim() : ''
   config.mode = config.mode === 'standard' ? 'standard' : 'ptc'
@@ -75,21 +78,35 @@ export function normalizeConfig(input = {}) {
   config.safetyTokens = integerOr(config.safetyTokens, CONFIG_DEFAULTS.safetyTokens, 0)
   config.coldStartToolsReserveTokens = integerOr(config.coldStartToolsReserveTokens, CONFIG_DEFAULTS.coldStartToolsReserveTokens, 0)
   config.summaryMaxTokens = integerOr(config.summaryMaxTokens, CONFIG_DEFAULTS.summaryMaxTokens, 256)
+  if (raw.summaryMaxTokens !== undefined && config.summaryMaxTokens === CONFIG_DEFAULTS.summaryMaxTokens) {
+    warnInvalid('summaryMaxTokens', 'must be an integer >= 256')
+  }
   config.compressionMaxOutputTokens = integerOr(config.compressionMaxOutputTokens, undefined, 256)
+  if (raw.compressionMaxOutputTokens !== undefined && config.compressionMaxOutputTokens === undefined) {
+    warnInvalid('compressionMaxOutputTokens', 'must be an integer >= 256')
+  }
   if (config.compressionMaxOutputTokens && config.summaryMaxTokens) {
     config.compressionMaxOutputTokens = Math.max(config.summaryMaxTokens, config.compressionMaxOutputTokens)
   }
   config.maxMemoryChars = integerOr(config.maxMemoryChars, CONFIG_DEFAULTS.maxMemoryChars, 4000)
+  if (raw.maxMemoryChars !== undefined && config.maxMemoryChars === CONFIG_DEFAULTS.maxMemoryChars) {
+    warnInvalid('maxMemoryChars', 'must be an integer >= 4000')
+  }
   config.compressionRetries = integerOr(config.compressionRetries, CONFIG_DEFAULTS.compressionRetries, 0)
   config.compressionRetryDelayMs = integerOr(config.compressionRetryDelayMs, CONFIG_DEFAULTS.compressionRetryDelayMs, 0)
   config.catchupBackoffMs = integerOr(config.catchupBackoffMs, CONFIG_DEFAULTS.catchupBackoffMs, 0)
   config.compressionWaitMs = Math.min(2147483647, integerOr(config.compressionWaitMs, CONFIG_DEFAULTS.compressionWaitMs))
   config.maxOverflowRetries = integerOr(config.maxOverflowRetries, CONFIG_DEFAULTS.maxOverflowRetries, 0)
   config.maxCompressionInputChars = integerOr(config.maxCompressionInputChars, CONFIG_DEFAULTS.maxCompressionInputChars, 4000)
+  if (raw.maxCompressionInputChars !== undefined && raw.maxCompressionInputChars !== CONFIG_DEFAULTS.maxCompressionInputChars && config.maxCompressionInputChars === CONFIG_DEFAULTS.maxCompressionInputChars) {
+    warnInvalid('maxCompressionInputChars', 'must be an integer >= 4000')
+  }
   if (config.reserveOutputTokens !== undefined && !(Number.isInteger(config.reserveOutputTokens) && config.reserveOutputTokens > 0)) {
+    warnInvalid('reserveOutputTokens', 'must be a positive integer')
     config.reserveOutputTokens = undefined
   }
   if (config.compressionInputChars !== undefined && !(Number.isInteger(config.compressionInputChars) && config.compressionInputChars >= 1000)) {
+    warnInvalid('compressionInputChars', 'must be an integer >= 1000')
     config.compressionInputChars = undefined
   }
   const provider = typeof config.summarizationProvider === 'string' ? config.summarizationProvider.trim() : ''
@@ -133,7 +150,13 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
         ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
         break
       }
-      const settled = await waitWithAbort(current, untilDetached, remaining)
+      let settled
+      try {
+        settled = await waitWithAbort(current, untilDetached, remaining)
+      } catch (error) {
+        if (ctl.detached.signal.aborted && !signal.aborted) return
+        throw error
+      }
       if (!settled) {
         ctl.waitedWorker = current
         ctl.logger.warn?.(`dsh-slim: compression wait timed out after ${timeout} ms, using last committed memory`)
@@ -150,7 +173,7 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
 }
 
 export function apply(ctx, inputConfig = {}) {
-  const config = normalizeConfig(inputConfig)
+  const config = normalizeConfig(inputConfig, ctx.logger)
   const storageDirectory = resolveStorageDir(ctx, config)
   const store = new SlimStore(storageDirectory)
   const fallbackHistory = new SlimHistoryService(storageDirectory)
@@ -158,10 +181,12 @@ export function apply(ctx, inputConfig = {}) {
     const shared = ctx.get?.('slimHistory')
     if (shared && typeof shared.setDirectory === 'function' && shared.store) {
       shared.setDirectory(storageDirectory)
+      shared.setProgramToolName?.(config.programToolName)
       return shared
     }
     return fallbackHistory
   }
+  getHistory()
   const controllers = new Map()
   const bySession = new WeakMap()
 
@@ -257,46 +282,53 @@ export function apply(ctx, inputConfig = {}) {
     })
     ctl.ctx = ctx
     const history = getHistory()
+    history.setProgramToolName?.(config.programToolName, session.id)
     ctl.detached = new AbortController()
-    ctl.restoreRequestView = installRequestView(ctl)
-    ctl.history = new CompressionHistoryRecorder(
-      history.store,
-      session.id,
-      ctx.logger,
-      () => ctl.refresh().memory,
-      () => ctl.digests(),
-      () => ctl.refresh().compaction,
-      () => getCompactionSegments(ctl.refresh(), ctl.view().transcript),
-      () => ctl.view().transcript,
-    )
-    if (!adopted && raw?.memory && !state.memory) ctl.refresh()
-    ctl.unregisterHistoryLive = history.registerLive(session.id, {
-      snapshot: () => ctl.history.snapshot(),
-      contextSnapshot: () => {
-        const view = ctl.view()
-        const state = ctl.refresh(view)
-        return {
-          view,
-          state,
-          sessionId: session.id,
-          mode: config.mode === 'standard' ? 'standard' : 'ptc',
-        }
-      },
-    })
-    ctl.unregisterCompactBridge = ctx.get?.('slimCompactBridge')?.register(session.id, {
-      inspect: () => inspectCompactionRuler(ctl),
-      generate: (options) => startCompactionPreview(ctl, options),
-      progress: (previewId) => getCompactionPreview(ctl, previewId),
-      cancel: (previewId) => cancelCompactionPreview(ctl, previewId),
-      discard: (previewId) => discardCompactionPreview(ctl, previewId),
-      commit: (options) => commitCompactionPreview(ctl, options),
-    }) ?? null
-    ctl.lastGeneration = session.surface.contentGeneration
-    ctl.overflowRetries = 0
-    ctl.overflowTrial = null
-    controllers.set(session.id, ctl)
-    bySession.set(session, ctl)
-    activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
+    try {
+      ctl.restoreRequestView = installRequestView(ctl)
+      ctl.history = new CompressionHistoryRecorder(
+        history.store,
+        session.id,
+        ctx.logger,
+        () => ctl.refresh().memory,
+        () => ctl.digests(),
+        () => ctl.refresh().compaction,
+        () => getCompactionSegments(ctl.refresh(), ctl.view().transcript),
+        () => ctl.view().transcript,
+        () => ctl.refresh().compression?.retry,
+      )
+      if (!adopted && raw?.memory && !state.memory) ctl.refresh()
+      ctl.unregisterHistoryLive = history.registerLive(session.id, {
+        snapshot: () => ctl.history.snapshot(),
+        contextSnapshot: () => {
+          const view = ctl.view()
+          const state = ctl.refresh(view)
+          return {
+            view,
+            state,
+            sessionId: session.id,
+            mode: config.mode === 'standard' ? 'standard' : 'ptc',
+          }
+        },
+      })
+      ctl.unregisterCompactBridge = ctx.get?.('slimCompactBridge')?.register(session.id, {
+        inspect: () => inspectCompactionRuler(ctl),
+        generate: (options) => startCompactionPreview(ctl, options),
+        progress: (previewId) => getCompactionPreview(ctl, previewId),
+        cancel: (previewId) => cancelCompactionPreview(ctl, previewId),
+        discard: (previewId) => discardCompactionPreview(ctl, previewId),
+        commit: (options) => commitCompactionPreview(ctl, options),
+      }) ?? null
+      ctl.lastGeneration = session.surface.contentGeneration
+      ctl.overflowRetries = 0
+      ctl.overflowTrial = null
+      controllers.set(session.id, ctl)
+      bySession.set(session, ctl)
+      activeOwner.set(session, { ctl, detach: () => detachController(ctl) })
+    } catch (error) {
+      detachController(ctl)
+      throw error
+    }
     if (!hasDelay
       || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
         || (Array.isArray(raw.compactions) && raw.compactions.length !== ctl.state.compactions.length)
@@ -353,10 +385,17 @@ export function apply(ctx, inputConfig = {}) {
           if (signal.aborted || error?.code === 'CANCELLED' || error?.name === 'AbortError') {
             return { kind: 'error', text: '主动压缩已取消，原有历史摘要、有效记忆和历史问答原文均保留，可以继续对话。' }
           }
+          const segments = getCompactionSegments(ctl.state)
           const compactionTurn = ctl.state.compaction?.coversThroughTurn
+            ?? segments.reduce((max, seg) => Number.isInteger(seg?.endTurn) ? Math.max(max, seg.endTurn) : max, null)
           const memoryTurn = ctl.state.memory?.coversThroughTurn
           const coverageParts = []
-          if (compactionTurn) coverageParts.push(`已有历史摘要覆盖至第 ${compactionTurn} 轮`)
+          if (compactionTurn) {
+            const hasFull = Boolean(ctl.state.compaction?.coversThroughTurn) || segments.some(seg => seg?.mode === 'full')
+            coverageParts.push(hasFull
+              ? `已有历史摘要覆盖至第 ${compactionTurn} 轮`
+              : `已有分段历史摘要（最高至第 ${compactionTurn} 轮）`)
+          }
           if (memoryTurn) coverageParts.push(`已有自动记忆覆盖至第 ${memoryTurn} 轮`)
           const progress = coverageParts.length ? coverageParts.join('，') : '当前尚无已提交的摘要或记忆'
           const reason = error?.message?.trim() || (error?.code ? `错误码：${error.code}` : '')
@@ -430,11 +469,17 @@ export function apply(ctx, inputConfig = {}) {
     const decision = await next()
     const ctl = bySession.get(agent.session)
     if (!ctl || ctl.disposed || decision.kind !== 'enter' || signal.aborted) return decision
-    const pending = maybeStartCatchup(ctl)
-    if (step === 1 && pending) {
-      await waitForPreviousMemory(ctl, pending, signal, turn)
+    try {
+      const pending = maybeStartCatchup(ctl)
+      if (step === 1 && pending) {
+        await waitForPreviousMemory(ctl, pending, signal, turn)
+        if (signal.aborted) throw abortError(signal)
+        if (ctl.disposed) return decision
+      }
+    } catch (error) {
       if (signal.aborted) throw abortError(signal)
       if (ctl.disposed) return decision
+      ctx.logger?.warn?.(`dsh-slim: background compression check skipped: ${String(error)}`)
     }
     try {
       const info = await ctx.llm.resolveModelInfo(modelSelection.provider, modelSelection.model, signal)
@@ -464,13 +509,16 @@ export function apply(ctx, inputConfig = {}) {
     return decision
   })
 
-  ctx.on('agent/request-error', async ({ agent, failure, provider, signal }, next) => {
+  ctx.on('agent/request-finish', async ({ agent, config: callConfig, reason, signal }, next) => {
+    if (reason?.kind !== 'error' && reason?.kind !== 'aborted') return next()
     const ctl = bySession.get(agent.session)
     if (!ctl || ctl.disposed) return next()
     if (ctl.overflowTrial) {
       await rollbackOverflowTrial(ctl)
       return next()
     }
+    const failure = reason.failure
+    const provider = callConfig?.provider
     if (failure?.code !== 'CONTEXT_WINDOW_EXCEEDED' || signal.aborted) return next()
     if (ctl.overflowRetries >= config.maxOverflowRetries) return next()
     try {
@@ -479,7 +527,14 @@ export function apply(ctx, inputConfig = {}) {
       let info
       try { info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal) } catch { info = undefined }
       const window = info?.context?.contextWindow ?? agent.session.requestContext?.()?.contextWindow
-      const reserve = capOutputBudgetTokens(header?.config?.maxTokens ?? info?.defaultMaxTokens ?? 4096)
+      const preferredMaxTokens = Number.isInteger(header?.config?.maxTokens) && header.config.maxTokens > 0
+        ? header.config.maxTokens
+        : undefined
+      const rawReserve = config.reserveOutputTokens ?? preferredMaxTokens ?? info?.defaultMaxTokens ?? 4096
+      const cappedReserve = capOutputBudgetTokens(rawReserve)
+      const reserve = Number.isFinite(window) && window > config.safetyTokens && cappedReserve >= Math.floor(window) - config.safetyTokens
+        ? Math.max(0, Math.min(cappedReserve, Math.floor(Math.floor(window) * 0.5), Math.floor(window) - config.safetyTokens - 1))
+        : cappedReserve
       const toolsTokens = estimateToolsTokens(header?.tools) + (header?.tools ? 0 : config.coldStartToolsReserveTokens)
       const fullPromptTarget = Number.isFinite(window)
         ? Math.max(0, Math.floor(window) - reserve - config.safetyTokens)

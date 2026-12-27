@@ -7,6 +7,24 @@ import { buildCompressionMaterial } from './history.js'
 // Serialize atomic writes per file path so an older detached controller's
 // in-flight write can never race with or overwrite a newer controller's save.
 const pendingStateWrites = new Map()
+const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+export function renameAtomicSync(temporary, target, canPublish, maxAttempts = 8) {
+  for (let attempt = 1; ; attempt += 1) {
+    if (canPublish && !canPublish()) return false
+    try {
+      renameSync(temporary, target)
+      return true
+    } catch (error) {
+      if (!TRANSIENT_RENAME_CODES.has(error?.code) || attempt >= maxAttempts) throw error
+      sleepSync(Math.min(100, 15 * attempt))
+    }
+  }
+}
 
 function sessionKey(sessionId) {
   return createHash('sha256').update(String(sessionId)).digest('hex')
@@ -52,7 +70,11 @@ export class SlimStore {
         }
         // Keep the publish gate and rename synchronous in the same turn so a
         // controller cannot be disposed or invalidated across an await gap.
-        renameSync(temporary, target)
+        const published = renameAtomicSync(temporary, target, canPublish)
+        if (!published) {
+          await rm(temporary, { force: true })
+          return false
+        }
         return true
       } catch (error) {
         await handle.close().catch(() => {})
@@ -69,8 +91,18 @@ export class SlimStore {
     return run
   }
 
-  async delete(sessionId) {
-    await rm(this.pathFor(sessionId), { force: true })
+  delete(sessionId) {
+    const target = this.pathFor(sessionId)
+    const previous = pendingStateWrites.get(target) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(async () => {
+      await rm(target, { force: true })
+    })
+    pendingStateWrites.set(target, run)
+    const release = () => {
+      if (pendingStateWrites.get(target) === run) pendingStateWrites.delete(target)
+    }
+    void run.then(release, release)
+    return run
   }
 }
 

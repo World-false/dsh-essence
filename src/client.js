@@ -106,7 +106,7 @@ window.__ModuleLoader__.load({
       '.slim-cv-tab { padding: 5px 14px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); cursor: pointer; transition: color 140ms ease, background 140ms ease; }',
       '.slim-cv-tab:hover { color: var(--dsw-alias-label-primary); }',
       '.slim-cv-tab[aria-selected="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }',
-      '.slim-cv-tab:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-brand-primary)); outline-offset: 1px; }',
+      '.slim-cv-tab:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 1px; }',
       '.slim-ctx-summary { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); }',
       '.slim-ctx-summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }',
       '.slim-ctx-summary-strong { color: var(--dsw-alias-label-primary); font-weight: 600; }',
@@ -119,7 +119,7 @@ window.__ModuleLoader__.load({
       '.slim-ctx-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; box-sizing: border-box; padding: 11px 14px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }',
       'button.slim-ctx-card-head { cursor: pointer; }',
       'button.slim-ctx-card-head:hover { background: var(--dsw-alias-interactive-bg-hover); }',
-      'button.slim-ctx-card-head:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-brand-primary)); outline-offset: -1px; }',
+      'button.slim-ctx-card-head:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: -1px; }',
       '.slim-ctx-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }',
       '.slim-ctx-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }',
       '.slim-ctx-card-title { font: var(--dsw-font-s-strong-14); color: var(--dsw-alias-label-primary); }',
@@ -470,7 +470,8 @@ window.__ModuleLoader__.load({
       'record.attemptsLabel': '尝试次数',
       'record.retriesLabel': '重试次数',
       'record.chunkCountLabel': '分批数',
-      'record.inputLabel': '总输入字符',
+      'record.inputLabel': '输入字符',
+      'record.totalInputLabel': '总输入字符',
       'record.outputLabel': '输出字符',
       'record.totalOutputLabel': '累计输出字符',
       'record.inputTokensLabel': '输入 token',
@@ -526,6 +527,136 @@ window.__ModuleLoader__.load({
       'settings.loading': '正在读取 Essence 设置…',
       'settings.loadError': '读取 Essence 设置失败，当前显示默认值。',
       'settings.saveError': '保存 Essence 设置失败，请稍后重试。',
+      'settings.retry': '重试',
+      'compact.retry': '重试',
+      'compact.titleSelect': '主动压缩 · 选择轮次',
+      'compact.subtitleSelect': '单击独立压缩，拖选合并。模型默认参考全部精简历史和补充记忆，确认后只替换选中内容。',
+      'compact.titleGenerating': '正在生成压缩摘要',
+      'compact.subtitleGenerating': '各选区正在独立生成候选摘要；可暂时收起继续聊天，生成完成后再回来确认。',
+      'compact.titlePreview': '压缩结果预览与确认',
+      'compact.subtitlePreview': '以下为候选摘要，尚未替换原有历史；可暂时收起继续聊天，或勾选后确认替换。',
+      'compact.closeAria': '关闭',
+      'compact.minimizeAria': '暂时收起',
+      'compact.minimizeTitle': '暂时收起（保留当前进度/预览）',
+      'compact.inspectError': '读取对话轮次失败',
+      'compact.inspectLoading': '正在读取当前会话轮次…',
+      'compact.emptyTitle': '当前还没有可压缩的已完成轮次',
+      'compact.emptyBody': '请先完成至少一轮对话后再使用 /compact 主动压缩。',
+      'compact.selectAll': '一键全选',
+      'compact.clearSelection': '清空选择',
+      'compact.densityComfort': '舒适间距',
+      'compact.densityCompact': '紧凑刻度',
+      'compact.legendTurn': '单轮对话',
+      'compact.legendSummary': '已有摘要',
+      'compact.dragSelecting': '正在拖选：{range}',
+      'compact.dragMerge': '合并为 1 份摘要',
+      'compact.dragMergeReplace': '合并为 1 份摘要 · 替换重叠选区',
+      'compact.summaryGen': '已有摘要 · 第 {gen} 代',
+      'compact.tagDeferred': '延迟压缩 · 含工具记录',
+      'compact.tagUncompressed': '未自动压缩 · 含工具记录',
+      'compact.tagCompressed': '已自动压缩',
+      'compact.tokensApprox': '约 {count} tokens',
+      'compact.tooltipHint': '悬停刻度查看轮次预览 · 单击独立压缩 · 按住拖动合并区间',
+      'compact.rulerAria': '对话轮次刻度尺',
+      'compact.optionSummarySuffix': '（已有摘要）',
+      'compact.contextEstPrefix': '当前可见上下文约 ',
+      'compact.contextEstSuffix': ' tokens（估算）',
+      'compact.selectedEstPrefix': '已选约 ',
+      'compact.selectedEstShare': ' tokens（占 ',
+      'compact.selectedEstClose': '）',
+      'compact.clickToSeeShare': '点击或拖选刻度以查看占比',
+      'compact.segbarTitle': '#{index} {range} · 约 {tokens} tokens',
+      'compact.tasksSelected': '已选压缩任务（将生成 {count} 份独立摘要）',
+      'compact.tasksEmpty': '尚未选择任何轮次',
+      'compact.removeTaskAria': '移除任务 #{index}',
+      'compact.typeMerge': '区间合并',
+      'compact.typeRecompact': '摘要再压缩',
+      'compact.typeFull': '全量压缩',
+      'compact.typeSingle': '单轮压缩',
+      'compact.startingTitle': '正在启动压缩任务…',
+      'compact.preparing': '准备中',
+      'compact.startingStatus': '启动中…',
+      'compact.beforeTokens': ' · 压缩前约 {count} tokens',
+      'compact.invalidated': ' · 已失效',
+      'compact.generatingTitle': '正在生成摘要（已完成 {completed} / {total}）',
+      'compact.generatingStatus': '生成中…',
+      'compact.groupStale': '已过期：{reason}',
+      'compact.groupHistoryChanged': '历史已变化',
+      'compact.groupDone': '已完成 · ~{count} tokens',
+      'compact.groupFailed': '失败：{reason}',
+      'compact.groupUnknownError': '未知错误',
+      'compact.groupCancelled': '已取消',
+      'compact.groupPending': '等待中',
+      'compact.turnLabel': '第 {label} 轮',
+      'compact.refreshingPreview': '正在校验预览与当前历史的一致性…',
+      'compact.previewExpired': '之前的预览已过期或已被释放，请重新选择轮次。',
+      'compact.previewRefreshError': '校验当前历史失败：{message}',
+      'compact.kpiBefore': '已勾选替换前估算',
+      'compact.kpiAfter': '已勾选替换后估算',
+      'compact.kpiNet': '预计净变化',
+      'compact.unchecked': '未勾选',
+      'compact.savedLabel': '节省 ',
+      'compact.flatLabel': '持平 0%',
+      'compact.increasedLabel': '增加 ',
+      'compact.colReplace': '替换',
+      'compact.colTurn': '轮次',
+      'compact.colBefore': '压缩前(估)',
+      'compact.colAfter': '压缩后(估)',
+      'compact.colDelta': '变化',
+      'compact.deltaStale': '已过期',
+      'compact.deltaFailed': '失败',
+      'compact.deltaSaved': '节省 {pct}%',
+      'compact.deltaFlat': '持平 0%',
+      'compact.deltaIncreased': '增加 {pct}%',
+      'compact.badgeRecompact': '二次压缩',
+      'compact.badgeFull': '全量',
+      'compact.replaceAria': '替换 {label}',
+      'compact.staleReasonFallback': '历史已变化，无法替换',
+      'compact.failedReasonFallback': '压缩失败',
+      'compact.stalePaneHead': '第 {label} 轮 · 候选已失效',
+      'compact.staleCleared': '已清除失效内容',
+      'compact.stalePaneBody': '{reason} 请放弃本条或重新运行 /compact 选择当前有效轮次。',
+      'compact.staleBodyFallback': '原始历史已撤回或修改，原候选摘要及工作记录已清除。',
+      'compact.oldSummary': '旧摘要原文',
+      'compact.beforeContent': '压缩前内容',
+      'compact.beforeMainEst': '主请求约 {count} tokens',
+      'compact.beforeInputChars': ' · 压缩输入 {count} 字符',
+      'compact.emptyContent': '（无内容）',
+      'compact.expandDetails': '展开查看选中轮次的完整工作记录（含工具调用与结果，共 {count} 字符）',
+      'compact.newSummary': '新生成摘要',
+      'compact.notGenerated': '未生成',
+      'compact.failedSummaryFallback': '本次压缩失败，未生成新摘要。',
+      'compact.footerSelectSummary': '已选 {count} 项任务 · 压缩前约 ',
+      'compact.footerSelectSuffix': ' tokens（估算）',
+      'compact.footerSelectEmpty': '请选择至少一个刻度或拖动选择区间',
+      'compact.cancel': '取消',
+      'compact.start': '开始压缩',
+      'compact.footerGenerating': '正在调用压缩模型，尚未改动原有历史',
+      'compact.minimize': '暂时收起',
+      'compact.cancelGeneration': '取消生成',
+      'compact.footerValidating': '正在校验当前历史，请稍候…',
+      'compact.footerCheckedPrefix': '已勾选 {checked} / {total} 项 · ',
+      'compact.footerRelease': '预计释放约 ',
+      'compact.footerIncrease': '预计增加约 ',
+      'compact.footerTokens': ' tokens',
+      'compact.footerUnchecked': '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
+      'compact.discardAll': '全部放弃',
+      'compact.committing': '正在替换…',
+      'compact.committed': '已替换',
+      'compact.commitSelected': '替换已勾选内容',
+      'compact.startError': '启动主动压缩失败',
+      'compact.progressError': '读取压缩进度失败',
+      'compact.commitError': '替换失败，请重试',
+      'compact.dockRunning': '主动压缩中 {completed}/{total}',
+      'compact.dockStarting': '主动压缩启动中…',
+      'compact.dockError': '主动压缩失败：{error}',
+      'compact.dockReady': '预览待确认 · {count} 项可用',
+      'compact.dockViewProgress': '查看进度',
+      'compact.dockView': '查看',
+      'compact.dockResume': '恢复预览',
+      'compact.dockCancel': '取消',
+      'compact.dockClose': '关闭',
+      'compact.dockDiscard': '放弃',
       'tab.overview': '总览与记录',
       'tab.context': '发送上下文',
       'context.loading': '正在读取实际发送上下文…',
@@ -642,7 +773,8 @@ window.__ModuleLoader__.load({
       'record.attemptsLabel': 'Attempts',
       'record.retriesLabel': 'Retries',
       'record.chunkCountLabel': 'Batches',
-      'record.inputLabel': 'Total input characters',
+      'record.inputLabel': 'Input characters',
+      'record.totalInputLabel': 'Total input characters',
       'record.outputLabel': 'Output characters',
       'record.totalOutputLabel': 'Total output characters',
       'record.inputTokensLabel': 'Input tokens',
@@ -698,6 +830,136 @@ window.__ModuleLoader__.load({
       'settings.loading': 'Loading Essence settings…',
       'settings.loadError': 'Could not load Essence settings; showing defaults.',
       'settings.saveError': 'Could not save Essence settings. Please try again.',
+      'settings.retry': 'Retry',
+      'compact.retry': 'Retry',
+      'compact.titleSelect': 'Active Compaction · Select Turns',
+      'compact.subtitleSelect': 'Click a turn to compact it alone, or drag to merge a range. The model sees all condensed history and memory, and only replaces what you confirm.',
+      'compact.titleGenerating': 'Generating Compaction Summaries',
+      'compact.subtitleGenerating': 'Each range is generating a candidate summary independently. You can minimize this dialog to keep chatting and return later to confirm.',
+      'compact.titlePreview': 'Preview & Confirm Compaction',
+      'compact.subtitlePreview': 'These are candidate summaries and have not replaced history yet. Minimize to keep chatting, or select items to replace.',
+      'compact.closeAria': 'Close',
+      'compact.minimizeAria': 'Minimize',
+      'compact.minimizeTitle': 'Minimize (keeps current progress/preview)',
+      'compact.inspectError': 'Failed to load conversation turns',
+      'compact.inspectLoading': 'Loading session turns…',
+      'compact.emptyTitle': 'No completed turns available to compact yet',
+      'compact.emptyBody': 'Finish at least one conversation turn before running /compact.',
+      'compact.selectAll': 'Select all',
+      'compact.clearSelection': 'Clear',
+      'compact.densityComfort': 'Comfortable',
+      'compact.densityCompact': 'Compact',
+      'compact.legendTurn': 'Single turn',
+      'compact.legendSummary': 'Existing summary',
+      'compact.dragSelecting': 'Selecting: {range}',
+      'compact.dragMerge': 'Merge into 1 summary',
+      'compact.dragMergeReplace': 'Merge into 1 summary · replaces overlap',
+      'compact.summaryGen': 'Summary · gen {gen}',
+      'compact.tagDeferred': 'Deferred · includes tool logs',
+      'compact.tagUncompressed': 'Not auto-compressed · includes tool logs',
+      'compact.tagCompressed': 'Auto-compressed',
+      'compact.tokensApprox': '~{count} tokens',
+      'compact.tooltipHint': 'Hover a tick to preview · click for single turn · drag to merge a range',
+      'compact.rulerAria': 'Conversation turn ruler',
+      'compact.optionSummarySuffix': ' (existing summary)',
+      'compact.contextEstPrefix': 'Visible context ~',
+      'compact.contextEstSuffix': ' tokens (est.)',
+      'compact.selectedEstPrefix': 'Selected ~',
+      'compact.selectedEstShare': ' tokens (',
+      'compact.selectedEstClose': ')',
+      'compact.clickToSeeShare': 'Click or drag ticks to estimate share',
+      'compact.segbarTitle': '#{index} {range} · ~{tokens} tokens',
+      'compact.tasksSelected': 'Selected tasks ({count} independent summaries)',
+      'compact.tasksEmpty': 'No turns selected yet',
+      'compact.removeTaskAria': 'Remove task #{index}',
+      'compact.typeMerge': 'Range merge',
+      'compact.typeRecompact': 'Re-compact summary',
+      'compact.typeFull': 'Full compaction',
+      'compact.typeSingle': 'Single turn',
+      'compact.startingTitle': 'Starting compaction tasks…',
+      'compact.preparing': 'Preparing',
+      'compact.startingStatus': 'Starting…',
+      'compact.beforeTokens': ' · ~{count} tokens before',
+      'compact.invalidated': ' · stale',
+      'compact.generatingTitle': 'Generating summaries ({completed} / {total} done)',
+      'compact.generatingStatus': 'Running…',
+      'compact.groupStale': 'Stale: {reason}',
+      'compact.groupHistoryChanged': 'history changed',
+      'compact.groupDone': 'Done · ~{count} tokens',
+      'compact.groupFailed': 'Failed: {reason}',
+      'compact.groupUnknownError': 'unknown error',
+      'compact.groupCancelled': 'Cancelled',
+      'compact.groupPending': 'Pending',
+      'compact.turnLabel': 'Turn {label}',
+      'compact.refreshingPreview': 'Validating preview against current history…',
+      'compact.previewExpired': 'The previous preview expired or was released. Please select turns again.',
+      'compact.previewRefreshError': 'Could not validate current history: {message}',
+      'compact.kpiBefore': 'Checked before (est.)',
+      'compact.kpiAfter': 'Checked after (est.)',
+      'compact.kpiNet': 'Estimated net change',
+      'compact.unchecked': 'None checked',
+      'compact.savedLabel': 'Save ',
+      'compact.flatLabel': 'Unchanged 0%',
+      'compact.increasedLabel': 'Add ',
+      'compact.colReplace': 'Apply',
+      'compact.colTurn': 'Turns',
+      'compact.colBefore': 'Before (est.)',
+      'compact.colAfter': 'After (est.)',
+      'compact.colDelta': 'Delta',
+      'compact.deltaStale': 'Stale',
+      'compact.deltaFailed': 'Failed',
+      'compact.deltaSaved': 'Save {pct}%',
+      'compact.deltaFlat': '0%',
+      'compact.deltaIncreased': '+{pct}%',
+      'compact.badgeRecompact': 'Re-compact',
+      'compact.badgeFull': 'Full',
+      'compact.replaceAria': 'Replace {label}',
+      'compact.staleReasonFallback': 'History changed; cannot replace',
+      'compact.failedReasonFallback': 'Compaction failed',
+      'compact.stalePaneHead': 'Turn {label} · candidate invalidated',
+      'compact.staleCleared': 'Stale content cleared',
+      'compact.stalePaneBody': '{reason} Discard this item or rerun /compact to select valid turns.',
+      'compact.staleBodyFallback': 'Original history was withdrawn or changed; candidate summary and logs were cleared.',
+      'compact.oldSummary': 'Previous summary',
+      'compact.beforeContent': 'Original content',
+      'compact.beforeMainEst': 'Main request ~{count} tokens',
+      'compact.beforeInputChars': ' · compaction input {count} chars',
+      'compact.emptyContent': '(empty)',
+      'compact.expandDetails': 'Show full work logs for selected turns (tool calls & results, {count} chars)',
+      'compact.newSummary': 'Generated summary',
+      'compact.notGenerated': 'Not generated',
+      'compact.failedSummaryFallback': 'Compaction failed; no new summary was generated.',
+      'compact.footerSelectSummary': 'Selected {count} task(s) · ~',
+      'compact.footerSelectSuffix': ' tokens before (est.)',
+      'compact.footerSelectEmpty': 'Select at least one tick or drag a range',
+      'compact.cancel': 'Cancel',
+      'compact.start': 'Start compaction',
+      'compact.footerGenerating': 'Calling compaction model; history has not been changed yet',
+      'compact.minimize': 'Minimize',
+      'compact.cancelGeneration': 'Cancel',
+      'compact.footerValidating': 'Validating current history…',
+      'compact.footerCheckedPrefix': '{checked} / {total} checked · ',
+      'compact.footerRelease': 'Est. save ~',
+      'compact.footerIncrease': 'Est. increase ~',
+      'compact.footerTokens': ' tokens',
+      'compact.footerUnchecked': 'Nothing checked (minimize, check items, or discard all)',
+      'compact.discardAll': 'Discard all',
+      'compact.committing': 'Replacing…',
+      'compact.committed': 'Replaced',
+      'compact.commitSelected': 'Replace checked',
+      'compact.startError': 'Failed to start active compaction',
+      'compact.progressError': 'Failed to load compaction progress',
+      'compact.commitError': 'Replacement failed, please retry',
+      'compact.dockRunning': 'Compacting {completed}/{total}',
+      'compact.dockStarting': 'Starting compaction…',
+      'compact.dockError': 'Compaction failed: {error}',
+      'compact.dockReady': 'Preview ready · {count} available',
+      'compact.dockViewProgress': 'Progress',
+      'compact.dockView': 'View',
+      'compact.dockResume': 'Preview',
+      'compact.dockCancel': 'Cancel',
+      'compact.dockClose': 'Close',
+      'compact.dockDiscard': 'Discard',
       'tab.overview': 'Overview & History',
       'tab.context': 'Request Context',
       'context.loading': 'Loading projected request context…',
@@ -811,7 +1073,8 @@ window.__ModuleLoader__.load({
       return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx)
     }
 
-    function formatRangeZh(startTurn, endTurn) {
+    function formatRange(startTurn, endTurn, t) {
+      if (t) return startTurn === endTurn ? t('record.turn', { turn: startTurn }) : t('record.range', { start: startTurn, end: endTurn })
       return startTurn === endTurn ? '第 ' + startTurn + ' 轮' : '第 ' + startTurn + '～' + endTurn + ' 轮'
     }
 
@@ -1065,7 +1328,9 @@ window.__ModuleLoader__.load({
 
     function readDismissedLocal(sessionId) {
       try {
-        const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('slim:dismissed:' + sessionId) : null
+        const storage = typeof localStorage !== 'undefined' ? localStorage
+          : typeof sessionStorage !== 'undefined' ? sessionStorage : null
+        const raw = storage ? storage.getItem('slim:dismissed:' + sessionId) : null
         return raw ? new Set(JSON.parse(raw)) : new Set()
       } catch {
         return new Set()
@@ -1074,8 +1339,10 @@ window.__ModuleLoader__.load({
 
     function writeDismissedLocal(sessionId, set) {
       try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem('slim:dismissed:' + sessionId, JSON.stringify([...set].slice(-50)))
+        const storage = typeof localStorage !== 'undefined' ? localStorage
+          : typeof sessionStorage !== 'undefined' ? sessionStorage : null
+        if (storage) {
+          storage.setItem('slim:dismissed:' + sessionId, JSON.stringify([...set].slice(-50)))
         }
       } catch {
         // Ignore storage restrictions.
@@ -1176,7 +1443,11 @@ window.__ModuleLoader__.load({
       function openCompactDialog(sessionId) {
         if (!sessionId) return
         setCompactState(sessionId, prev => {
-          const canRestore = prev.minimized && (prev.phase === 'generating' || (prev.phase === 'preview' && prev.previewId))
+          const canRestore = prev.minimized && (
+            prev.phase === 'generating'
+            || (prev.phase === 'preview' && prev.previewId)
+            || (prev.phase === 'select' && Boolean(prev.error))
+          )
           if (canRestore) {
             return {
               ...prev,
@@ -1232,12 +1503,12 @@ window.__ModuleLoader__.load({
       }
 
       function useCompactSessionState(sessionId) {
-        const [state, setState] = React.useState(() => getCompactState(sessionId))
+        const [entry, setEntry] = React.useState(() => ({ sessionId, state: getCompactState(sessionId) }))
         React.useEffect(() => {
-          setState(getCompactState(sessionId))
-          return subscribeCompactState(sessionId, setState)
+          setEntry({ sessionId, state: getCompactState(sessionId) })
+          return subscribeCompactState(sessionId, next => setEntry({ sessionId, state: next }))
         }, [sessionId])
-        return state
+        return entry.sessionId === sessionId ? entry.state : getCompactState(sessionId)
       }
 
       function CompactDialogModal({ sessionId, compactState }) {
@@ -1245,7 +1516,10 @@ window.__ModuleLoader__.load({
           open, phase, commitStatus, tasks, previewId, preview,
           checkedIds, userToggledIds, expandedIds, refreshingPreview, error, commitError,
         } = compactState
-        const [loading, setLoading] = React.useState(false)
+        const [loading, setLoading] = React.useState(() => Boolean(open && sessionId && phase === 'select'))
+        const [inspectNonce, setInspectNonce] = React.useState(0)
+        const [refreshError, setRefreshError] = React.useState(null)
+        const [refreshNonce, setRefreshNonce] = React.useState(0)
         const [ruler, setRuler] = React.useState(null)
         const [hoveredIdx, setHoveredIdx] = React.useState(null)
         const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
@@ -1265,14 +1539,19 @@ window.__ModuleLoader__.load({
           setDragState(next)
         }, [])
 
-        React.useEffect(() => () => {
-          for (const id of closeTimersRef.current) clearTimeout(id)
-          closeTimersRef.current = []
-          // If unmounted mid-close after a confirmed commit, finalize state cleanup immediately.
-          if (commitPhaseRef.current === 'done') {
-            const cur = getCompactState(sessionId)
-            if (cur.commitStatus === 'done') {
-              setCompactState(sessionId, createEmptyCompactState(cur.launchSeq + 1))
+        const mountedRef = React.useRef(true)
+        React.useEffect(() => {
+          mountedRef.current = true
+          return () => {
+            mountedRef.current = false
+            for (const id of closeTimersRef.current) clearTimeout(id)
+            closeTimersRef.current = []
+            // If unmounted mid-close after a confirmed commit, finalize state cleanup immediately.
+            if (commitPhaseRef.current === 'done') {
+              const cur = getCompactState(sessionId)
+              if (cur.commitStatus === 'done') {
+                setCompactState(sessionId, createEmptyCompactState(cur.launchSeq + 1))
+              }
             }
           }
         }, [sessionId])
@@ -1289,7 +1568,7 @@ window.__ModuleLoader__.load({
           if (!open || !sessionId || phase !== 'select') return undefined
           setLoading(true)
           setHoveredIdx(null)
-          setDragState(null)
+          updateDragState(null)
           setClosing(false)
 
           const controller = new AbortController()
@@ -1298,7 +1577,8 @@ window.__ModuleLoader__.load({
             try {
               const res = await ctx.connection.rpc.call('/dsh-slim', 'compactInspect', { sessionId }, controller.signal)
               if (!active || controller.signal.aborted) return
-              if (!res?.ok) throw new Error(res?.error?.message || '读取对话轮次失败')
+              if (!res?.ok) throw new Error(res?.error?.message || t('compact.inspectError'))
+              setCompactState(sessionId, prev => prev.error ? { ...prev, error: null } : prev)
               setRuler(res.value)
               setDense((res.value?.items?.length ?? 0) > 20)
             } catch (err) {
@@ -1314,7 +1594,7 @@ window.__ModuleLoader__.load({
             active = false
             controller.abort()
           }
-        }, [open, sessionId, phase])
+        }, [open, sessionId, phase, inspectNonce, updateDragState])
 
         // Refresh live token estimates & stale flags when preview is open & idle (pauses immediately on commit!)
         React.useEffect(() => {
@@ -1322,9 +1602,11 @@ window.__ModuleLoader__.load({
           const controller = new AbortController()
           let stopped = false
           let timer = null
+          setRefreshError(null)
 
           async function refreshLive() {
             if (stopped || commitPhaseRef.current !== 'idle') return
+            let shouldContinue = true
             try {
               const pr = await ctx.connection.rpc.call('/dsh-slim', 'compactProgress', {
                 sessionId,
@@ -1334,19 +1616,23 @@ window.__ModuleLoader__.load({
               if (!pr?.ok) {
                 const code = pr?.error?.code
                 if (code === 'PREVIEW_NOT_FOUND' || String(pr?.error?.message || '').includes('过期')) {
+                  shouldContinue = false
                   setCompactState(sessionId, prev => {
                     if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
                     return {
                       ...createEmptyCompactState(prev.launchSeq + 1),
                       open: true,
-                      error: '之前的预览已过期或已被释放，请重新选择轮次。',
+                      error: t('compact.previewExpired'),
                     }
                   })
                   return
                 }
+                shouldContinue = false
+                setRefreshError(pr?.error?.message || t('compact.progressError'))
                 return
               }
               const snapshot = pr.value
+              setRefreshError(null)
               setCompactState(sessionId, prev => {
                 if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
                 return {
@@ -1357,10 +1643,14 @@ window.__ModuleLoader__.load({
                   expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
                 }
               })
-            } catch {
-              // Keep refreshingPreview gate until a live snapshot confirms validity so stale cached content is never flashed.
+            } catch (err) {
+              if (!stopped && !controller.signal.aborted && commitPhaseRef.current === 'idle') {
+                // Keep refreshingPreview gate until a live snapshot confirms validity, but stop silent looping and surface retry.
+                shouldContinue = false
+                setRefreshError(errorText(err) || t('compact.progressError'))
+              }
             } finally {
-              if (!stopped && commitPhaseRef.current === 'idle') timer = setTimeout(refreshLive, 2500)
+              if (shouldContinue && !stopped && commitPhaseRef.current === 'idle') timer = setTimeout(refreshLive, 2500)
             }
           }
           void refreshLive()
@@ -1369,7 +1659,7 @@ window.__ModuleLoader__.load({
             controller.abort()
             if (timer) clearTimeout(timer)
           }
-        }, [open, sessionId, phase, previewId, commitPhase])
+        }, [open, sessionId, phase, previewId, commitPhase, refreshNonce])
 
         // Global pointerup + edge auto-scroll during active ruler drag
         const isDraggingActive = Boolean(dragState)
@@ -1442,25 +1732,16 @@ window.__ModuleLoader__.load({
             const wasDragging = ds.hasDragged
             const nowDragging = hasCrossedDragThreshold(ds, e.clientX)
             if (!nowDragging) return
+            const idx = pickTickIndexAtClientX(e.clientX)
+            if (idx != null) setHoveredIdx(idx)
             if (!wasDragging) {
-              const idx = pickTickIndexAtClientX(e.clientX)
-              if (idx != null) setHoveredIdx(idx)
               updateDragState(prev => (prev && !prev.hasDragged)
                 ? { ...prev, hasDragged: true, currentIdx: idx != null ? idx : prev.currentIdx }
                 : prev)
-            }
-            const scroller = rulerScrollRef.current
-            if (scroller) {
-              const rect = scroller.getBoundingClientRect()
-              if (e.clientX < rect.left || e.clientX > rect.right) {
-                const idx = pickTickIndexAtClientX(e.clientX)
-                if (idx != null) {
-                  setHoveredIdx(idx)
-                  updateDragState(prev => (prev && prev.currentIdx !== idx)
-                    ? { ...prev, currentIdx: idx, hasDragged: true }
-                    : prev)
-                }
-              }
+            } else if (idx != null) {
+              updateDragState(prev => (prev && prev.currentIdx !== idx)
+                ? { ...prev, currentIdx: idx, hasDragged: true }
+                : prev)
             }
           }
 
@@ -1509,7 +1790,7 @@ window.__ModuleLoader__.load({
               e.preventDefault()
               if (dragStateRef.current) {
                 dragPointerXRef.current = null
-                setDragState(null)
+                updateDragState(null)
                 return
               }
               handleMinimizeOrClose()
@@ -1517,7 +1798,7 @@ window.__ModuleLoader__.load({
           }
           window.addEventListener('keydown', onKeyDown)
           return () => window.removeEventListener('keydown', onKeyDown)
-        }, [open, handleMinimizeOrClose])
+        }, [open, handleMinimizeOrClose, updateDragState])
 
         if (!open) return null
 
@@ -1546,15 +1827,15 @@ window.__ModuleLoader__.load({
           const first = slice[0]
           const last = slice[slice.length - 1]
           if (!first || !last) return null
-          const rangeLabel = formatRangeZh(first.startTurn, last.endTurn)
+          const rangeLabel = formatRange(first.startTurn, last.endTurn, t)
           const isAll = task.kind === 'all' || (task.startIdx === 0 && task.endIdx === items.length - 1)
-          let typeLabel = '区间合并'
+          let typeLabel = t('compact.typeMerge')
           if (slice.length === 1 && first.kind === 'summary' && !(isAll && ruler?.hasMemory)) {
-            typeLabel = '摘要再压缩'
+            typeLabel = t('compact.typeRecompact')
           } else if (isAll) {
-            typeLabel = '全量压缩'
+            typeLabel = t('compact.typeFull')
           } else if (slice.length === 1) {
-            typeLabel = '单轮压缩'
+            typeLabel = t('compact.typeSingle')
           }
           let tokens = slice.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
           if (isAll && ruler?.hasMemory) tokens += (ruler.memoryEstimatedTokens ?? 0)
@@ -1608,7 +1889,7 @@ window.__ModuleLoader__.load({
               }
               return
             }
-            if (!res?.ok) throw new Error(res?.error?.message || '启动主动压缩失败')
+            if (!res?.ok) throw new Error(res?.error?.message || t('compact.startError'))
             const initial = res.value
             if (initial.status !== 'running') {
               if (initial.status === 'cancelled') {
@@ -1691,7 +1972,13 @@ window.__ModuleLoader__.load({
             })
             if (getCompactState(sessionId).previewId !== targetPreviewId) return
             if (!res?.ok) {
-              throw new Error(res?.error?.message || '替换失败，请重试')
+              throw new Error(res?.error?.message || t('compact.commitError'))
+            }
+            if (!mountedRef.current) {
+              setCompactState(sessionId, prev => prev.previewId === targetPreviewId
+                ? createEmptyCompactState(prev.launchSeq + 1)
+                : prev)
+              return
             }
             commitPhaseRef.current = 'done'
             setCompactState(sessionId, prev => prev.previewId === targetPreviewId
@@ -1701,19 +1988,22 @@ window.__ModuleLoader__.load({
             const holdMs = reduced ? 120 : 480
             const fadeMs = reduced ? 0 : 160
             const t1 = setTimeout(() => {
+              if (!mountedRef.current) return
               setClosing(true)
               const t2 = setTimeout(() => {
                 setCompactState(sessionId, prev => prev.previewId === targetPreviewId
                   ? createEmptyCompactState(prev.launchSeq + 1)
                   : prev)
-                setClosing(false)
+                if (mountedRef.current) setClosing(false)
               }, fadeMs)
               closeTimersRef.current.push(t2)
             }, holdMs)
             closeTimersRef.current.push(t1)
           } catch (err) {
-            commitPhaseRef.current = 'idle'
-            setClosing(false)
+            if (mountedRef.current) {
+              commitPhaseRef.current = 'idle'
+              setClosing(false)
+            }
             setCompactState(sessionId, prev => prev.previewId === targetPreviewId
               ? { ...prev, commitStatus: 'idle', commitError: errorText(err) }
               : prev)
@@ -1731,14 +2021,14 @@ window.__ModuleLoader__.load({
         const hoveredItem = hoveredIdx != null ? items[hoveredIdx] : null
         const tickWidth = dense ? 30 : items.length > 12 ? 42 : 56
 
-        let headerTitle = '主动压缩 · 选择轮次'
-        let headerSubtitle = '单击独立压缩，拖选合并。模型默认参考全部精简历史和补充记忆，确认后只替换选中内容。'
+        let headerTitle = t('compact.titleSelect')
+        let headerSubtitle = t('compact.subtitleSelect')
         if (phase === 'generating') {
-          headerTitle = '正在生成压缩摘要'
-          headerSubtitle = '各选区正在独立生成候选摘要；可暂时收起继续聊天，生成完成后再回来确认。'
+          headerTitle = t('compact.titleGenerating')
+          headerSubtitle = t('compact.subtitleGenerating')
         } else if (phase === 'preview') {
-          headerTitle = '压缩结果预览与确认'
-          headerSubtitle = '以下为候选摘要，尚未替换原有历史；可暂时收起继续聊天，或勾选后确认替换。'
+          headerTitle = t('compact.titlePreview')
+          headerSubtitle = t('compact.subtitlePreview')
         }
 
         const previewGroups = preview?.groups ?? []
@@ -1779,22 +2069,31 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'slim-cm-close',
             disabled: commitPhase !== 'idle',
-            'aria-label': phase === 'select' ? '关闭' : '暂时收起',
-            title: phase === 'select' ? '关闭' : '暂时收起（保留当前进度/预览）',
+            'aria-label': phase === 'select' ? t('compact.closeAria') : t('compact.minimizeAria'),
+            title: phase === 'select' ? t('compact.closeAria') : t('compact.minimizeTitle'),
             onClick: handleMinimizeOrClose,
           }, '×'),
         ),
         h('div', { className: 'slim-cm-body' },
-          error ? h('div', { className: 'slim-cv-error', role: 'alert' }, error) : null,
+          error ? h('div', { className: 'slim-cv-error', role: 'alert', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+            h('span', null, error),
+            phase === 'select' && !loading
+              ? h('button', {
+                  type: 'button',
+                  className: 'slim-cm-btn slim-cm-btn-sm',
+                  onClick: () => setInspectNonce(n => n + 1),
+                }, t('compact.retry'))
+              : null,
+          ) : null,
 
           phase === 'select' && loading
-            ? h(LoadingLine, { label: '正在读取当前会话轮次…' })
+            ? h(LoadingLine, { label: t('compact.inspectLoading') })
             : null,
 
-          phase === 'select' && !loading && items.length === 0
+          phase === 'select' && !loading && !error && items.length === 0
             ? h(EmptyState, {
-                title: '当前还没有可压缩的已完成轮次',
-                body: '请先完成至少一轮对话后再使用 /compact 主动压缩。',
+                title: t('compact.emptyTitle'),
+                body: t('compact.emptyBody'),
               })
             : null,
 
@@ -1806,30 +2105,30 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-sm',
                     onClick: () => setTasks([{ id: newTaskId(), startIdx: 0, endIdx: items.length - 1, kind: 'all' }]),
-                  }, '一键全选'),
+                  }, t('compact.selectAll')),
                   h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-sm',
                     disabled: tasks.length === 0,
                     onClick: () => setTasks([]),
-                  }, '清空选择'),
+                  }, t('compact.clearSelection')),
                   items.length > 14 ? h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-sm',
                     onClick: () => setDense(d => !d),
-                  }, dense ? '舒适间距' : '紧凑刻度') : null,
+                  }, dense ? t('compact.densityComfort') : t('compact.densityCompact')) : null,
                 ),
                 h('div', { className: 'slim-cm-legend' },
                   h('span', { className: 'slim-cm-legend-item' },
                     h('span', { className: 'slim-cm-legend-tick', 'aria-hidden': 'true' }),
-                    '单轮对话',
+                    t('compact.legendTurn'),
                   ),
                   h('span', { className: 'slim-cm-legend-item' },
                     h('span', { className: 'slim-cm-legend-summary-icon', 'aria-hidden': 'true' },
                       h('span', { className: 'slim-cm-legend-summary-dot' }),
                       h('span', { className: 'slim-cm-legend-tick-summary' }),
                     ),
-                    '已有摘要',
+                    t('compact.legendSummary'),
                   ),
                 ),
               ),
@@ -1838,9 +2137,9 @@ window.__ModuleLoader__.load({
                   isLiveDragRange
                     ? h('div', { className: 'slim-cm-tooltip', role: 'status' },
                         h('div', { className: 'slim-cm-tooltip-head' },
-                          '正在拖选：' + formatRangeZh(items[dragLo].startTurn, items[dragHi].endTurn),
+                          t('compact.dragSelecting', { range: formatRange(items[dragLo].startTurn, items[dragHi].endTurn, t) }),
                           h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
-                            dragOverlappedCount > 0 ? '合并为 1 份摘要 · 替换重叠选区' : '合并为 1 份摘要'),
+                            dragOverlappedCount > 0 ? t('compact.dragMergeReplace') : t('compact.dragMerge')),
                         ),
                       )
                     : hoveredItem
@@ -1849,22 +2148,22 @@ window.__ModuleLoader__.load({
                             h('span', null, hoveredItem.label),
                             hoveredItem.kind === 'summary'
                               ? h('span', { className: 'slim-cv-kind', 'data-kind': 'active' },
-                                  hoveredItem.generation > 1 ? '已有摘要 · 第 ' + hoveredItem.generation + ' 代' : '已有摘要')
+                                  hoveredItem.generation > 1 ? t('compact.summaryGen', { gen: hoveredItem.generation }) : t('compact.legendSummary'))
                               : hoveredItem.deferred
-                                ? h('span', { className: 'slim-cv-kind' }, '延迟压缩 · 含工具记录')
+                                ? h('span', { className: 'slim-cv-kind' }, t('compact.tagDeferred'))
                                 : !hoveredItem.coveredByMemory
-                                  ? h('span', { className: 'slim-cv-kind' }, '未自动压缩 · 含工具记录')
-                                  : h('span', { className: 'slim-cv-kind' }, '已自动压缩'),
-                            h('span', { className: 'slim-cm-task-meta' }, '约 ' + formatNumber(hoveredItem.estimatedMainTokens) + ' tokens'),
+                                  ? h('span', { className: 'slim-cv-kind' }, t('compact.tagUncompressed'))
+                                  : h('span', { className: 'slim-cv-kind' }, t('compact.tagCompressed')),
+                            h('span', { className: 'slim-cm-task-meta' }, t('compact.tokensApprox', { count: formatNumber(hoveredItem.estimatedMainTokens) })),
                           ),
                           hoveredItem.preview
                             ? h('div', { className: 'slim-cm-tooltip-preview' }, hoveredItem.preview)
                             : null,
                         )
-                      : h('div', { className: 'slim-cm-tooltip-hint' }, '悬停刻度查看轮次预览 · 单击独立压缩 · 按住拖动合并区间'),
+                      : h('div', { className: 'slim-cm-tooltip-hint' }, t('compact.tooltipHint')),
                 ),
                 h('div', { className: 'slim-cm-ruler-scroll', ref: rulerScrollRef },
-                  h('div', { className: 'slim-cm-ruler-track', role: 'listbox', 'aria-label': '对话轮次刻度尺' },
+                  h('div', { className: 'slim-cm-ruler-track', role: 'listbox', 'aria-label': t('compact.rulerAria') },
                     h('div', { className: 'slim-cm-ruler-baseline', 'aria-hidden': 'true' }),
                     items.map((item, idx) => {
                       const assigned = tickAssignment.get(idx)
@@ -1886,7 +2185,7 @@ window.__ModuleLoader__.load({
                         style: cellStyle,
                         role: 'option',
                         'aria-selected': isSelected ? 'true' : 'false',
-                        'aria-label': item.label + (item.kind === 'summary' ? '（已有摘要）' : ''),
+                        'aria-label': item.label + (item.kind === 'summary' ? t('compact.optionSummarySuffix') : ''),
                         'data-kind': item.kind,
                         'data-selected': isSelected ? 'true' : 'false',
                         'data-dragging': isDragging ? 'true' : 'false',
@@ -1926,20 +2225,20 @@ window.__ModuleLoader__.load({
               h('div', { className: 'slim-cm-segbar-card' },
                 h('div', { className: 'slim-cm-segbar-head' },
                   h('span', null,
-                    '当前可见上下文约 ',
+                    t('compact.contextEstPrefix'),
                     h('span', { className: 'slim-cm-segbar-strong' }, formatNumber(totalVisibleContextTokens)),
-                    ' tokens（估算）',
+                    t('compact.contextEstSuffix'),
                   ),
                   h('span', null,
                     describedTasks.length > 0
                       ? h(React.Fragment, null,
-                          '已选约 ',
+                          t('compact.selectedEstPrefix'),
                           h('span', { className: 'slim-cm-segbar-strong' }, h(AnimatedNumber, { value: totalSelectedTokens })),
-                          ' tokens（占 ',
+                          t('compact.selectedEstShare'),
                           h(AnimatedNumber, { value: selectedSharePercent, format: v => v + '%' }),
-                          '）',
+                          t('compact.selectedEstClose'),
                         )
-                      : '点击或拖选刻度以查看占比',
+                      : t('compact.clickToSeeShare'),
                   ),
                 ),
                 h('div', { className: 'slim-cm-segbar-track', 'aria-hidden': 'true' },
@@ -1951,7 +2250,7 @@ window.__ModuleLoader__.load({
                       key: task.id,
                       className: 'slim-cm-segbar-seg',
                       style: { width: pct + '%', '--slim-group-accent': color.accent },
-                      title: '#' + (idx + 1) + ' ' + info.rangeLabel + ' · 约 ' + formatNumber(info.tokens) + ' tokens',
+                      title: t('compact.segbarTitle', { index: idx + 1, range: info.rangeLabel, tokens: formatNumber(info.tokens) }),
                     })
                   }),
                 ),
@@ -1959,8 +2258,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'slim-cm-tasks-section' },
                 h('div', { className: 'slim-cm-tasks-head' },
                   h('span', null, describedTasks.length > 0
-                    ? '已选压缩任务（将生成 ' + describedTasks.length + ' 份独立摘要）'
-                    : '尚未选择任何轮次'),
+                    ? t('compact.tasksSelected', { count: describedTasks.length })
+                    : t('compact.tasksEmpty')),
                 ),
                 describedTasks.length > 0
                   ? h('div', { className: 'slim-cm-tasks-list' },
@@ -1976,7 +2275,7 @@ window.__ModuleLoader__.load({
                         h('button', {
                           type: 'button',
                           className: 'slim-cm-task-remove',
-                          'aria-label': '移除任务 #' + (idx + 1),
+                          'aria-label': t('compact.removeTaskAria', { index: idx + 1 }),
                           onClick: () => setTasks(prev => prev.filter(t => t.id !== task.id)),
                         }, '×')),
                       ),
@@ -1989,8 +2288,8 @@ window.__ModuleLoader__.load({
           phase === 'generating' && !preview
             ? h('div', { className: 'slim-cm-progress-wrap' },
                 h('div', { className: 'slim-cm-tasks-head' },
-                  h('span', null, '正在启动压缩任务…'),
-                  h('span', null, '准备中'),
+                  h('span', null, t('compact.startingTitle')),
+                  h('span', null, t('compact.preparing')),
                 ),
                 h('div', { className: 'slim-cm-progress-bar', role: 'progressbar' },
                   h('div', { className: 'slim-cm-progress-fill', 'data-indeterminate': 'true' }),
@@ -2006,9 +2305,9 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'slim-cm-progress-left' },
                       h('span', { className: 'slim-cm-task-icon-slot' }, h(TaskStatusIcon, { status: 'running', stale: false })),
                       h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
-                      h('span', null, h('strong', null, info.rangeLabel), ' · 压缩前约 ' + formatNumber(info.tokens) + ' tokens'),
+                      h('span', null, h('strong', null, info.rangeLabel), t('compact.beforeTokens', { count: formatNumber(info.tokens) })),
                     ),
-                    h('span', { className: 'slim-cm-progress-status', 'data-tone': 'running' }, '启动中…')),
+                    h('span', { className: 'slim-cm-progress-status', 'data-tone': 'running' }, t('compact.startingStatus'))),
                   ),
                 ),
               )
@@ -2017,8 +2316,8 @@ window.__ModuleLoader__.load({
           phase === 'generating' && preview
             ? h('div', { className: 'slim-cm-progress-wrap' },
                 h('div', { className: 'slim-cm-tasks-head' },
-                  h('span', null, '正在生成摘要（已完成 ' + completedCount + ' / ' + totalCount + '）'),
-                  h('span', null, isProgressIndeterminate ? '生成中…' : exactProgressPct + '%'),
+                  h('span', null, t('compact.generatingTitle', { completed: completedCount, total: totalCount })),
+                  h('span', null, isProgressIndeterminate ? t('compact.generatingStatus') : exactProgressPct + '%'),
                 ),
                 h('div', {
                   className: 'slim-cm-progress-bar',
@@ -2034,11 +2333,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'slim-cm-progress-rows' },
                   previewGroups.map((g, idx) => {
                     const color = GROUP_COLORS[idx % GROUP_COLORS.length]
-                    const statusText = g.stale ? '已过期：' + (g.staleReason || '历史已变化')
-                      : g.status === 'running' ? '生成中…'
-                        : g.status === 'success' ? '已完成 · ~' + formatNumber(g.afterTokens) + ' tokens'
-                          : g.status === 'failed' ? '失败：' + (g.errorMessage || '未知错误')
-                            : g.status === 'cancelled' ? '已取消' : '等待中'
+                    const statusText = g.stale ? t('compact.groupStale', { reason: g.staleReason || t('compact.groupHistoryChanged') })
+                      : g.status === 'running' ? t('compact.generatingStatus')
+                        : g.status === 'success' ? t('compact.groupDone', { count: formatNumber(g.afterTokens) })
+                          : g.status === 'failed' ? t('compact.groupFailed', { reason: g.errorMessage || t('compact.groupUnknownError') })
+                            : g.status === 'cancelled' ? t('compact.groupCancelled') : t('compact.groupPending')
                     const statusTone = g.stale || g.status === 'failed' ? 'error'
                       : g.status === 'running' ? 'running'
                         : g.status === 'success' ? 'success' : 'pending'
@@ -2052,10 +2351,10 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'slim-cm-task-icon-slot' }, h(TaskStatusIcon, { status: g.status, stale: g.stale })),
                       h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
                       h('span', null,
-                        h('strong', null, '第 ' + g.label + ' 轮'),
+                        h('strong', null, t('compact.turnLabel', { label: g.label })),
                         g.stale || g.beforeTokens == null
-                          ? ' · 已失效'
-                          : ' · 压缩前约 ' + formatNumber(g.beforeTokens) + ' tokens',
+                          ? t('compact.invalidated')
+                          : t('compact.beforeTokens', { count: formatNumber(g.beforeTokens) }),
                       ),
                     ),
                     h('span', { className: 'slim-cm-progress-status', 'data-tone': statusTone }, statusText))
@@ -2064,8 +2363,22 @@ window.__ModuleLoader__.load({
               )
             : null,
 
-          phase === 'preview' && refreshingPreview
-            ? h(LoadingLine, { label: '正在校验预览与当前历史的一致性…' })
+          phase === 'preview' && refreshError
+            ? h('div', { className: 'slim-cv-error', role: 'alert', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+                h('span', null, t('compact.previewRefreshError', { message: refreshError })),
+                h('button', {
+                  type: 'button',
+                  className: 'slim-cm-btn slim-cm-btn-sm',
+                  onClick: () => {
+                    setRefreshError(null)
+                    setRefreshNonce(n => n + 1)
+                  },
+                }, t('compact.retry')),
+              )
+            : null,
+
+          phase === 'preview' && refreshingPreview && !refreshError
+            ? h(LoadingLine, { label: t('compact.refreshingPreview') })
             : null,
 
           phase === 'preview' && !refreshingPreview && preview
@@ -2074,29 +2387,29 @@ window.__ModuleLoader__.load({
               // Compact 3-column KPI summary strip for currently checked groups
               h('div', { className: 'slim-cm-kpi-strip' },
                 h('div', { className: 'slim-cm-kpi-card' },
-                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换前估算'),
+                  h('span', { className: 'slim-cm-kpi-label' }, t('compact.kpiBefore')),
                   h('div', { className: 'slim-cm-kpi-value' },
                     checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalBeforeSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
                 ),
                 h('div', { className: 'slim-cm-kpi-card' },
-                  h('span', { className: 'slim-cm-kpi-label' }, '已勾选替换后估算'),
+                  h('span', { className: 'slim-cm-kpi-label' }, t('compact.kpiAfter')),
                   h('div', { className: 'slim-cm-kpi-value' },
                     checkedGroups.length > 0 ? h(React.Fragment, null, '~', h(AnimatedNumber, { value: totalAfterSelected }), h('span', { className: 'slim-cm-kpi-sub' }, 'tokens')) : '—'),
                 ),
                 h('div', { className: 'slim-cm-kpi-card' },
-                  h('span', { className: 'slim-cm-kpi-label' }, '预计净变化'),
+                  h('span', { className: 'slim-cm-kpi-label' }, t('compact.kpiNet')),
                   h('div', { className: 'slim-cm-kpi-value', 'data-tone': checkedGroups.length > 0 ? netTone : 'neutral' },
                     checkedGroups.length === 0
-                      ? '未勾选'
+                      ? t('compact.unchecked')
                       : totalSavedSelected > 0
                         ? h(React.Fragment, null,
-                            '节省 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                            t('compact.savedLabel'), h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
                             h('span', { className: 'slim-cm-kpi-sub' }, '-', h(AnimatedNumber, { value: totalSavedSelected })),
                           )
                         : totalSavedSelected === 0
-                          ? h(React.Fragment, null, '持平 0%', h('span', { className: 'slim-cm-kpi-sub' }, '0'))
+                          ? h(React.Fragment, null, t('compact.flatLabel'), h('span', { className: 'slim-cm-kpi-sub' }, '0'))
                           : h(React.Fragment, null,
-                              '增加 ', h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
+                              t('compact.increasedLabel'), h(AnimatedNumber, { value: totalNetPercent, format: v => v + '%' }),
                               h('span', { className: 'slim-cm-kpi-sub' }, '+', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) })),
                             ),
                   ),
@@ -2104,11 +2417,11 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'slim-cm-preview-table' },
                 h('div', { className: 'slim-cm-preview-head' },
-                  h('span', null, '替换'),
-                  h('span', null, '轮次'),
-                  h('span', { style: { textAlign: 'right' } }, '压缩前(估)'),
-                  h('span', { style: { textAlign: 'right' } }, '压缩后(估)'),
-                  h('span', { style: { textAlign: 'right' } }, '变化'),
+                  h('span', null, t('compact.colReplace')),
+                  h('span', null, t('compact.colTurn')),
+                  h('span', { style: { textAlign: 'right' } }, t('compact.colBefore')),
+                  h('span', { style: { textAlign: 'right' } }, t('compact.colAfter')),
+                  h('span', { style: { textAlign: 'right' } }, t('compact.colDelta')),
                   h('span', null),
                 ),
                 previewGroups.map((g, idx) => {
@@ -2119,22 +2432,22 @@ window.__ModuleLoader__.load({
                   let deltaText = '—'
                   let deltaTone = 'neutral'
                   if (g.stale) {
-                    deltaText = '已过期'
+                    deltaText = t('compact.deltaStale')
                     deltaTone = 'error'
                   } else if (!isSuccess) {
-                    deltaText = '失败'
+                    deltaText = t('compact.deltaFailed')
                     deltaTone = 'error'
                   } else if (g.savedTokens > 0) {
-                    deltaText = '节省 ' + Math.abs(g.savedPercent ?? 0) + '%'
+                    deltaText = t('compact.deltaSaved', { pct: Math.abs(g.savedPercent ?? 0) })
                     deltaTone = 'saved'
                   } else if (g.savedTokens === 0) {
-                    deltaText = '持平 0%'
+                    deltaText = t('compact.deltaFlat')
                     deltaTone = 'neutral'
                   } else {
-                    deltaText = '增加 ' + Math.abs(g.savedPercent ?? 0) + '%'
+                    deltaText = t('compact.deltaIncreased', { pct: Math.abs(g.savedPercent ?? 0) })
                     deltaTone = 'warn'
                   }
-                  const scopeBadge = g.stale ? null : (g.isRecompact ? '二次压缩' : g.mode === 'full' ? '全量' : null)
+                  const scopeBadge = g.stale ? null : (g.isRecompact ? t('compact.badgeRecompact') : g.mode === 'full' ? t('compact.badgeFull') : null)
                   const beforeDetails = !g.stale && Array.isArray(g.beforeDetails) ? g.beforeDetails : []
                   const totalDetailChars = beforeDetails.reduce((sum, d) => sum + (d.chars || d.content?.length || 0), 0)
                   return h('div', {
@@ -2156,7 +2469,7 @@ window.__ModuleLoader__.load({
                     className: 'slim-cm-checkbox',
                     checked: isChecked,
                     disabled: !isSuccess || commitPhase !== 'idle',
-                    'aria-label': '替换 ' + g.label,
+                    'aria-label': t('compact.replaceAria', { label: g.label }),
                     onClick: e => e.stopPropagation(),
                     onChange: e => {
                       const checked = e.target.checked
@@ -2173,14 +2486,14 @@ window.__ModuleLoader__.load({
                   h('div', null,
                     h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
                       h('span', { className: 'slim-cm-group-tag' }, '#' + (idx + 1)),
-                      h('strong', null, '第 ' + g.label + ' 轮'),
-                      g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已过期') : null,
+                      h('strong', null, t('compact.turnLabel', { label: g.label })),
+                      g.stale ? h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, t('compact.deltaStale')) : null,
                       scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
                     ),
                     g.stale
-                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || '历史已变化，无法替换')
+                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || t('compact.staleReasonFallback'))
                       : !isSuccess
-                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || '压缩失败')
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || t('compact.failedReasonFallback'))
                         : g.uncheckedReason
                           ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
                           : null,
@@ -2195,12 +2508,11 @@ window.__ModuleLoader__.load({
                         ? h('div', { className: 'slim-cm-diff' },
                             h('div', { className: 'slim-cm-diff-pane' },
                               h('div', { className: 'slim-cm-diff-pane-head' },
-                                h('span', null, '第 ' + g.label + ' 轮 · 候选已失效'),
-                                h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, '已清除失效内容'),
+                                h('span', null, t('compact.stalePaneHead', { label: g.label })),
+                                h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, t('compact.staleCleared')),
                               ),
                               h('div', { className: 'slim-cm-diff-content' },
-                                (g.staleReason || '原始历史已撤回或修改，原候选摘要及工作记录已清除。')
-                                + ' 请放弃本条或重新运行 /compact 选择当前有效轮次。',
+                                t('compact.stalePaneBody', { reason: g.staleReason || t('compact.staleBodyFallback') }),
                               ),
                             ),
                           )
@@ -2208,17 +2520,17 @@ window.__ModuleLoader__.load({
                             h('div', { className: 'slim-cm-diff-grid' },
                               h('div', { className: 'slim-cm-diff-pane' },
                                 h('div', { className: 'slim-cm-diff-pane-head' },
-                                  h('span', null, g.isRecompact ? '旧摘要原文' : '压缩前内容'),
+                                  h('span', null, g.isRecompact ? t('compact.oldSummary') : t('compact.beforeContent')),
                                   h('span', null,
-                                    '主请求约 ' + formatNumber(g.beforeTokens) + ' tokens'
-                                    + (g.inputChars > 0 ? ' · 压缩输入 ' + formatNumber(g.inputChars) + ' 字符' : ''),
+                                    t('compact.beforeMainEst', { count: formatNumber(g.beforeTokens) })
+                                    + (g.inputChars > 0 ? t('compact.beforeInputChars', { count: formatNumber(g.inputChars) }) : ''),
                                   ),
                                 ),
                                 h('div', { className: 'slim-cm-diff-content' },
-                                  h('div', null, g.beforeContent || '（无内容）'),
+                                  h('div', null, g.beforeContent || t('compact.emptyContent')),
                                   beforeDetails.length > 0
                                     ? h('details', { className: 'slim-cm-details' },
-                                        h('summary', null, '展开查看选中轮次的完整工作记录（含工具调用与结果，共 ' + formatNumber(totalDetailChars) + ' 字符）'),
+                                        h('summary', null, t('compact.expandDetails', { count: formatNumber(totalDetailChars) })),
                                         h('div', { className: 'slim-cm-details-list' },
                                           beforeDetails.map((detail, di) =>
                                             h('div', { key: di },
@@ -2233,14 +2545,14 @@ window.__ModuleLoader__.load({
                               ),
                               h('div', { className: 'slim-cm-diff-pane' },
                                 h('div', { className: 'slim-cm-diff-pane-head' },
-                                  h('span', null, '新生成摘要'),
+                                  h('span', null, t('compact.newSummary')),
                                   h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
-                                    isSuccess ? '约 ' + formatNumber(g.afterTokens) + ' tokens' : '未生成',
+                                    isSuccess ? t('compact.tokensApprox', { count: formatNumber(g.afterTokens) }) : t('compact.notGenerated'),
                                     isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
                                   ),
                                 ),
                                 h('div', { className: 'slim-cm-diff-content' },
-                                  isSuccess ? g.afterContent : (g.errorMessage || '本次压缩失败，未生成新摘要。')),
+                                  isSuccess ? g.afterContent : (g.errorMessage || t('compact.failedSummaryFallback'))),
                               ),
                             ),
                           ),
@@ -2257,42 +2569,42 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'slim-cm-footer-info' },
                   describedTasks.length > 0
                     ? h(React.Fragment, null,
-                        '已选 ', describedTasks.length, ' 项任务 · 压缩前约 ',
+                        t('compact.footerSelectSummary', { count: describedTasks.length }),
                         h(AnimatedNumber, { value: totalSelectedTokens }),
-                        ' tokens（估算）',
+                        t('compact.footerSelectSuffix'),
                       )
-                    : '请选择至少一个刻度或拖动选择区间',
+                    : t('compact.footerSelectEmpty'),
                 ),
                 h('div', { className: 'slim-cm-footer-actions' },
-                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '取消'),
+                  h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, t('compact.cancel')),
                   h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-primary',
                     disabled: loading || describedTasks.length === 0,
                     onClick: () => void startGeneration(),
-                  }, '开始压缩'),
+                  }, t('compact.start')),
                 ),
               )
             : phase === 'generating'
               ? h(React.Fragment, null,
-                  h('div', { className: 'slim-cm-footer-info' }, '正在调用压缩模型，尚未改动原有历史'),
+                  h('div', { className: 'slim-cm-footer-info' }, t('compact.footerGenerating')),
                   h('div', { className: 'slim-cm-footer-actions' },
-                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, '暂时收起'),
-                    h('button', { type: 'button', className: 'slim-cm-btn slim-cm-btn-danger', onClick: () => void cancelGeneration() }, '取消生成'),
+                    h('button', { type: 'button', className: 'slim-cm-btn', onClick: handleMinimizeOrClose }, t('compact.minimize')),
+                    h('button', { type: 'button', className: 'slim-cm-btn slim-cm-btn-danger', onClick: () => void cancelGeneration() }, t('compact.cancelGeneration')),
                   ),
                 )
               : h(React.Fragment, null,
                   h('div', { className: 'slim-cm-footer-info' },
                     refreshingPreview
-                      ? '正在校验当前历史，请稍候…'
+                      ? t('compact.footerValidating')
                       : checkedGroups.length > 0
                         ? h(React.Fragment, null,
-                            '已勾选 ', checkedGroups.length, ' / ', succeededGroups.length, ' 项 · ',
+                            t('compact.footerCheckedPrefix', { checked: checkedGroups.length, total: succeededGroups.length }),
                             totalSavedSelected >= 0
-                              ? h(React.Fragment, null, '预计释放约 ', h(AnimatedNumber, { value: totalSavedSelected }), ' tokens')
-                              : h(React.Fragment, null, '预计增加约 ', h(AnimatedNumber, { value: Math.abs(totalSavedSelected) }), ' tokens'),
+                              ? h(React.Fragment, null, t('compact.footerRelease'), h(AnimatedNumber, { value: totalSavedSelected }), t('compact.footerTokens'))
+                              : h(React.Fragment, null, t('compact.footerIncrease'), h(AnimatedNumber, { value: Math.abs(totalSavedSelected) }), t('compact.footerTokens')),
                           )
-                        : '未勾选任何替换项（可暂时收起、勾选或全部放弃）',
+                        : t('compact.footerUnchecked'),
                   ),
                   h('div', { className: 'slim-cm-footer-actions' },
                     h('button', {
@@ -2300,13 +2612,13 @@ window.__ModuleLoader__.load({
                       className: 'slim-cm-btn',
                       disabled: commitPhase !== 'idle',
                       onClick: handleMinimizeOrClose,
-                    }, '暂时收起'),
+                    }, t('compact.minimize')),
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn slim-cm-btn-danger',
                       disabled: commitPhase !== 'idle',
                       onClick: handleDiscardAll,
-                    }, '全部放弃'),
+                    }, t('compact.discardAll')),
                     h('button', {
                       type: 'button',
                       className: 'slim-cm-btn slim-cm-btn-primary slim-cm-btn-commit',
@@ -2315,15 +2627,15 @@ window.__ModuleLoader__.load({
                       onClick: () => void confirmCommit(),
                     },
                     commitPhase === 'processing'
-                      ? h(React.Fragment, null, h('span', { className: 'slim-cm-btn-spinner', 'aria-hidden': 'true' }), '正在替换…')
+                      ? h(React.Fragment, null, h('span', { className: 'slim-cm-btn-spinner', 'aria-hidden': 'true' }), t('compact.committing'))
                       : commitPhase === 'done'
                         ? h(React.Fragment, null,
                             h('svg', { className: 'slim-cm-btn-check', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
                               h('path', { d: 'M3.2 8.4l3.1 3.1 6.5-6.6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }),
                             ),
-                            '已替换',
+                            t('compact.committed'),
                           )
-                        : '替换已勾选内容'),
+                        : t('compact.commitSelected')),
                   ),
                 ),
         )))
@@ -2360,8 +2672,13 @@ window.__ModuleLoader__.load({
               })
               if (stopped) return
               if (!pr?.ok) {
+                const code = pr?.error?.code
+                if (code !== 'PREVIEW_NOT_FOUND') {
+                  void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+                  void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+                }
                 setCompactState(sessionId, prev => prev.previewId === pid
-                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: pr?.error?.message || '读取压缩进度失败' }
+                  ? { ...prev, phase: 'select', previewId: null, preview: null, error: pr?.error?.message || t('compact.progressError') }
                   : prev)
                 return
               }
@@ -2388,8 +2705,10 @@ window.__ModuleLoader__.load({
               setCompactState(sessionId, prev => prev.previewId === pid ? { ...prev, preview: snapshot } : prev)
             } catch (err) {
               if (!stopped) {
+                void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
+                void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
                 setCompactState(sessionId, prev => prev.previewId === pid
-                  ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, error: errorText(err) }
+                  ? { ...prev, phase: 'select', previewId: null, preview: null, error: errorText(err) }
                   : prev)
               }
               return
@@ -2405,7 +2724,7 @@ window.__ModuleLoader__.load({
         }, [sessionId, compactState.phase, compactState.previewId])
 
         if (!compactState.open || !isSlimPreset(preset)) return null
-        return h(CompactDialogModal, { sessionId, compactState })
+        return h(CompactDialogModal, { key: sessionId, sessionId, compactState })
       }
 
       function CompactDockIndicator({ sessionId, useProjection }) {
@@ -2414,7 +2733,8 @@ window.__ModuleLoader__.load({
         if (!isSlimPreset(preset)) return null
         if (compactState.open || !compactState.minimized) return null
         const isGenerating = compactState.phase === 'generating'
-        if (!isGenerating && !(compactState.phase === 'preview' && compactState.previewId)) return null
+        const isError = !isGenerating && compactState.phase === 'select' && Boolean(compactState.error)
+        if (!isGenerating && !isError && !(compactState.phase === 'preview' && compactState.previewId)) return null
 
         const preview = compactState.preview
         const completed = preview?.completedCount ?? 0
@@ -2422,13 +2742,15 @@ window.__ModuleLoader__.load({
         const dockIndet = !preview || completed === 0 || total <= 1
         const dockPct = Math.round((completed / total) * 100)
         const groups = preview?.groups ?? []
-        const hasIssues = !isGenerating && groups.some(g => g.stale || g.status === 'failed')
+        const hasIssues = isError || (!isGenerating && groups.some(g => g.stale || g.status === 'failed'))
         const pillTone = isGenerating ? 'running' : hasIssues ? 'warn' : 'ready'
         const label = isGenerating
-          ? (preview ? '主动压缩中 ' + completed + '/' + total : '主动压缩启动中…')
-          : '预览待确认 · ' + (preview?.succeededCount ?? 0) + ' 项可用'
+          ? (preview ? t('compact.dockRunning', { completed, total }) : t('compact.dockStarting'))
+          : isError
+            ? t('compact.dockError', { error: compactState.error })
+            : t('compact.dockReady', { count: preview?.succeededCount ?? 0 })
 
-        return h('span', { className: 'slim-cm-dock-pill', 'data-tone': pillTone, role: 'status' },
+        return h('span', { className: 'slim-cm-dock-pill', 'data-tone': pillTone, role: isError ? 'alert' : 'status', title: label },
           h('style', null, COMPACT_DOCK_STYLES),
           isGenerating
             ? h('span', { className: 'slim-cm-dock-spinner', 'aria-hidden': 'true' })
@@ -2447,12 +2769,12 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'slim-cm-dock-btn',
             onClick: () => openCompactDialog(sessionId),
-          }, isGenerating ? '查看进度' : '恢复预览'),
+          }, isGenerating ? t('compact.dockViewProgress') : isError ? t('compact.dockView') : t('compact.dockResume')),
           h('button', {
             type: 'button',
             className: 'slim-cm-dock-btn slim-cm-dock-btn-ghost',
             onClick: () => discardCompactDialog(sessionId),
-          }, isGenerating ? '取消' : '放弃'),
+          }, isGenerating ? t('compact.dockCancel') : isError ? t('compact.dockClose') : t('compact.dockDiscard')),
         )
       }
 
@@ -2497,16 +2819,18 @@ window.__ModuleLoader__.load({
 
       function FailureNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
+        const runningRef = React.useRef(false)
+        runningRef.current = running
         const preset = useProjection('agentPreset')
         const isSlim = !preset || isSlimPreset(preset)
-        const [notice, setNotice] = React.useState(null)
+        const [noticeState, setNoticeState] = React.useState({ sessionId: null, notice: null })
         const dismissedRef = React.useRef({ sessionId: null, ids: new Set() })
         if (dismissedRef.current.sessionId !== sessionId) {
           dismissedRef.current = { sessionId, ids: sessionId ? readDismissedLocal(sessionId) : new Set() }
         }
 
         React.useEffect(() => {
-          setNotice(null)
+          setNoticeState({ sessionId, notice: null })
           if (!sessionId || !isSlim) return undefined
           const controller = new AbortController()
           const { signal } = controller
@@ -2519,14 +2843,14 @@ window.__ModuleLoader__.load({
               if (stopped || signal.aborted) return
               const next = result?.ok ? result.value?.notice ?? null : null
               if (next && dismissedRef.current.ids.has(next.id)) {
-                setNotice(null)
+                setNoticeState({ sessionId, notice: null })
               } else {
-                setNotice(next)
+                setNoticeState({ sessionId, notice: next })
               }
             } catch {
               // Ignore transient polling errors.
             } finally {
-              if (!stopped) timer = setTimeout(poll, running ? 2000 : 4000)
+              if (!stopped) timer = setTimeout(poll, runningRef.current ? 2000 : 4000)
             }
           }
           void poll()
@@ -2535,15 +2859,16 @@ window.__ModuleLoader__.load({
             if (timer) clearTimeout(timer)
             controller.abort()
           }
-        }, [sessionId, isSlim, running])
+        }, [sessionId, isSlim])
 
+        const notice = noticeState.sessionId === sessionId ? noticeState.notice : null
         if (!notice || !isSlim) return null
 
         function dismiss() {
           const id = notice.id
           dismissedRef.current.ids.add(id)
           writeDismissedLocal(sessionId, dismissedRef.current.ids)
-          setNotice(null)
+          setNoticeState({ sessionId, notice: null })
           void ctx.connection.rpc.call('/dsh-slim', 'dismissCompressionNotice', { sessionId, id }).catch(() => {})
         }
 
@@ -2722,11 +3047,13 @@ window.__ModuleLoader__.load({
               }] : [])
           : []
         const overview = ready ? state.overview : null
-        const overviewKey = overview ? String(overview.revision) + '|' + String(overview.currentRevision) : ''
+        const overviewKey = overview
+          ? String(overview.revision) + '|' + String(overview.currentRevision) + '|' + String(overview.live)
+          : ''
         const hasActive = records.some(record => ACTIVE_STATUSES.has(record.status))
 
         React.useEffect(() => {
-          if (nonSlim || activeTab !== 'context') return undefined
+          if (nonSlim || !ready || activeTab !== 'context') return undefined
           const controller = new AbortController()
           let cancelled = false
           setContextState(previous => previous.sessionId === sessionId
@@ -2755,7 +3082,7 @@ window.__ModuleLoader__.load({
             cancelled = true
             controller.abort()
           }
-        }, [sessionId, nonSlim, activeTab, overviewKey, contextReloadTick])
+        }, [sessionId, nonSlim, ready, activeTab, overviewKey, contextReloadTick])
 
         React.useEffect(() => {
           if (!hasActive) return undefined
@@ -2885,7 +3212,7 @@ window.__ModuleLoader__.load({
               h(Detail, { label: t('record.attemptsLabel'), value: formatNumber(record.attempts) }),
               h(Detail, { label: t('record.retriesLabel'), value: formatNumber(retries) }),
               h(Detail, { label: t('record.chunkCountLabel'), value: record.chunkCount == null ? '—' : formatNumber(record.chunkCount) }),
-              h(Detail, { label: t('record.inputLabel'), value: recordTotalInput(record) == null ? '—' : formatNumber(recordTotalInput(record)) }),
+              h(Detail, { label: t(record.totalInputChars != null ? 'record.totalInputLabel' : 'record.inputLabel'), value: recordTotalInput(record) == null ? '—' : formatNumber(recordTotalInput(record)) }),
               h(Detail, { label: t(record.totalOutputChars != null ? 'record.totalOutputLabel' : 'record.outputLabel'), value: recordTotalOutput(record) == null ? '—' : formatNumber(recordTotalOutput(record)) }),
               record.inputTokens != null ? h(Detail, { label: t('record.inputTokensLabel'), value: formatNumber(record.inputTokens) }) : null,
               record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
@@ -2995,8 +3322,7 @@ window.__ModuleLoader__.load({
           })
         }
 
-        function renderContextItem(item, idx) {
-          const key = contextItemKey(item, idx)
+        function renderContextItem(item, key, bodyId) {
           if (item.kind === 'deferred-round') {
             const title = t('record.turn', { turn: item.turn })
             const reasonText = item.reason === 'pending-abnormal' ? t('context.reason.pending') : t('context.reason.delay')
@@ -3062,7 +3388,6 @@ window.__ModuleLoader__.load({
             h('span', { key: 'chars', className: 'slim-cv-meta-item' }, t('context.meta.chars', { count: formatNumber(item.chars) })),
             h('span', { key: 'tokens', className: 'slim-cv-meta-item' }, t('context.meta.tokens', { count: formatNumber(item.estimatedTokens) })),
           )
-          const bodyId = 'slim-ctx-body-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
 
           return h('div', { key, className: 'slim-cv-card slim-ctx-card', 'data-kind': item.kind },
             h('button', {
@@ -3105,7 +3430,18 @@ window.__ModuleLoader__.load({
             return h(LoadingLine, { label: t('context.loading') })
           }
           if (ctxError && !data) {
-            return h('div', { className: 'slim-cv-error', role: 'alert' }, ctxError)
+            return h('div', null,
+              h('div', { className: 'slim-ctx-toolbar' },
+                h('span', null),
+                h('button', {
+                  type: 'button',
+                  className: 'slim-cv-button',
+                  'aria-label': t('context.refreshAria'),
+                  onClick: () => setContextReloadTick(tick => tick + 1),
+                }, t('context.refresh')),
+              ),
+              h('div', { className: 'slim-cv-error', role: 'alert' }, ctxError),
+            )
           }
           if (!data) {
             return h(EmptyState, { title: t('context.emptyTitle'), body: t('context.emptyBody') })
@@ -3135,9 +3471,31 @@ window.__ModuleLoader__.load({
           }
 
           const allItems = Array.isArray(data.items) ? data.items : []
+          const baseKeyCounts = new Map()
+          const usedKeys = new Set()
+          const usedBodyIds = new Set()
+          const keyedAllItems = allItems.map((item, idx) => {
+            const baseKey = contextItemKey(item, idx)
+            let key = baseKey
+            if (usedKeys.has(key)) {
+              let count = (baseKeyCounts.get(baseKey) ?? 0) + 1
+              while (usedKeys.has(baseKey + '#' + count)) count += 1
+              baseKeyCounts.set(baseKey, count)
+              key = baseKey + '#' + count
+            }
+            usedKeys.add(key)
+            const baseBodyId = 'slim-ctx-body-' + key.replace(/[^a-zA-Z0-9_-]/g, '-')
+            let bodyId = baseBodyId
+            let suffix = 1
+            while (usedBodyIds.has(bodyId)) {
+              bodyId = baseBodyId + '-' + (suffix++)
+            }
+            usedBodyIds.add(bodyId)
+            return { item, key, bodyId }
+          })
           const filteredItems = contextFilter === 'all'
-            ? allItems
-            : allItems.filter(item => item.kind !== 'deferred-round')
+            ? keyedAllItems
+            : keyedAllItems.filter(entry => entry.item.kind !== 'deferred-round')
           const counts = data.counts ?? {}
           const header = data.header ?? {}
           const totals = data.totals ?? {}
@@ -3202,7 +3560,7 @@ window.__ModuleLoader__.load({
               ? h(EmptyState, { title: t('context.emptyTitle'), body: t('context.emptyBody') })
               : filteredItems.length === 0
                 ? h(EmptyState, { title: t('context.emptyFilteredTitle'), body: t('context.emptyFilteredBody') })
-                : h('div', { className: 'slim-ctx-list' }, filteredItems.map(renderContextItem)),
+                : h('div', { className: 'slim-ctx-list' }, filteredItems.map(entry => renderContextItem(entry.item, entry.key, entry.bodyId))),
           )
         }
 
@@ -3274,7 +3632,9 @@ window.__ModuleLoader__.load({
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
-                      : h(EmptyState, { title: t('compaction.emptyTitle'), body: t('compaction.emptyBody') }),
+                      : ready && state.error && !overview
+                        ? h('div', { className: 'slim-cv-error', role: 'status' }, t('records.error'))
+                        : h(EmptyState, { title: t('compaction.emptyTitle'), body: t('compaction.emptyBody') }),
                 ),
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-current-title' },
                   h('div', { className: 'slim-cv-section-head' },
@@ -3299,12 +3659,14 @@ window.__ModuleLoader__.load({
                       )
                     : ready && state.loading
                       ? h(LoadingLine, { label: t('records.loading') })
-                      : fullCompaction
-                        ? h(EmptyState, {
-                            title: t('current.emptyAfterCompactionTitle'),
-                            body: t('current.emptyAfterCompactionBody', { turn: fullCompaction.endTurn ?? fullCompaction.coversThroughTurn ?? '—' }),
-                          })
-                        : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
+                      : ready && state.error && !overview
+                        ? h('div', { className: 'slim-cv-error', role: 'status' }, t('records.error'))
+                        : fullCompaction
+                          ? h(EmptyState, {
+                              title: t('current.emptyAfterCompactionTitle'),
+                              body: t('current.emptyAfterCompactionBody', { turn: fullCompaction.endTurn ?? fullCompaction.coversThroughTurn ?? '—' }),
+                            })
+                          : h(EmptyState, { title: t('current.emptyTitle'), body: t('current.emptyBody') }),
                 ),
                 h('section', { className: 'slim-cv-section', 'aria-labelledby': 'slim-cv-records-title' },
                   h('div', { className: 'slim-cv-section-head' },
@@ -3314,9 +3676,11 @@ window.__ModuleLoader__.load({
                   state.error ? h('div', { className: 'slim-cv-error', role: 'status' }, t('records.error')) : null,
                   !ready || (state.loading && !overview)
                     ? h(LoadingLine, { label: t('records.loading') })
-                    : records.length === 0
-                      ? h(EmptyState, { title: t('records.emptyTitle'), body: t('records.emptyBody') })
-                      : h('div', { className: 'slim-cv-records' }, visibleRecords.map(renderRecord)),
+                    : state.error && !overview
+                      ? null
+                      : records.length === 0
+                        ? h(EmptyState, { title: t('records.emptyTitle'), body: t('records.emptyBody') })
+                        : h('div', { className: 'slim-cv-records' }, visibleRecords.map(renderRecord)),
                   remaining > 0
                     ? h('div', { className: 'slim-cv-load-more' },
                         h('button', {
@@ -3376,12 +3740,16 @@ window.__ModuleLoader__.load({
           compressionMode: 'tools',
         })
         const [loading, setLoading] = React.useState(true)
+        const [loadFailed, setLoadFailed] = React.useState(false)
+        const [reloadNonce, setReloadNonce] = React.useState(0)
         const [savingKey, setSavingKey] = React.useState(null)
         const [error, setError] = React.useState(null)
 
         React.useEffect(() => {
           const controller = new AbortController()
           let active = true
+          setLoading(true)
+          setLoadFailed(false)
           async function load() {
             try {
               const result = await ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal)
@@ -3393,12 +3761,17 @@ window.__ModuleLoader__.load({
                   compressionDelayTurns: result.value.compressionDelayTurns ?? 0,
                   compressionMode: result.value.compressionMode === 'text' ? 'text' : 'tools',
                 })
+                setLoadFailed(false)
                 setError(null)
               } else {
+                setLoadFailed(true)
                 setError(result?.error?.message || t('settings.loadError'))
               }
             } catch {
-              if (active && !controller.signal.aborted) setError(t('settings.loadError'))
+              if (active && !controller.signal.aborted) {
+                setLoadFailed(true)
+                setError(t('settings.loadError'))
+              }
             } finally {
               if (active && !controller.signal.aborted) setLoading(false)
             }
@@ -3408,7 +3781,7 @@ window.__ModuleLoader__.load({
             active = false
             controller.abort()
           }
-        }, [])
+        }, [reloadNonce])
 
         const [delayDraft, setDelayDraft] = React.useState(null)
         function commitDelay(step = 0) {
@@ -3425,7 +3798,7 @@ window.__ModuleLoader__.load({
         }
 
         async function saveSetting(key, nextValue = !settings[key]) {
-          if (loading || savingKey) return
+          if (loading || loadFailed || savingKey) return
           const previous = settings
           setSettings({ ...previous, [key]: nextValue })
           setSavingKey(key)
@@ -3451,14 +3824,23 @@ window.__ModuleLoader__.load({
           }
         }
 
-        const busy = loading || savingKey !== null
+        const busy = loading || loadFailed || savingKey !== null
         return h('div', { className: 'slim-settings' },
           h('style', null, SETTINGS_STYLES),
           h('header', { className: 'slim-settings-header' },
             h('h2', { className: 'slim-settings-title' }, t('settings.title')),
             h('p', { className: 'slim-settings-subtitle' }, t('settings.subtitle')),
           ),
-          error ? h('div', { className: 'slim-settings-error', role: 'alert' }, error) : null,
+          error ? h('div', { className: 'slim-settings-error', role: 'alert', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+            h('span', null, error),
+            loadFailed && !loading
+              ? h('button', {
+                  type: 'button',
+                  className: 'slim-cv-button',
+                  onClick: () => setReloadNonce(n => n + 1),
+                }, t('settings.retry'))
+              : null,
+          ) : null,
           h('section', { className: 'slim-settings-group' },
             h('h3', { className: 'slim-settings-group-title' }, t('settings.presetsTitle')),
             h('div', { className: 'slim-settings-card' },

@@ -7,6 +7,10 @@ import { buildOperations, isRealUserMessage, isTimeContext, visibleBlocks } from
 const upstream = new WeakMap()
 const cache = new WeakMap()
 
+export function hasNativeSource(session) {
+  return upstream.has(session)
+}
+
 export function registerNativeSource(session, getter) {
   upstream.set(session, getter)
   return () => {
@@ -247,8 +251,15 @@ function computeLookupBases(events, byOrigin, cutoffSeqs) {
   return { current, bases }
 }
 
+function isHistoryLookupError(event) {
+  if (event?.type === 'tool/ptc-dispatch') return event.data?.isError === true
+  if (event?.type === 'tool/result') return event.data?.message?.isError === true
+  return false
+}
+
 function wasLookupRetired(event, name, basis) {
   const stamp = event.data.meta?.slimHistoryBasis
+  if (typeof stamp !== 'string' && isHistoryLookupError(event)) return false
   return isHistoryLookupResult(event, name) && (stamp ?? ORIGINAL_BASIS) !== basis
 }
 

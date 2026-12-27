@@ -161,16 +161,25 @@ export function resultContentOfRecord(record) {
   return record.resultEvent.data.content ?? []
 }
 
+const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'exec', 'run_command', 'job_output'])
+
 /** Append a short success/failure hint to an overview line. */
 export function statusHint(record) {
-  if (!record.resultEvent) return '（已开始，结果未记录）'
+  if (!record.resultEvent) {
+    return record.startEvent?.hiddenResult ? '（原生有效历史未提供）' : '（已开始，结果未记录）'
+  }
   const text = resultTextOfRecord(record) ?? ''
   if (record.isError) {
     const code = record.error?.code ? `：${record.error.code}` : ''
     return `（${record.statusLabel}${code}）`
   }
-  const exit = /(?:\[exit code:\s*|exit code[:\s]+)(-?\d+)/i.exec(text)
-  if (exit && Number(exit[1]) !== 0) return `（退出码 ${exit[1]}）`
+  if (COMMAND_TOOLS.has(String(record.name ?? '').toLowerCase())) {
+    const exit = /(?:\[exit code:\s*|exit code[:\s]+)(-?\d+)/i.exec(text)
+    if (exit && Number(exit[1]) !== 0) return `（退出码 ${exit[1]}）`
+    const killed = /\[killed by signal:\s*([^\]\r\n]+)\]/i.exec(text)
+    if (killed) return `（被信号终止：${killed[1].trim()}）`
+    if (/\[(?:command )?timed out[^\]]*\]|\btimed out after\b/i.test(text)) return '（已超时）'
+  }
   return ''
 }
 

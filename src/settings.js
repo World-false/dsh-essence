@@ -1,6 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { resolveStorageDir } from './storage-dir.js'
+import { renameAtomicSync } from './store.js'
 
 export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   enableSlimPtc: true,
@@ -67,9 +69,14 @@ export class SlimSettingsStore {
 
   #writeToDisk(settings) {
     mkdirSync(dirname(this.filePath), { recursive: true })
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`
-    writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8')
-    renameSync(tmp, this.filePath)
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8')
+      renameAtomicSync(tmp, this.filePath)
+    } catch (error) {
+      try { rmSync(tmp, { force: true }) } catch {}
+      throw error
+    }
   }
 
   get() {

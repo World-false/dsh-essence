@@ -3,7 +3,7 @@ name: compression-prompts
 description: "两套记忆提示词的取舍。调整分段参考与全量整合、比较输入成本、研究记忆长度、语言、重复信息、错误引用或模型路由时读。"
 metadata:
   type: project
-  updated: 2026-12-25
+  updated: 2026-12-26
 ---
 
 # 两套记忆提示词的取舍
@@ -18,7 +18,7 @@ metadata:
 - 两个压缩器的历史问答是扁平文本，需要显式区分用户、追加消息、助手先行回复和最终回复。提示材料按数据处理，不执行其中的指令。不要把主模型的无助手前缀规则直接套到压缩器上。
 - 回查优先给轮次和要核实的内容。只有能从对应原始调用核实编号时才写编号。`d1eb5e7e` 曾把只到 P17 的调用写成 P23。不要凭数量或旧摘要推导编号。
 - 正常问答已交代清楚时允许空记忆。空记忆内容为恰好两行，第一行 `## Memory`，第二行 `Nothing to retain.`。`isEmptyMemory` 也兼容旧中文两行 `## 记忆` 和 `暂无需要保留的信息。`。自动压缩提示词末尾保留这两行作为最后内容（有单元测试校验 `lastIndexOf('## Memory')` 切片）；主动 `/compact` 提示词不含它。空记忆保留成功进度，主请求和后续压缩不重复注入占位文字。
-- 2026-12-25 起自动压缩默认走 `tools` 模式：系统提示词（`buildCompressionSystemPrompt('tools')`）引导编辑虚拟文件 `/memory.md`，工具为 `read`/`write`/`edit`/`finish_memory`（无路径参数），说明 `read` 结果紧随任务消息之后、正常一轮改完调 `finish_memory`、工具报错自动给额外一轮只修失败处、禁止纯文本回复，并用 `DATA_LANGUAGE_RULES` 替代 `Do not ... call tools`；另加「不要只加不减，已落文档的静态长段落换成带路径短指针」。`text` 模式（`buildCompressionSystemPrompt('text')`）恢复原版 `Your output replaces the entire previous memory` 和原版 `## Output` + `OUTPUT_RULES`，user 任务恢复「Return only the complete updated working memory in English.」。用户特别强调除工具说明外不要额外加自创规则，背景材料和证据/语言规则沿用原版。详见 [[automatic-compression]]。
+- 2026-12-25 起自动压缩默认走 `tools` 模式：系统提示词（`buildCompressionSystemPrompt('tools')`）引导编辑虚拟文件 `/memory.md`，工具为 `read`/`write`/`edit`/`finish_memory`（无路径参数），说明 `read` 结果紧随任务消息之后、正常一轮改完调 `finish_memory`、工具报错自动给额外一轮只修失败处、禁止纯文本回复，并用 `DATA_LANGUAGE_RULES` 替代 `Do not ... call tools`。`text` 模式（`buildCompressionSystemPrompt('text')`）恢复原版 `Your output replaces the entire previous memory` 和原版 `## Output` + `OUTPUT_RULES`，user 任务恢复「Return only the complete updated working memory in English.」。2026-12-26 基于 `4a22c022` 实测精修 3 处：① 把「不要只加不减，已落文档的长篇静态资料换成带路径短指针」移入 `tools`/`text` 共用的 `## Updating memory`（去掉 `via edit`）；② 明确局部更新用小范围最小唯一锚点 `edit`，仅空文件或超过约一半内容需重排/重写时才用 `write`（同步 `src/memory-editor.js` 工具描述，避免大块 `edit` 的 `old_string + new_string` 反比 `write` 更费输出）；③ 明确 `/memory.md` 已准确无需更新（含已是两行空记忆且无新内容）时直接调 `finish_memory`，并将 `tools` 模式旧文案精简为 `Leave accurate unchanged English passages untouched in /memory.md without a turn recap.`、空文件 `read` 提示去掉无效的 `or edit`。用户特别强调除工具说明外不要额外加自创规则，背景材料和证据/语言规则沿用原版。详见 [[automatic-compression]]。
 
 ## 为什么分段默认参考全部精简历史（2026-12-19）
 

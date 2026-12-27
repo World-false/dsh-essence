@@ -3,7 +3,7 @@ name: sdk-verification
 description: "本机 SDK 验证与版本边界。运行隔离回归、复核云端结论、排查 Windows 测试目录或 DSH 升级兼容性时读。"
 metadata:
   type: reference
-  updated: 2026-12-23
+  updated: 2026-12-27
 ---
 
 # 本机 SDK 验证与版本边界
@@ -20,6 +20,16 @@ metadata:
 - 活动重任务期间优先隔离验证。原生回放能验证适配器边界和状态恢复，不能证明 UI 已点击通过、真实线上模型记忆质量、缓存命中或网关最终请求。`9131b1f7` 在这些测试通过后仍出现正文失真。
 - 验证重启前的记忆是否已保存时，不要只等模型调用次数或历史条数。`baa248a` 验收时出现过第 2 轮标题配到第 1 次模拟正文，模型流一启动计数就会增加。`test/settings-and-delay.test.mjs` 现等待磁盘 `memory.coversThroughTurn` 达标且 `overview.active` 为假。判断下一轮实际拿到了什么仍要看首次主请求。
 - 2026-12-17 用户说明本地路由的旧模型显示名尾缀 `1017` 未随实际切到 `1214` 而更新。记录日志标识与用户说明，不能用别名推导具体后端版本、推理语言或故障归属。换路由后重新核实。
+
+## DSH 0.4.0-rc.1 兼容边界（2026-12-27 实测）
+
+- 本机 Desktop 已更新至 `@deepseek-ai/dsh 0.4.0-rc.1`。`dsh-app-boot` 的 `evaluatePluginCompatibility` 规则：一旦声明 `engines.dsh`，仅以它按 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 判定（忽略 `peerDependencies`）；`0.x` 下 `^0.3.0-rc.3` 不包含 `0.4.0-rc.1`，`loadProfileDirectory` 会跳过未在 `compatibility.json` 豁免的不兼容 bundle。`package.json` 现已改为 `^0.4.0-rc.1`。
+- 升级排查优先读取 `app.asar` 内置的 `dsh/node_modules/@deepseek-ai/dsh/docs/upgrade-guide/README.md` 与中文 `guide.zh.md`（普通 Node 读虚拟 `app.asar` 失败，需用 `ELECTRON_RUN_AS_NODE=1` 调桌面可执行文件）。**不要只改 `engines.dsh` 或仅加豁免**；跨 `0.3.0-rc.3 → 0.4.0-rc.1` 实测有三处破坏性变更：
+  1. `agent/request-error` 自 `v0.3.0-rc.4` 移除，改为 `agent/request-finish`（`src/index.js`）。**必须先判断 `reason?.kind !== 'error' && reason?.kind !== 'aborted'` 并直接 `return next()`**，再处理 `ctl.overflowTrial` 回滚，否则超窗重试成功时会误回滚或误重发；失败与 provider 改读 `reason.failure`、`callConfig?.provider`（用 `config: callConfig` 避免遮蔽外层插件 `config`）。
+  2. `@deepseek-ai/dsh-workflow-ptc` 与 `@deepseek-ai/dsh-tool-workflow` 自 `v0.3.0-rc.3` 移除（`0.4.0-rc.1` 不存在）。`cordis.patch.yml` 双预设已删去二者与 `isolate: { workflowEngine: true }` 并展平 `delegation`（保留 `tool-subagent` 的 `agentPreset: ptc` / `standard`）；`scripts/integration-native.mjs` 版本正则改为 `/^0\.4\.0-rc\.1$/` 并去掉必选 `'workflow'`。
+  3. 自 `v0.3.0-rc.4` 起，`ctx.agents.create()` 拒绝非空 `seed`、`isSeeded: true`、`parentSource`、`inheritedEventCount`（抛 `AGENT_INVALID_OPTIONS`），须先 `ctx.sessionData.create(...)` 再 `ctx.agents.createFromData(data, { agentOptions, setup })`（`test/history.test.mjs`、`scripts/fixtures/native-companion.mjs`，后者 `inject` 需含 `'sessionData'`）。
+- 已核实 `0.4.0-rc.1` 仍兼容的表面：5 个 `dsh.client.inject` 包、其余 25 个 preset 包、`agentPresets.remoteExportList` / `definitions`、`conversation.input.overlay` / `conversation.composer.dock` / `conversation.view` / `--dsh-composer-height`（未使用已重置作用域的 `--dsh-chat-content-width` / `--dsh-composer-card-max-width`）。
+- 2026-12-27 隔离验证全过：`evaluatePluginCompatibility` 返回 `undefined`；隔离 `npm test` 251/251（原先失败的 `history.test.mjs:488`、`recovery.test.mjs:497`、`reliability.test.mjs:484` 转绿）；`test:native` 12/12（90 请求）；`test:integration` `ok: true`、`coldRestartVerified: true`（`nativePtc:1`/`slimPtc:1`/`nativeStandard:32`/`slimStandard:34`，双 Slim 无 `time-context`）。`v0.4.0-alpha.2` 的 `subagent-fork-step` 允许本地 fork 在首轮前继承事件；本插件未在 `agent/created` 调 `agentPresets.select()` 且原生 rewind 场景通过，但桌面端首轮内发起 `subagent_fork` 仍待实机留意。
 
 ## Windows 上可复用的验证经验
 

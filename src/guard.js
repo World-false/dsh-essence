@@ -65,15 +65,26 @@ export function capOutputBudgetTokens(value) {
 export function promptBudgetForRoute(info, config, preferredMaxTokens) {
   const window = info?.context?.contextWindow
   if (!Number.isFinite(window) || window <= 0) return null
+  const windowInt = Math.floor(window)
   const rawReserve = config.reserveOutputTokens
     ?? (Number.isInteger(preferredMaxTokens) && preferredMaxTokens > 0 ? preferredMaxTokens : undefined)
     ?? info.defaultMaxTokens
     ?? 4096
-  const reserve = capOutputBudgetTokens(rawReserve)
+  let reserve = capOutputBudgetTokens(rawReserve)
   const safety = config.safetyTokens
-  const hard = window - reserve - safety
-  const soft = Math.floor(window * config.thresholdRatio) - reserve
-  const budget = Math.min(hard, soft)
+  const softCap = Math.floor(windowInt * config.thresholdRatio)
+  let hard = windowInt - reserve - safety
+  let soft = softCap - reserve
+  let budget = Math.min(hard, soft)
+  if (budget <= 0 && windowInt > safety) {
+    const clamped = Math.max(0, Math.min(reserve, Math.floor(windowInt * 0.5), Math.max(0, softCap - 1), Math.max(0, windowInt - safety - 1)))
+    if (clamped < reserve) {
+      reserve = clamped
+      hard = windowInt - reserve - safety
+      soft = softCap - reserve
+      budget = Math.min(hard, soft)
+    }
+  }
   if (budget <= 0) return null
   return { window, reserve, budget, safety }
 }
@@ -212,12 +223,13 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       return original
     }
 
-    const chosen = variants.find(variant => variant.tokens - transientSavings <= target)
-    if (chosen) {
-      const next = applyTransient(chosen.state, true)
-      return tokenCount(next) <= target ? next : original
+    for (const candidate of variants) {
+      if (candidate.tokens - transientSavings > target) continue
+      const next = applyTransient(candidate.state, true)
+      if (tokenCount(next) <= target) return next
     }
 
+    if (minimalCut) return original
     const next = transientOnly
     return next !== original && tokenCount(next) < originalTokens ? next : original
   })

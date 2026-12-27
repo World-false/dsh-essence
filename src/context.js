@@ -5,6 +5,7 @@ import {
   compressionUnits,
   describeEndReason,
   formatStats,
+  hasMeaningfulBlocks,
   hasToolCall,
   isNormallyCompletedRound,
   isRealUserMessage,
@@ -90,10 +91,17 @@ export function memoryMessage(memory, sessionId, closed = [], fullCompactionThro
   }
 }
 
+const OVERFLOW_PLACEHOLDER_MIN_CHARS = 2000
+
+function isOverflowRound(round) {
+  return round?.endReason?.kind === 'error'
+    && round.endReason.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
+    && !round.events.some(e => e.type === 'assistant/message')
+}
+
 function historyInfo(round) {
   const { finalEvent, toolCalls, interimReports } = statsForRound(round)
-  const overflow = round.endReason?.kind === 'error' && round.endReason.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
-    && !round.events.some(e => e.type === 'assistant/message')
+  const overflow = isOverflowRound(round)
   return { finalSeq: finalEvent?.seq, toolCalls, interimReports, overflow, userCount: 0 }
 }
 
@@ -116,10 +124,13 @@ function unfinished(round, hasReply) {
 // and need an explicit speaker for each message, including mid-turn follow-ups.
 function appendDialogue(result, { message, turn, seq }, round, history, target, mode = 'ptc') {
   if (isRealUserMessage(message)) {
-    if (history.overflow) {
-      if (!history.userCount && target === 'compression') {
-        result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[Turn ' + turn + ' · User input exceeded context capacity and was not sent]'))
-      } else if (!history.userCount) result.push(note('overflow-input', 'slim:overflow-input:' + round.endSeq, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。' + (mode === 'standard' ? '可用 read_chat_turn({turn:' + turn + '}) 查看该轮原文或用 search 按关键词定位需要的片段。' : '可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。')))
+    if (history.overflow && messageContentChars(message) >= OVERFLOW_PLACEHOLDER_MIN_CHARS) {
+      const placeholderId = 'slim:overflow-input:' + round.endSeq + (history.userCount ? ':' + seq : '')
+      if (target === 'compression') {
+        result.push(note('overflow-input', placeholderId, '[Turn ' + turn + ' · User input exceeded context capacity and was not sent]'))
+      } else {
+        result.push(note('overflow-input', placeholderId, '[第 ' + turn + ' 轮 · 用户消息（超出上下文容量，未进入模型）]\n消息超过当时可用的上下文窗口。' + (mode === 'standard' ? '可用 read_chat_turn({turn:' + turn + '}) 查看该轮原文或用 search 按关键词定位需要的片段。' : '可在 run_code 中用 read_chat_turn({turn:' + turn + '}) 读取，仅输出需要的片段。')))
+      }
     } else if (target === 'compression') {
       result.push(label(message, '[Turn ' + turn + ' · User' + (history.userCount ? ' follow-up' : '') + ']'))
     } else if (history.userCount) {
@@ -132,7 +143,7 @@ function appendDialogue(result, { message, turn, seq }, round, history, target, 
   } else if (message.role === 'assistant') {
     const visible = visibleBlocks(message.content)
     const progress = hasToolCall(message)
-    if (!visible.length || (progress && round.endReason?.kind === 'completed')) return
+    if (!hasMeaningfulBlocks(visible) || (progress && round.endReason?.kind === 'completed')) return
     if (target === 'main') {
       result.push(withContent(message, visible))
     } else if (progress) {
@@ -299,7 +310,7 @@ export function deferredRoundSeqs(closedRounds, state) {
   if (pending) selected.push(pending)
   for (const unit of selected) {
     for (const round of unit.rounds) {
-      if (round.endSeq > covered && !isRoundCompacted(state, round.endSeq)) seqs.add(round.endSeq)
+      if (round.endSeq > covered && !isRoundCompacted(state, round.endSeq) && !isOverflowRound(round)) seqs.add(round.endSeq)
     }
   }
   return seqs
@@ -325,7 +336,7 @@ function messageContentChars(message) {
   return total
 }
 
-function roundFirstUserPreview(round, maxChars = 120) {
+export function roundFirstUserPreview(round, maxChars = 120) {
   for (const event of round?.events ?? []) {
     if (event?.type !== 'user/message') continue
     const msg = event.data?.message ?? event.data
@@ -538,10 +549,14 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
       } else if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
         const pos = round?.endSeq ?? entry.originSeq ?? entry.seq
         emitMemoryBefore(memoryThrough !== null && Number.isInteger(pos) && pos > memoryThrough)
-        if (collectContext) flushGroup()
+        if (collectContext && !(activeGroup && round && activeGroup.endSeq === round.endSeq)) flushGroup()
         history.push(message) // native system updates, developer messages, skill-invocations and plugin context
       } else if (!round) {
         // A closed empty/cancelled turn is not a conversation.
+      } else if (!roundInfo) {
+        // Malformed log with an unclosed round earlier than openRound.
+        emitMemoryBefore(memoryThrough !== null && Number.isInteger(entry.seq) && entry.seq > memoryThrough)
+        history.push(message)
       } else if (segmentBySeq.has(round.endSeq)) {
         const seg = segmentBySeq.get(round.endSeq)
         if (!emittedSegments.has(seg)) {

@@ -1,0 +1,926 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setImmediate as nextTick } from 'node:timers/promises'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+
+const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+const ok = value => ({ ok: true, value })
+
+function textOf(value) {
+  if (value?.tag === 'style') return ''
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  if (Array.isArray(value)) return value.map(textOf).join(' ')
+  return value?.children ? textOf(value.children) : ''
+}
+
+function collectNodes(value) {
+  if (Array.isArray(value)) return value.flatMap(collectNodes)
+  return value?.tag ? [value, ...collectNodes(value.children)] : []
+}
+
+// Create a minimal React + window environment supporting multiple component instances,
+// keyed remounting, ref assignment, window event listeners, and explicit unmount cleanup.
+function createClientHarness(rpcImpl, { mockRulerRect = null, mockTickCells = null, lang = 'zh', localStorageMock = undefined } = {}) {
+  const slots = new Map()
+  const slotsByKey = new Map()
+  const listeners = new Map()
+  const timers = new Map()
+  let nextTimer = 0
+  let bundle, messages
+  let currentInstance = null
+  const instances = new Map()
+  const t = (key, values = {}) => (messages?.[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name])
+
+  function getOrCreateInstance(id, component) {
+    let inst = instances.get(id)
+    if (!inst || inst.component !== component) {
+      if (inst) unmountInstance(id)
+      inst = {
+        id,
+        component,
+        hooks: [],
+        index: 0,
+        dirty: true,
+        effects: [],
+        tree: null,
+        props: {},
+        unmounted: false,
+        setStateCallsAfterUnmount: 0,
+      }
+      instances.set(id, inst)
+    }
+    return inst
+  }
+
+  function unmountInstance(id) {
+    const inst = instances.get(id)
+    if (!inst) return
+    inst.unmounted = true
+    for (const slot of inst.hooks) {
+      if (slot?.cleanup) {
+        const fn = slot.cleanup
+        slot.cleanup = undefined
+        fn()
+      }
+    }
+    instances.delete(id)
+  }
+
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(tag, props, ...children) {
+      return { tag, props: props ?? null, children }
+    },
+    useRef(initial) {
+      const inst = currentInstance
+      const i = inst.index++
+      if (!(i in inst.hooks)) inst.hooks[i] = { current: initial }
+      return inst.hooks[i]
+    },
+    useState(initial) {
+      const inst = currentInstance
+      const i = inst.index++
+      if (!(i in inst.hooks)) {
+        inst.hooks[i] = { value: typeof initial === 'function' ? initial() : initial }
+      }
+      const slot = inst.hooks[i]
+      return [slot.value, update => {
+        if (inst.unmounted) inst.setStateCallsAfterUnmount += 1
+        const next = typeof update === 'function' ? update(slot.value) : update
+        if (Object.is(slot.value, next)) return
+        slot.value = next
+        inst.dirty = true
+      }]
+    },
+    useCallback(fn, deps) {
+      const inst = currentInstance
+      const i = inst.index++
+      const prev = inst.hooks[i]
+      if (prev && prev.deps && deps.length === prev.deps.length && deps.every((d, idx) => Object.is(d, prev.deps[idx]))) {
+        return prev.value
+      }
+      inst.hooks[i] = { value: fn, deps }
+      return fn
+    },
+    useMemo(fn, deps) {
+      const inst = currentInstance
+      const i = inst.index++
+      const prev = inst.hooks[i]
+      if (prev && prev.deps && deps.length === prev.deps.length && deps.every((d, idx) => Object.is(d, prev.deps[idx]))) {
+        return prev.value
+      }
+      const value = fn()
+      inst.hooks[i] = { value, deps }
+      return value
+    },
+    useEffect(effect, deps) {
+      const inst = currentInstance
+      const i = inst.index++
+      const slot = inst.hooks[i] ??= {}
+      if (slot.deps && deps.length === slot.deps.length && deps.every((d, idx) => Object.is(d, slot.deps[idx]))) return
+      slot.deps = deps
+      inst.effects.push(() => {
+        slot.cleanup?.()
+        slot.cleanup = effect()
+      })
+    },
+  }
+
+  const fakeWindow = {
+    __ModuleLoader__: { load: entry => { bundle = entry } },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn)
+    },
+    matchMedia() {
+      return { matches: false }
+    },
+  }
+
+  function dispatchWindow(type, event) {
+    for (const fn of [...(listeners.get(type) ?? [])]) {
+      fn(event)
+    }
+  }
+
+  const calls = []
+  let commandDecorator = null
+
+  runInNewContext(source, {
+    window: fakeWindow,
+    AbortController,
+    ...(localStorageMock ? { localStorage: localStorageMock } : {}),
+    setTimeout(fn) {
+      const id = ++nextTimer
+      timers.set(id, fn)
+      return id
+    },
+    clearTimeout(id) { timers.delete(id) },
+    setInterval() { return 0 },
+    clearInterval() {},
+    requestAnimationFrame() { return 0 },
+    cancelAnimationFrame() {},
+  })
+
+  bundle.factory(name => {
+    if (name === 'react') return React
+    throw new Error('unexpected require: ' + name)
+  }).apply({
+    effect(fn) { return fn() },
+    locale: {
+      register(_ns, dictionaries) { messages = lang === 'en' ? dictionaries.en : dictionaries.zh },
+      bind() { return t },
+    },
+    slots: {
+      inject(_name, mount) { mount() },
+      register(slot, component) {
+        slots.set(slot.id, component)
+        slotsByKey.set(`${slot.name}:${slot.id}`, component)
+      },
+    },
+    inject(_deps, cb) {
+      cb({
+        effect(fn) { return fn() },
+        commandUi: {
+          decorate(def) { commandDecorator = def; return () => {} },
+        },
+      })
+    },
+    connection: {
+      rpc: {
+        async call(channel, method, payload, signal) {
+          assert.equal(channel, '/dsh-slim')
+          calls.push({ method, payload })
+          return rpcImpl(method, payload, signal)
+        },
+      },
+    },
+  })
+
+  function renderOnce(id, component, props) {
+    const inst = getOrCreateInstance(id, component)
+    inst.props = props
+    inst.index = 0
+    inst.dirty = false
+    currentInstance = inst
+    try {
+      inst.tree = component(props)
+    } finally {
+      currentInstance = null
+    }
+    // Attach mock ref to ruler scroller when present
+    if (mockRulerRect && mockTickCells) {
+      for (const node of collectNodes(inst.tree)) {
+        if (node.props?.className === 'slim-cm-ruler-scroll' && node.props.ref) {
+          node.props.ref.current = {
+            scrollLeft: 0,
+            scrollWidth: mockRulerRect.width,
+            clientWidth: mockRulerRect.width,
+            getBoundingClientRect: () => mockRulerRect,
+            querySelectorAll: () => mockTickCells,
+          }
+        }
+      }
+    }
+    return inst
+  }
+
+  function flushEffects(inst) {
+    const pending = inst.effects
+    inst.effects = []
+    for (const fn of pending) fn()
+  }
+
+  async function settle(id, component, props) {
+    const inst = getOrCreateInstance(id, component)
+    inst.props = props
+    inst.dirty = true
+    for (let attempt = 0; attempt < 20; attempt++) {
+      let didWork = false
+      for (const active of [...instances.values()]) {
+        if (active.dirty && !active.unmounted) {
+          renderOnce(active.id, active.component, active.props)
+          flushEffects(active)
+          didWork = true
+        }
+      }
+      await nextTick()
+      const stillDirty = [...instances.values()].some(active => active.dirty && !active.unmounted)
+      if (!didWork && !stillDirty) return instances.get(id)
+    }
+    assert.fail(`Component ${id} did not settle`)
+  }
+
+  async function fireNextTimer(id, component, props) {
+    const entry = timers.entries().next().value
+    assert.ok(entry, 'expected a pending timer')
+    const [timerId, fn] = entry
+    timers.delete(timerId)
+    fn()
+    return settle(id, component, props)
+  }
+
+  async function fireAllTimers() {
+    const entries = [...timers.entries()]
+    timers.clear()
+    for (const [, fn] of entries) fn()
+    await nextTick()
+  }
+
+  return {
+    t,
+    slots,
+    slotsByKey,
+    t,
+    calls,
+    timers,
+    instances,
+    commandDecorator,
+    renderOnce,
+    flushEffects,
+    settle,
+    unmountInstance,
+    dispatchWindow,
+    fireNextTimer,
+    fireAllTimers,
+  }
+}
+
+function makeOverview(revision, currentRevision = revision, live = true) {
+  return { revision, currentRevision, active: false, total: 1, live }
+}
+
+function makeBaseDataset(revision, live = true) {
+  return {
+    compressionOverview: makeOverview(revision, revision, live),
+    compressionRecords: { records: [{ turn: 1, seq: 10, status: 'success', reason: 'turn', attempts: 1, revision }], revision, total: 1 },
+    compressionCurrent: { revision, memory: { coversThroughTurn: 1, summary: `MEM-${revision}` } },
+  }
+}
+
+test('Issue 1: context tab deduplicates duplicate kind+endSeq keys and bodyIds without cross-linked expand state', async () => {
+  const ds = makeBaseDataset(1, true)
+  const ctxData = {
+    live: true,
+    mode: 'standard',
+    presetLabel: 'Essence-标准',
+    compressionDelayTurns: 1,
+    header: { systemCount: 1, rulesCount: 1, catalogsCount: 0, runtimeCount: 0, totalChars: 100, estimatedTokens: 40 },
+    counts: { activeCompaction: 2, autoMemory: 0, slimRound: 2, archiveNotice: 0, deferredRound: 1 },
+    totals: { modifiedChars: 200, modifiedEstimatedTokens: 80, deferredChars: 50, deferredEstimatedTokens: 20, historyChars: 250, historyEstimatedTokens: 100 },
+    revision: 'dup-rev-1',
+    items: [
+      { kind: 'active-compaction', segmentId: '10', mode: 'partial', generation: 1, startTurn: 1, endTurn: 1, endSeq: 10, chars: 20, estimatedTokens: 10, text: 'ACTIVE-A' },
+      { kind: 'active-compaction', segmentId: '10', mode: 'partial', generation: 1, startTurn: 1, endTurn: 1, endSeq: 10, chars: 20, estimatedTokens: 10, text: 'ACTIVE-B' },
+      { kind: 'slim-round', turn: 2, endSeq: 20, endReason: 'completed', incomplete: false, toolCallCount: 0, messageCount: 2, chars: 20, estimatedTokens: 10, preview: 'SLIM-PREVIEW-1', text: 'SLIM-FULL-1' },
+      { kind: 'slim-round', turn: 2, endSeq: 20, endReason: 'completed', incomplete: false, toolCallCount: 0, messageCount: 2, chars: 20, estimatedTokens: 10, preview: 'SLIM-PREVIEW-2', text: 'SLIM-FULL-2' },
+      // Deliberately collides with sanitized form of duplicate active key if naive separator is used
+      { kind: 'active-compaction', segmentId: '10-1', mode: 'partial', generation: 1, startTurn: 1, endTurn: 1, endSeq: 10, chars: 20, estimatedTokens: 10, text: 'ACTIVE-C' },
+      { kind: 'deferred-round', turn: 3, endSeq: 30, reason: 'delay-protect', endReason: 'completed', incomplete: false, messageCount: 2, toolCallCount: 0, toolMessageCount: 0, totalChars: 50, estimatedTokens: 20, preview: 'DEFERRED-P3' },
+    ],
+  }
+  const h = createClientHarness(method => ok(method === 'compressionContext' ? ctxData : ds[method]))
+  const View = h.slots.get('compression')
+  const props = {
+    sessionId: 'sess-dup',
+    useSession: sel => sel({ running: false }),
+    useProjection: () => 'slim-standard',
+    t: h.t,
+  }
+  let inst = await h.settle('view', View, props)
+  const ctxTab = collectNodes(inst.tree).find(n => n.props?.role === 'tab' && textOf(n) === '发送上下文')
+  ctxTab.props.onClick()
+  inst = await h.settle('view', View, props)
+
+  const cards = collectNodes(inst.tree).filter(n => n.props?.className === 'slim-cv-card slim-ctx-card')
+  assert.equal(cards.length, 5)
+  const keys = cards.map(c => c.props.key)
+  assert.equal(new Set(keys).size, keys.length, `expected unique React keys, got ${JSON.stringify(keys)}`)
+  assert.equal(keys[0], 'ctx:active:10', 'first occurrence keeps original baseKey')
+  assert.equal(keys[2], 'ctx:slim:20', 'first slim-round keeps original baseKey')
+  assert.notEqual(keys[2], keys[3], 'duplicate slim-round must receive distinct key')
+
+  const buttons = collectNodes(inst.tree).filter(n => n.tag === 'button' && n.props?.className === 'slim-ctx-card-head')
+  const ariaControls = buttons.map(b => b.props['aria-controls'])
+  assert.equal(new Set(ariaControls).size, ariaControls.length, `expected unique bodyIds, got ${JSON.stringify(ariaControls)}`)
+
+  // Expand ONLY the first slim-round card (index 2)
+  buttons[2].props.onClick()
+  inst = await h.settle('view', View, props)
+  const getSlimButtons = tree => collectNodes(tree).filter(n => n.tag === 'button' && n.props?.className === 'slim-ctx-card-head' && n.props['aria-controls']?.includes('ctx-slim'))
+  let slimBtns = getSlimButtons(inst.tree)
+  assert.equal(slimBtns[0].props['aria-expanded'], true)
+  assert.equal(slimBtns[1].props['aria-expanded'], false, 'duplicate sibling must NOT toggle with the first card')
+  assert.match(textOf(inst.tree), /SLIM-FULL-1/)
+  assert.doesNotMatch(textOf(inst.tree), /SLIM-FULL-2/)
+
+  // Switching filter to "全部时间线" and back must preserve the exact expanded state
+  const allBtn = collectNodes(inst.tree).find(n => n.props?.className === 'slim-ctx-filter-btn' && /全部时间线/.test(textOf(n)))
+  allBtn.props.onClick()
+  inst = await h.settle('view', View, props)
+  slimBtns = getSlimButtons(inst.tree)
+  assert.equal(slimBtns[0].props['aria-expanded'], true)
+  assert.equal(slimBtns[1].props['aria-expanded'], false)
+  assert.match(textOf(inst.tree), /DEFERRED-P3/)
+})
+
+test('Issue 2 & Issue 3: Escape clears dragStateRef synchronously and vertical out-of-bounds pointermove updates drag endpoint', async () => {
+  const rulerItems = Array.from({ length: 5 }, (_, i) => ({
+    id: `turn-${i + 1}`,
+    kind: 'round',
+    startTurn: i + 1,
+    endTurn: i + 1,
+    label: `第 ${i + 1} 轮`,
+    shortLabel: `${i + 1}`,
+    estimatedMainTokens: 100,
+    coveredByMemory: true,
+    deferred: false,
+    preview: `preview ${i + 1}`,
+  }))
+  const mockRulerRect = { left: 100, right: 400, top: 200, bottom: 294, width: 300, height: 94 }
+  const mockTickCells = rulerItems.map((_, idx) => ({
+    getAttribute: name => name === 'data-index' ? String(idx) : null,
+    getBoundingClientRect: () => ({ left: 100 + idx * 60, right: 160 + idx * 60, top: 200, bottom: 294 }),
+  }))
+  const h = createClientHarness(method => {
+    if (method === 'compactInspect') {
+      return ok({ items: rulerItems, hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 5 })
+    }
+    return ok(null)
+  }, { mockRulerRect, mockTickCells })
+
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const overlayProps = { sessionId: 'sess-ruler', useProjection: () => 'slim-standard' }
+  let overlayInst = await h.settle('overlay', Overlay, overlayProps)
+
+  // Open /compact dialog via decorated command
+  h.commandDecorator.ui.run({ sessionId: 'sess-ruler' })
+  overlayInst = await h.settle('overlay', Overlay, overlayProps)
+  const modalNode = overlayInst.tree
+  assert.equal(modalNode.props.key, 'sess-ruler')
+  let modalInst = await h.settle('modal:' + modalNode.props.key, modalNode.tag, modalNode.props)
+
+  const getTickCells = tree => collectNodes(tree).filter(n => n.props?.className === 'slim-cm-tick-cell')
+  const getTaskCount = tree => collectNodes(tree).filter(n => n.props?.className === 'slim-cm-task-chip').length
+
+  // --- Test Issue 2: Escape synchronously clears dragStateRef.current ---
+  let ticks = getTickCells(modalInst.tree)
+  ticks[1].props.onPointerDown({ button: 0, clientX: 190, clientY: 240, preventDefault() {} })
+  modalInst = await h.settle('modal:sess-ruler', overlayInst.tree.tag, overlayInst.tree.props)
+  // Cross 6px drag threshold to tick 3
+  h.dispatchWindow('pointermove', { clientX: 310, clientY: 240 })
+  // Press Escape, then IMMEDIATELY fire pointermove + pointerup before React re-renders!
+  h.dispatchWindow('keydown', { key: 'Escape', preventDefault() {} })
+  h.dispatchWindow('pointermove', { clientX: 370, clientY: 240 })
+  h.dispatchWindow('pointerup', { clientX: 370, clientY: 240 })
+  overlayInst = await h.settle('overlay', Overlay, overlayProps)
+  modalInst = await h.settle('modal:sess-ruler', overlayInst.tree.tag, overlayInst.tree.props)
+  assert.equal(getTaskCount(modalInst.tree), 0, 'cancelled drag after Escape must NOT commit any task')
+  assert.equal(overlayInst.tree?.props?.compactState?.open, true, 'Escape during drag only cancels drag, not the dialog')
+
+  // --- Test Issue 3: Vertical out-of-bounds pointermove updates drag endpoint continuously ---
+  ticks = getTickCells(modalInst.tree)
+  ticks[0].props.onPointerDown({ button: 0, clientX: 130, clientY: 240, preventDefault() {} })
+  modalInst = await h.settle('modal:sess-ruler', overlayInst.tree.tag, overlayInst.tree.props)
+  // Small < 6px jitter must NOT start dragging
+  h.dispatchWindow('pointermove', { clientX: 133, clientY: 240 })
+  // Move ABOVE the 94px ruler track (clientY = 50), staying inside horizontal bounds (clientX = 250 -> tick 2)
+  h.dispatchWindow('pointermove', { clientX: 250, clientY: 50 })
+  // Move BELOW the 94px ruler track (clientY = 500), staying inside horizontal bounds (clientX = 370 -> tick 4)
+  // No onPointerEnter is fired (simulating vertical drift or touch implicit pointer capture).
+  h.dispatchWindow('pointermove', { clientX: 370, clientY: 500 })
+  h.dispatchWindow('pointerup', { clientX: 370, clientY: 500 })
+  overlayInst = await h.settle('overlay', Overlay, overlayProps)
+  modalInst = await h.settle('modal:sess-ruler', overlayInst.tree.tag, overlayInst.tree.props)
+
+  const selectedIndices = getTickCells(modalInst.tree)
+    .filter(n => n.props['data-selected'] === 'true')
+    .map(n => n.props['data-index'])
+  assert.deepEqual(selectedIndices, [0, 1, 2, 3, 4], 'drag moving vertically outside the track must still track endpoint to tick 4')
+})
+
+test('Issue 4: CompactDialogOverlay passes key: sessionId and confirmCommit guards state writes after unmount', async () => {
+  let resolveCommit
+  const h = createClientHarness(method => {
+    if (method === 'compactInspect') {
+      return ok({ items: [], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 0 })
+    }
+    if (method === 'compactGenerate') {
+      return ok({
+        previewId: 'pv-a',
+        status: 'ready',
+        completedCount: 1,
+        totalCount: 1,
+        succeededCount: 1,
+        failedCount: 0,
+        groups: [{
+          id: 'g1',
+          label: '1',
+          status: 'success',
+          stale: false,
+          defaultChecked: true,
+          beforeTokens: 200,
+          afterTokens: 80,
+          savedTokens: 120,
+          savedPercent: 60,
+          beforeContent: 'BEFORE',
+          afterContent: 'AFTER',
+        }],
+      })
+    }
+    if (method === 'compactProgress') {
+      return ok({
+        previewId: 'pv-a',
+        status: 'ready',
+        completedCount: 1,
+        totalCount: 1,
+        succeededCount: 1,
+        failedCount: 0,
+        groups: [{
+          id: 'g1',
+          label: '1',
+          status: 'success',
+          stale: false,
+          defaultChecked: true,
+          beforeTokens: 200,
+          afterTokens: 80,
+          savedTokens: 120,
+          savedPercent: 60,
+          beforeContent: 'BEFORE',
+          afterContent: 'AFTER',
+        }],
+      })
+    }
+    if (method === 'compactCommit') {
+      return new Promise(resolve => { resolveCommit = resolve })
+    }
+    return ok(true)
+  })
+
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const propsA = { sessionId: 'sess-a', useProjection: () => 'slim-standard' }
+  const propsB = { sessionId: 'sess-b', useProjection: () => 'slim-standard' }
+
+  // Register both sessions and open /compact on both
+  await h.settle('overlay-a', Overlay, propsA)
+  await h.settle('overlay-b', Overlay, propsB)
+  h.commandDecorator.ui.run({ sessionId: 'sess-a' })
+  h.commandDecorator.ui.run({ sessionId: 'sess-b' })
+  const instA = await h.settle('overlay-a', Overlay, propsA)
+  const instB = await h.settle('overlay-b', Overlay, propsB)
+  assert.equal(instA.tree.props.key, 'sess-a', 'CompactDialogModal must be keyed by sessionId')
+  assert.equal(instB.tree.props.key, 'sess-b', 'switching sessionId must produce a distinct React key')
+
+  // Prepare preview state directly by going through compactInspect -> select -> generate?
+  // Easier: inspect returns 1 item, select all, click generate, then click commit, unmount BEFORE commit resolves!
+  const modalA = await h.settle('modal-a', instA.tree.tag, instA.tree.props)
+  const startFn = modalA.props.compactState
+  assert.ok(startFn.open)
+
+  // Switch to a fresh harness with 1 item to drive the full preview -> commit -> unmount sequence
+  const h2 = createClientHarness(method => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }],
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        totalClosedRounds: 1,
+      })
+    }
+    if (method === 'compactGenerate' || method === 'compactProgress') {
+      return ok({
+        previewId: 'pv-unmount',
+        status: 'ready',
+        completedCount: 1,
+        totalCount: 1,
+        succeededCount: 1,
+        failedCount: 0,
+        groups: [{
+          id: 'g1',
+          label: '1',
+          status: 'success',
+          stale: false,
+          defaultChecked: true,
+          beforeTokens: 200,
+          afterTokens: 80,
+          savedTokens: 120,
+          savedPercent: 60,
+          beforeContent: 'BEFORE',
+          afterContent: 'AFTER',
+        }],
+      })
+    }
+    if (method === 'compactCommit') {
+      return new Promise(resolve => { resolveCommit = resolve })
+    }
+    return ok(true)
+  })
+  const Overlay2 = h2.slots.get('slim-compact-dialog')
+  const p2 = { sessionId: 'sess-unmount', useProjection: () => 'slim-standard' }
+  let ov2 = await h2.settle('ov2', Overlay2, p2)
+  h2.commandDecorator.ui.run({ sessionId: 'sess-unmount' })
+  ov2 = await h2.settle('ov2', Overlay2, p2)
+  let m2 = await h2.settle('m2', ov2.tree.tag, ov2.tree.props)
+
+  // Click 一键全选 -> 生成预览
+  const selectAllBtn = collectNodes(m2.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选')
+  assert.ok(selectAllBtn)
+  selectAllBtn.props.onClick()
+  ov2 = await h2.settle('ov2', Overlay2, p2)
+  m2 = await h2.settle('m2', ov2.tree.tag, ov2.tree.props)
+  const genBtn = collectNodes(m2.tree).find(n => n.tag === 'button' && /生成预览|开始压缩/.test(textOf(n)))
+  assert.ok(genBtn, textOf(m2.tree))
+  genBtn.props.onClick()
+  ov2 = await h2.settle('ov2', Overlay2, p2)
+  m2 = await h2.settle('m2', ov2.tree.tag, ov2.tree.props)
+
+  // Click 替换已勾选内容 (starts in-flight compactCommit)
+  const commitBtn = collectNodes(m2.tree).find(n => n.tag === 'button' && /替换已勾选内容/.test(textOf(n)))
+  assert.ok(commitBtn, textOf(m2.tree))
+  commitBtn.props.onClick()
+  await nextTick()
+
+  // Unmount modal BEFORE compactCommit resolves
+  const unmountedInst = h2.instances.get('m2')
+  h2.unmountInstance('m2')
+  assert.ok(resolveCommit, 'compactCommit should be in flight')
+  resolveCommit(ok({ committedCount: 1 }))
+  await nextTick()
+  await nextTick()
+
+  // Must NOT call setClosing / setState on the unmounted modal instance
+  assert.equal(unmountedInst.setStateCallsAfterUnmount, 0, 'unmounted modal must not receive setState writes after await')
+  // Session state should be cleanly finalized (not stuck in 'processing' or 'done')
+  ov2 = await h2.settle('ov2', Overlay2, p2)
+  assert.equal(ov2.tree, null, 'completed commit while unmounted should reset session compact state cleanly')
+})
+
+test('Issue 5: context tab shows retry button on initial failure, syncs on overview.live flip, and avoids extra RPC on session switch', async () => {
+  let failContext = true
+  let ds = makeBaseDataset(1, false)
+  let contextCalls = []
+  const h = createClientHarness((method, payload) => {
+    if (method === 'compressionContext') {
+      contextCalls.push(payload.sessionId)
+      if (failContext) {
+        failContext = false
+        return { ok: false, error: { message: 'CONTEXT-INIT-FAIL' } }
+      }
+      return ok({
+        live: ds.compressionOverview.live,
+        mode: 'standard',
+        presetLabel: 'Essence-标准',
+        compressionDelayTurns: 1,
+        header: { systemCount: 1, rulesCount: 0, catalogsCount: 0, runtimeCount: 0, totalChars: 10, estimatedTokens: 4 },
+        counts: { activeCompaction: 0, autoMemory: 0, slimRound: 0, archiveNotice: 0, deferredRound: 0 },
+        totals: { modifiedChars: 0, modifiedEstimatedTokens: 0, deferredChars: 0, deferredEstimatedTokens: 0, historyChars: 0, historyEstimatedTokens: 0 },
+        items: [],
+        revision: ds.compressionOverview.live ? 'live-rev' : 'cold-rev',
+      })
+    }
+    return ok(ds[method])
+  })
+
+  const View = h.slots.get('compression')
+  const propsA = {
+    sessionId: 'sess-A',
+    useSession: sel => sel({ running: false }),
+    useProjection: () => 'slim-standard',
+    t: h.t,
+  }
+  let inst = await h.settle('view', View, propsA)
+  const ctxTab = collectNodes(inst.tree).find(n => n.props?.role === 'tab' && textOf(n) === '发送上下文')
+  ctxTab.props.onClick()
+  inst = await h.settle('view', View, propsA)
+
+  // 1. Initial load failure displays error AND a retry button reusing context.refresh / context.refreshAria
+  assert.match(textOf(inst.tree), /CONTEXT-INIT-FAIL/)
+  const retryBtn = collectNodes(inst.tree).find(n => n.tag === 'button' && n.props?.['aria-label'] === '刷新发送上下文')
+  assert.ok(retryBtn, 'initial error state must include a refresh/retry button')
+  retryBtn.props.onClick()
+  inst = await h.settle('view', View, propsA)
+  assert.equal(contextCalls.filter(s => s === 'sess-A').length, 2)
+  assert.doesNotMatch(textOf(inst.tree), /CONTEXT-INIT-FAIL/)
+  const emptyTitles = tree => collectNodes(tree).filter(n => n.props && typeof n.props.title === 'string').map(n => n.props.title)
+  assert.ok(emptyTitles(inst.tree).includes('会话未在运行，无法读取实时发送顺序'))
+
+  // 2. Flip overview.live from false -> true while keeping revision & currentRevision identical
+  ds = makeBaseDataset(1, true)
+  inst = await h.fireNextTimer('view', View, propsA)
+  assert.equal(contextCalls.filter(s => s === 'sess-A').length, 3, 'overview.live transition must auto-sync compressionContext')
+  assert.ok(!emptyTitles(inst.tree).includes('会话未在运行，无法读取实时发送顺序'))
+
+  // 3. Switch from sess-A (while on context tab) to sess-B -> zero compressionContext RPC for sess-B!
+  const propsB = { ...propsA, sessionId: 'sess-B' }
+  inst = await h.settle('view', View, propsB)
+  assert.equal(contextCalls.filter(s => s === 'sess-B').length, 0, 'switching sessions must NOT fire a wasted compressionContext RPC for sess-B')
+})
+
+test('Issue 6: FailureNotice isolates notices by sessionId and does not flicker when running toggles', async () => {
+  const noticesBySession = {
+    'sess-1': { id: 'n1', turn: 1, seq: 10, errorCode: 'NETWORK', errorMessage: 'ERR-SESSION-1', coveredThroughTurn: 0, updatedAt: 1000 },
+    'sess-2': { id: 'n2', turn: 2, seq: 20, errorCode: 'NETWORK', errorMessage: 'ERR-SESSION-2', coveredThroughTurn: 1, updatedAt: 2000 },
+  }
+  const noticeCalls = []
+  let pendingResolve2
+  let delaySession2 = false
+
+  const h = createClientHarness((method, payload) => {
+    if (method === 'compressionNotice') {
+      noticeCalls.push(payload.sessionId)
+      if (payload.sessionId === 'sess-2' && delaySession2) {
+        return new Promise(resolve => { pendingResolve2 = () => resolve(ok({ notice: noticesBySession['sess-2'] })) })
+      }
+      return ok({ notice: noticesBySession[payload.sessionId] ?? null })
+    }
+    return ok(true)
+  })
+
+  const Notice = h.slots.get('slim-failure-notice')
+  let running = false
+  const makeProps = sid => ({
+    sessionId: sid,
+    useSession: sel => sel({ running }),
+    useProjection: () => 'slim-standard',
+  })
+
+  // Render session 1 and verify notice appears
+  let inst = await h.settle('notice', Notice, makeProps('sess-1'))
+  assert.match(textOf(inst.tree), /ERR-SESSION-1/)
+  const callsBeforeToggle = noticeCalls.length
+
+  // Toggle running false -> true -> false: banner must NEVER flicker to null or trigger extra immediate polls
+  running = true
+  inst = h.renderOnce('notice', Notice, makeProps('sess-1'))
+  assert.match(textOf(inst.tree), /ERR-SESSION-1/, 'toggling running=true must keep notice visible without flashing null')
+  h.flushEffects(inst)
+  assert.match(textOf(inst.tree), /ERR-SESSION-1/)
+  running = false
+  inst = h.renderOnce('notice', Notice, makeProps('sess-1'))
+  h.flushEffects(inst)
+  assert.match(textOf(inst.tree), /ERR-SESSION-1/)
+  await nextTick()
+  assert.equal(noticeCalls.length, callsBeforeToggle, 'toggling running must NOT restart polling immediately')
+
+  // Switch to session 2 with delayed RPC: BEFORE effects run, render output must IMMEDIATELY be null (no stale flash!)
+  delaySession2 = true
+  inst = h.renderOnce('notice', Notice, makeProps('sess-2'))
+  assert.equal(inst.tree, null, 'must NOT flash session 1 notice when rendering session 2')
+  h.flushEffects(inst)
+  await nextTick()
+  assert.equal(inst.tree, null)
+  pendingResolve2()
+  inst = await h.settle('notice', Notice, makeProps('sess-2'))
+  assert.match(textOf(inst.tree), /ERR-SESSION-2/)
+})
+
+test('Issue 7: CSS focus-visible fallback typo is fixed and minimized background progress error stays visible in dock', async () => {
+  assert.equal(source.includes('--dsw-alias-state-brand-primary'), false, 'typo --dsw-alias-state-brand-primary must be removed')
+
+  let failProgress = false
+  const h = createClientHarness(method => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [{ id: 't1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 100, coveredByMemory: true, deferred: false, preview: 'p' }],
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        totalClosedRounds: 1,
+      })
+    }
+    if (method === 'compactGenerate') {
+      return ok({
+        previewId: 'pv-bg',
+        status: 'running',
+        completedCount: 0,
+        totalCount: 1,
+        succeededCount: 0,
+        failedCount: 0,
+        groups: [],
+      })
+    }
+    if (method === 'compactProgress') {
+      if (failProgress) return { ok: false, error: { message: '后台生成超时' } }
+      return ok({ previewId: 'pv-bg', status: 'running', completedCount: 0, totalCount: 1, succeededCount: 0, failedCount: 0, groups: [] })
+    }
+    return ok(true)
+  })
+
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const Dock = h.slots.get('slim-compact-dock')
+  const p = { sessionId: 'sess-bg', useProjection: () => 'slim-standard' }
+
+  let ov = await h.settle('ov', Overlay, p)
+  await h.settle('dock', Dock, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-bg' })
+  ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+
+  // Start generation
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && /生成预览|开始压缩/.test(textOf(n))).props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+
+  // Minimize dialog while generating
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '暂时收起').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  let dock = await h.settle('dock', Dock, p)
+  assert.equal(ov.tree, null)
+  assert.match(textOf(dock.tree), /主动压缩中/)
+
+  // Now fail background progress poll
+  failProgress = true
+  await h.fireAllTimers()
+  ov = await h.settle('ov', Overlay, p)
+  dock = await h.settle('dock', Dock, p)
+  assert.equal(ov.tree, null, 'modal should not abruptly pop open over user input')
+  assert.match(textOf(dock.tree), /主动压缩失败：后台生成超时/, 'dock pill must surface background failure instead of swallowing it')
+  assert.ok(h.calls.some(c => c.method === 'compactCancel' && c.payload?.previewId === 'pv-bg'), 'background poll error must cancel backend task')
+  assert.ok(h.calls.some(c => c.method === 'compactDiscard' && c.payload?.previewId === 'pv-bg'), 'background poll error must discard backend preview')
+
+  // Clicking "查看" reopens modal preserving the error message
+  collectNodes(dock.tree).find(n => n.tag === 'button' && textOf(n) === '查看').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.match(textOf(modal.tree), /后台生成超时/)
+
+  // Closing via 暂时收起 / 取消? When in select phase, discard clears error
+  collectNodes(modal.tree).find(n => n.tag === 'button' && n.props?.['aria-label'] === '关闭').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  dock = await h.settle('dock', Dock, p)
+  assert.equal(dock.tree, null)
+})
+
+test('issue #12: switching sessionId isolates compact dialog & dock on first frame without cross-session RPC', async () => {
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        items: [{ id: 't1', kind: 'turn', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '#1', estimatedMainTokens: 100, preview: 'hi', coveredByMemory: false, deferred: false }],
+      })
+    }
+    if (method === 'compactGenerate') {
+      return ok({ previewId: 'pv-a', status: 'running', completedCount: 0, totalCount: 1, succeededCount: 0, failedCount: 0, groups: [] })
+    }
+    if (method === 'compactProgress') {
+      return ok({ previewId: 'pv-a', status: 'running', completedCount: 0, totalCount: 1, succeededCount: 0, failedCount: 0, groups: [] })
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const Dock = h.slots.get('slim-compact-dock')
+  const pA = { sessionId: 'sess-A', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, pA)
+  h.commandDecorator.ui.run({ sessionId: 'sess-A' })
+  let ov = await h.settle('ov', Overlay, pA)
+  assert.ok(ov.tree, 'session A modal opens')
+
+  const callsBefore = h.calls.length
+  const pB = { sessionId: 'sess-B', useProjection: () => 'slim' }
+  ov = await h.settle('ov', Overlay, pB)
+  const dock = await h.settle('dock', Dock, pB)
+  assert.equal(ov.tree, null, 'session B must not flash session A modal')
+  assert.equal(dock.tree, null, 'session B must not flash session A dock')
+  assert.equal(h.calls.slice(callsBefore).some(c => c.method === 'compactProgress' && c.payload?.sessionId === 'sess-B'), false)
+})
+
+test('issue #13: English locale renders /compact dialog and dock labels in English', async () => {
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        items: [{ id: 't1', kind: 'turn', startTurn: 1, endTurn: 1, label: 'Turn 1', shortLabel: '#1', estimatedMainTokens: 100, preview: 'hi', coveredByMemory: false, deferred: false }],
+      })
+    }
+    return ok(true)
+  }, { lang: 'en' })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-en', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-en' })
+  const ov = await h.settle('ov', Overlay, p)
+  const modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const text = textOf(modal.tree)
+  assert.match(text, /Active Compaction/)
+  assert.match(text, /Select all/)
+  assert.match(text, /Start compaction/)
+  assert.equal(/[\u4e00-\u9fff]/.test(text), false, `unexpected Chinese text in EN mode: ${text}`)
+})
+
+test('issue #14: inspect retry, background cancel/discard, compression load error, settings lock, and localStorage dismissal', async () => {
+  let failInspect = true
+  let failSettings = true
+  const storeMap = new Map()
+  const localStorageMock = {
+    getItem: k => storeMap.get(k) ?? null,
+    setItem: (k, v) => storeMap.set(k, String(v)),
+  }
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      if (failInspect) return { ok: false, error: { code: 'ERR', message: 'inspect failed' } }
+      return ok({ hasMemory: false, memoryEstimatedTokens: 0, items: [] })
+    }
+    if (method === 'getSettings') {
+      if (failSettings) return { ok: false, error: { code: 'ERR', message: 'settings failed' } }
+      return ok({ enableSlimPtc: true, enableSlimStandard: true, compressionDelayTurns: 2, compressionMode: 'tools' })
+    }
+    if (method === 'compressionOverview') throw new Error('network down')
+    if (method === 'compressionNotice') return ok({ notice: { id: 'n1', turn: 1, errorMessage: 'boom' } })
+    return ok(true)
+  }, { localStorageMock })
+
+  // 1. Inspect error shows Retry button and recovers
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-14', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-14' })
+  let ov = await h.settle('ov', Overlay, p)
+  await h.settle('modal', ov.tree.tag, ov.tree.props)
+  ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const retryBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '重试')
+  assert.ok(retryBtn, 'compactInspect failure must offer retry')
+  failInspect = false
+  retryBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.ok(collectNodes(modal.tree).some(n => n.props?.title === '当前还没有可压缩的已完成轮次'))
+
+  // 2. Settings load failure disables controls and offers retry
+  const Settings = h.slotsByKey.get('settings.section:dsh-slim')
+  let settingsView = await h.settle('settings', Settings, {})
+  const switches = collectNodes(settingsView.tree).filter(n => typeof n.props?.onToggle === 'function')
+  assert.ok(switches.length >= 2 && switches.every(sw => sw.props.disabled === true))
+  const sRetry = collectNodes(settingsView.tree).find(n => n.tag === 'button' && textOf(n) === '重试')
+  assert.ok(sRetry, 'settings load failure must offer retry')
+  failSettings = false
+  sRetry.props.onClick()
+  settingsView = await h.settle('settings', Settings, {})
+  const switchesAfter = collectNodes(settingsView.tree).filter(n => typeof n.props?.onToggle === 'function')
+  assert.ok(switchesAfter.every(sw => sw.props.disabled === false))
+
+  // 3. Compression view initial load error hides empty states
+  const CompressionView = h.slots.get('compression')
+  const cv = await h.settle('cv', CompressionView, { sessionId: 'sess-14', useSession: () => false, useProjection: () => 'slim', t: h.t })
+  const cvNodes = collectNodes(cv.tree)
+  assert.equal(cvNodes.some(n => n.props?.title === '尚未执行主动压缩'), false)
+  assert.equal(cvNodes.some(n => n.props?.title === '还没有压缩记录'), false)
+  assert.equal(cvNodes.some(n => n.props?.title === '当前还没有自动记忆'), false)
+
+  // 4. Dismissed notice persists in localStorage
+  const Notice = h.slots.get('slim-failure-notice')
+  const notice = await h.settle('notice', Notice, { sessionId: 'sess-14', useSession: () => false, useProjection: () => 'slim', t: h.t })
+  const dismissBtn = collectNodes(notice.tree).find(n => n.tag === 'button' && /关闭|知道了/.test(textOf(n)))
+  assert.ok(dismissBtn, 'failure notice should expose dismiss button')
+  dismissBtn.props.onClick()
+  await h.settle('notice', Notice, { sessionId: 'sess-14', useSession: () => false, useProjection: () => 'slim' })
+  assert.ok(storeMap.has('slim:dismissed:sess-14'))
+})
