@@ -280,11 +280,20 @@ function findExactWrapperChildResultDuplicates(round) {
   return duplicates
 }
 
+const RECORD_BODY_TAG_RE = /<(\/?record-body)>/gi
+
+function escapeRecordBodyTags(text) {
+  return String(text ?? '').replace(RECORD_BODY_TAG_RE, '&lt;$1&gt;')
+}
+
 /**
  * Full, chronological records for the compression model. Material is returned
  * as fragments so the caller can pack or split them without dropping bytes.
+ * Pass `{ delimited: true }` only when sending material to the compression
+ * model so default digest hashing in `store.js` remains byte-for-byte stable.
  */
-export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
+export function buildCompressionMaterial(rounds, { includedSeqs, delimited = false } = {}) {
+  const body = text => (delimited ? `<record-body>\n${escapeRecordBodyTags(text)}\n</record-body>` : text)
   const fragments = []
   for (const round of rounds) {
     const { items, finalEvent, closed } = timelineForRound(round)
@@ -298,32 +307,32 @@ export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
         continue
       }
       if (item.kind === 'user') {
-        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${textOf(item.message) || '(No text, possibly attachments only)'}\n`)
+        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${body(textOf(item.message) || '(No text, possibly attachments only)')}\n`)
       } else if (item.kind === 'replacement-context') {
-        fragments.push(`### Native replacement context (not user text)\n${formatResultBlocks(item.message.content, { compression: true })}\n`)
+        fragments.push(`### Native replacement context (not user text)\n${body(formatResultBlocks(item.message.content, { compression: true }))}\n`)
       } else if (item.kind === 'interim') {
-        fragments.push(`### Assistant progress (delivered, not a draft)\n${textOf(item.message)}\n`)
+        fragments.push(`### Assistant progress (delivered, not a draft)\n${body(textOf(item.message))}\n`)
       } else if (item.kind === 'prior-reply') {
-        fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${textOf(item.message)}\n`)
+        fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${body(textOf(item.message))}\n`)
       } else if (item.kind === 'operation') {
         const record = item.record
         const resultText = compressionResult(record)
         const duplicateOf = duplicateResults.get(record.displayId)
         const resultSection = duplicateOf !== undefined
           ? `Same result as [${duplicateOf}] above after normalizing line endings and trimming outer whitespace. Original record unchanged.`
-          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText || '(Empty)'))
+          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText ? body(resultText) : '(Empty)'))
         fragments.push([
           `### Tool call [${record.displayId}] · ${record.name}`,
           `Status: ${record.status}${record.error?.code ? ` (${record.error.code})` : ''}`,
           'Arguments:',
-          compressionArgs(record),
+          body(compressionArgs(record)),
           'Recorded result:',
           resultSection,
           '',
         ].join('\n'))
       } else if (item.kind === 'final') {
         const abnormal = round.endReason?.kind !== 'completed'
-        fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${textOf(item.message)}\n`)
+        fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${body(textOf(item.message))}\n`)
       }
     }
     if (!finalEvent) {

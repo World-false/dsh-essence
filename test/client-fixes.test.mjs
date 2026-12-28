@@ -1079,3 +1079,97 @@ test('issue #16: ruler tasks track itemIds and remap safely or drop when items s
     { startIdx: 1, endIdx: 1, itemIds: ['t2'] },
   ])
 })
+
+test('EN locale localizes preview uncheckedReasonCode, staleReasonCode, and known RPC error codes without Chinese leakage', async () => {
+  const previewSnapshot = {
+    previewId: 'pv-en-codes',
+    status: 'ready',
+    totalCount: 4,
+    completedCount: 4,
+    succeededCount: 2,
+    failedCount: 2,
+    groups: [
+      {
+        id: 'g-flat', label: '1', status: 'success', stale: false, defaultChecked: false,
+        beforeTokens: 100, afterTokens: 100, savedTokens: 0, savedPercent: 0,
+        uncheckedReasonCode: 'tokens_flat',
+        uncheckedReason: '压缩后预估上下文占用与压缩前持平，默认不勾选',
+        beforeContent: 'a', afterContent: 'b', beforeDetails: [],
+      },
+      {
+        id: 'g-mem', label: '2', status: 'success', stale: false, defaultChecked: false,
+        beforeTokens: 100, afterTokens: 130, savedTokens: -30, savedPercent: -30,
+        uncheckedReasonCode: 'memory_preserved_increase',
+        uncheckedReason: '预览期间已生成更新的自动补充记忆将被保留，按当前上下文核算净占用反而增加，默认不勾选',
+        beforeContent: 'a', afterContent: 'b', beforeDetails: [],
+      },
+      {
+        id: 'g-stale', label: '3', status: 'failed', stale: true, defaultChecked: false,
+        beforeTokens: null, afterTokens: null, savedTokens: null, savedPercent: null,
+        staleReasonCode: 'summary_changed',
+        staleReason: '涉及的已有摘要在预览期间已被其他操作更新，已阻止替换，请重新选择压缩',
+        errorCode: 'PREVIEW_STALE',
+        errorMessage: '涉及的已有摘要在预览期间已被其他操作更新，已阻止替换，请重新选择压缩',
+        beforeDetails: [],
+      },
+      {
+        id: 'g-provider', label: '4', status: 'failed', stale: false, defaultChecked: false,
+        beforeTokens: 100, afterTokens: null, savedTokens: null, savedPercent: null,
+        errorCode: 'PROVIDER_TIMEOUT',
+        errorMessage: 'Provider gateway 504',
+        beforeDetails: [],
+      },
+    ],
+  }
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        items: [{ id: 't1', kind: 'turn', startTurn: 1, endTurn: 1, label: 'Turn 1', shortLabel: '#1', estimatedMainTokens: 100, preview: 'hi', coveredByMemory: false, deferred: false }],
+      })
+    }
+    if (method === 'compactGenerate') return ok(previewSnapshot)
+    if (method === 'compactProgress') return ok(previewSnapshot)
+    return ok(true)
+  }, { lang: 'en' })
+
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-en-codes', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-en-codes' })
+  let ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === 'Select all').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === 'Start compaction').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const text = textOf(modal.tree)
+
+  assert.match(text, /Estimated context usage matches the original/)
+  assert.match(text, /Newer automatic memory created during preview will be kept/)
+  assert.match(text, /An existing summary covered by this item changed during preview/)
+  assert.match(text, /Provider gateway 504/, 'unknown provider error must fall back to raw message')
+  assert.equal(/[\u4e00-\u9fff]/.test(text), false, `unexpected Chinese leakage in EN preview: ${text}`)
+
+  // Known RPC error code PREVIEW_RUNNING localizes in EN instead of leaking Chinese error.message
+  const hErr = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return { ok: false, error: { code: 'AGENT_BUSY', message: '已有主动压缩正在执行，请等待当前操作完成' } }
+    }
+    return ok(true)
+  }, { lang: 'en' })
+  const OverlayErr = hErr.slots.get('slim-compact-dialog')
+  const pErr = { sessionId: 'sess-en-err', useProjection: () => 'slim' }
+  await hErr.settle('ov', OverlayErr, pErr)
+  hErr.commandDecorator.ui.run({ sessionId: 'sess-en-err' })
+  let ovErr = await hErr.settle('ov', OverlayErr, pErr)
+  await hErr.settle('modal', ovErr.tree.tag, ovErr.tree.props)
+  ovErr = await hErr.settle('ov', OverlayErr, pErr)
+  const modalErr = await hErr.settle('modal', ovErr.tree.tag, ovErr.tree.props)
+  const errText = textOf(modalErr.tree)
+  assert.match(errText, /Another active compaction is already running/)
+  assert.equal(/[\u4e00-\u9fff]/.test(errText), false, `unexpected Chinese leakage in EN RPC error: ${errText}`)
+})

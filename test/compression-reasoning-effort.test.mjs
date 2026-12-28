@@ -185,8 +185,11 @@ test('matchReasoningEffort and resolveCompressionReasoningEffort handle exact, n
   assert.equal(matchReasoningEffort('xhigh', DEEPSEEK_INFO), 'high')
   assert.equal(matchReasoningEffort('max', NO_MAX_INFO), 'high')
 
-  // off unsupported -> omit
-  assert.equal(matchReasoningEffort('off', NO_OFF_INFO), undefined)
+  // off unsupported -> lowest supported level in REASONING_EFFORT_LEVELS
+  assert.equal(matchReasoningEffort('off', NO_OFF_INFO), 'low')
+  assert.equal(matchReasoningEffort('off', { reasoning: { efforts: [{ id: 'minimal' }, { id: 'medium' }, { id: 'high' }] } }), 'minimal')
+  assert.equal(matchReasoningEffort('off', { reasoning: { efforts: [{ id: 'high' }, { id: 'max' }] } }), 'high')
+  assert.equal(matchReasoningEffort('off', { reasoning: { efforts: [{ id: 'unknown' }] } }), undefined)
 
   // off-only model -> non-off omitted, off kept
   assert.equal(matchReasoningEffort('minimal', OFF_ONLY_INFO), undefined)
@@ -475,6 +478,8 @@ test('client settings UI and compression record detail render reasoningEffort cl
 
     assert.equal(dictsByLocale.zh['settings.compressionTitle'], '压缩策略')
     assert.equal(dictsByLocale.en['settings.compressionTitle'], 'Compression')
+    assert.match(dictsByLocale.zh['settings.reasoningDesc'], /最低档位/)
+    assert.match(dictsByLocale.en['settings.reasoningDesc'], /lowest supported level/i)
     assert.doesNotMatch(Object.values(dictsByLocale[locale]).join('\n'), /\bslim\b/i)
 
     // Settings section check

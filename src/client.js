@@ -544,7 +544,7 @@ window.__ModuleLoader__.load({
       'settings.modeDesc': '工具编辑：通过内存编辑工具只改动记忆变化的部分，减少重复输出；直接输出：每次让模型一次性输出整份新记忆。两者只影响自动压缩。',
       'settings.modeNote': '全局即时生效，切换后下一次自动压缩立即使用新模式，无需重开会话；手动 /compact 不受影响。',
       'settings.reasoningLabel': '压缩思考努力程度',
-      'settings.reasoningDesc': '控制压缩请求发给模型的思考档位，同时作用于自动压缩和主动 /compact。不同模型支持的档位不同；若当前压缩模型不支持所选档位，会自动就近匹配其支持的思考档位，非推理模型会忽略该项，不会导致压缩失败。',
+      'settings.reasoningDesc': '控制压缩请求发给模型的思考档位，同时作用于自动压缩和主动 /compact。不同模型支持的档位不同：若所选档位不受支持，会自动就近匹配其支持的思考档位；若选择关闭（off）而模型不支持关闭，则改用其支持的最低档位；非推理模型会忽略该项，不会导致压缩失败。',
       'settings.reasoningNote': '全局即时生效，下一次自动压缩或主动 /compact 立即按新设置执行，无需重开会话。',
       'settings.reasoningDefault': '模型默认',
       'settings.reasoningFollow': '跟随当前会话',
@@ -657,6 +657,23 @@ window.__ModuleLoader__.load({
       'compact.badgeRecompact': '二次压缩',
       'compact.badgeFull': '全量',
       'compact.replaceAria': '替换 {label}',
+      'compact.unchecked.tokens_flat': '压缩后预估上下文占用与压缩前持平，默认不勾选',
+      'compact.unchecked.memory_preserved_increase': '预览期间已生成更新的自动补充记忆将被保留，按当前上下文核算净占用反而增加，默认不勾选',
+      'compact.unchecked.tokens_increased': '压缩后预估上下文占用反而增加，默认不勾选',
+      'compact.stale.history_changed': '原始历史在预览期间发生了变化，已阻止替换，请重新选择压缩',
+      'compact.stale.summary_changed': '涉及的已有摘要在预览期间已被其他操作更新，已阻止替换，请重新选择压缩',
+      'compact.err.PREVIEW_NOT_FOUND': '找不到对应的主动压缩预览，可能已过期或已被放弃',
+      'compact.err.PREVIEW_STALE': '所选轮次或已有摘要在预览期间发生了变化，请刷新后重新选择',
+      'compact.err.PREVIEW_RUNNING': '预览仍在生成中，请等待生成完成后再确认替换',
+      'compact.err.AGENT_BUSY': '已有主动压缩正在执行，请等待当前操作完成',
+      'compact.err.NO_CLOSED_ROUNDS': '当前还没有已完成的轮次，无法执行主动压缩',
+      'compact.err.EMPTY_SELECTION': '请至少选择一项后再继续',
+      'compact.err.INVALID_SELECTION': '包含无效或已失效的选区，请刷新后重新选择',
+      'compact.err.OVERLAPPING_SELECTION': '不同压缩任务之间存在重叠轮次，请调整选区',
+      'compact.err.GROUP_NOT_READY': '所选条目未成功生成摘要，无法替换',
+      'compact.err.CANCELLED': '主动压缩已取消',
+      'compact.err.SESSION_CLOSED': 'Essence 会话已关闭，无法执行操作',
+      'compact.err.not-slim': '当前会话未启用 Essence 预设',
       'compact.staleReasonFallback': '历史已变化，无法替换',
       'compact.failedReasonFallback': '压缩失败',
       'compact.stalePaneHead': '第 {label} 轮 · 候选已失效',
@@ -889,7 +906,7 @@ window.__ModuleLoader__.load({
       'settings.modeDesc': 'Tool editing: update only changed parts of memory through in-memory edit tools to cut repeated output. Direct output: have the model rewrite the entire memory text each time. Applies to automatic compression only.',
       'settings.modeNote': 'Global and applied immediately: the next automatic compression uses the new mode without reopening sessions. Manual /compact is unaffected.',
       'settings.reasoningLabel': 'Compression reasoning effort',
-      'settings.reasoningDesc': 'Controls the reasoning effort sent to the compression model for both automatic compression and active /compact. Supported levels vary by model: unsupported levels automatically match the closest supported thinking level, and non-reasoning models ignore this setting without failing compression.',
+      'settings.reasoningDesc': 'Controls the reasoning effort sent to the compression model for both automatic compression and active /compact. Supported levels vary by model: unsupported levels match the closest supported thinking level; if Off is unsupported, the lowest supported level is used instead. Non-reasoning models ignore this setting without failing compression.',
       'settings.reasoningNote': 'Global and applied immediately: the next automatic compression or active /compact uses the new setting without reopening sessions.',
       'settings.reasoningDefault': 'Model default',
       'settings.reasoningFollow': 'Follow current session',
@@ -1002,6 +1019,23 @@ window.__ModuleLoader__.load({
       'compact.badgeRecompact': 'Re-compact',
       'compact.badgeFull': 'Full',
       'compact.replaceAria': 'Replace {label}',
+      'compact.unchecked.tokens_flat': 'Estimated context usage matches the original; unchecked by default.',
+      'compact.unchecked.memory_preserved_increase': 'Newer automatic memory created during preview will be kept, increasing net context usage; unchecked by default.',
+      'compact.unchecked.tokens_increased': 'Estimated context usage would increase after compaction; unchecked by default.',
+      'compact.stale.history_changed': 'Original history changed during preview; replacement was blocked. Please select turns again.',
+      'compact.stale.summary_changed': 'An existing summary covered by this item changed during preview; replacement was blocked. Please select turns again.',
+      'compact.err.PREVIEW_NOT_FOUND': 'The compaction preview could not be found; it may have expired or been discarded.',
+      'compact.err.PREVIEW_STALE': 'Selected turns or existing summaries changed during preview. Please refresh and select again.',
+      'compact.err.PREVIEW_RUNNING': 'The preview is still generating. Please wait until it finishes before replacing.',
+      'compact.err.AGENT_BUSY': 'Another active compaction is already running. Please wait for it to finish.',
+      'compact.err.NO_CLOSED_ROUNDS': 'No completed turns are available to compact yet.',
+      'compact.err.EMPTY_SELECTION': 'Select at least one item before continuing.',
+      'compact.err.INVALID_SELECTION': 'One or more selections are invalid or no longer exist. Please refresh and select again.',
+      'compact.err.OVERLAPPING_SELECTION': 'Selected compaction tasks overlap. Please adjust your selection.',
+      'compact.err.GROUP_NOT_READY': 'The selected item did not finish generating a summary and cannot be applied.',
+      'compact.err.CANCELLED': 'Active compaction was cancelled.',
+      'compact.err.SESSION_CLOSED': 'The Essence session is closed.',
+      'compact.err.not-slim': 'This session does not use an Essence preset.',
       'compact.staleReasonFallback': 'History changed; cannot replace',
       'compact.failedReasonFallback': 'Compaction failed',
       'compact.stalePaneHead': 'Turn {label} · candidate invalidated',
@@ -1190,6 +1224,58 @@ window.__ModuleLoader__.load({
       const code = res?.error?.code
       const msg = String(res?.error?.message || '')
       return code === 'PREVIEW_NOT_FOUND' || msg.includes('过期') || /not\s*found/i.test(msg)
+    }
+
+    const COMPACT_UNCHECKED_CODES = new Set(['tokens_flat', 'memory_preserved_increase', 'tokens_increased'])
+    const COMPACT_STALE_CODES = new Set(['history_changed', 'summary_changed'])
+    const COMPACT_ERROR_CODES = new Set([
+      'PREVIEW_NOT_FOUND',
+      'PREVIEW_STALE',
+      'PREVIEW_RUNNING',
+      'AGENT_BUSY',
+      'NO_CLOSED_ROUNDS',
+      'EMPTY_SELECTION',
+      'INVALID_SELECTION',
+      'OVERLAPPING_SELECTION',
+      'GROUP_NOT_READY',
+      'CANCELLED',
+      'SESSION_CLOSED',
+      'not-slim',
+    ])
+
+    function formatUncheckedReason(group, t) {
+      if (group?.uncheckedReasonCode && COMPACT_UNCHECKED_CODES.has(group.uncheckedReasonCode)) {
+        return t('compact.unchecked.' + group.uncheckedReasonCode)
+      }
+      return group?.uncheckedReason || null
+    }
+
+    function formatStaleReason(group, t, fallbackKey = 'compact.staleReasonFallback') {
+      if (group?.staleReasonCode && COMPACT_STALE_CODES.has(group.staleReasonCode)) {
+        return t('compact.stale.' + group.staleReasonCode)
+      }
+      return group?.staleReason || t(fallbackKey)
+    }
+
+    function formatCompactErrorCode(code, t) {
+      if (code && COMPACT_ERROR_CODES.has(code)) {
+        return t('compact.err.' + code)
+      }
+      return null
+    }
+
+    function formatGroupError(group, t, fallbackKey = 'compact.failedReasonFallback') {
+      if (group?.errorCode === 'PREVIEW_STALE') return formatStaleReason(group, t, fallbackKey)
+      if (group?.errorCode === 'CANCELLED') return t('compact.groupCancelled')
+      const localized = formatCompactErrorCode(group?.errorCode, t)
+      if (localized) return localized
+      return group?.errorMessage || t(fallbackKey)
+    }
+
+    function formatCompactRpcError(res, fallbackKey, t) {
+      const localized = formatCompactErrorCode(res?.error?.code, t)
+      if (localized) return localized
+      return res?.error?.message || t(fallbackKey)
     }
 
     const POLL_MAX_RETRIES = 3
@@ -1739,7 +1825,7 @@ window.__ModuleLoader__.load({
             try {
               const res = await ctx.connection.rpc.call('/dsh-slim', 'compactInspect', { sessionId }, controller.signal)
               if (!active || controller.signal.aborted) return
-              if (!res?.ok) throw new Error(res?.error?.message || t('compact.inspectError'))
+              if (!res?.ok) throw new Error(formatCompactRpcError(res, 'compact.inspectError', t))
               const nextItems = res.value?.items ?? []
               setCompactState(sessionId, prev => {
                 const remapped = remapTasksToItems(prev.tasks, nextItems)
@@ -1803,7 +1889,7 @@ window.__ModuleLoader__.load({
                   return
                 }
                 shouldContinue = false
-                setRefreshError(pr?.error?.message || t('compact.progressError'))
+                setRefreshError(formatCompactRpcError(pr, 'compact.progressError', t))
                 return
               }
               const snapshot = pr.value
@@ -2070,7 +2156,7 @@ window.__ModuleLoader__.load({
               }
               return
             }
-            if (!res?.ok) throw new Error(res?.error?.message || t('compact.startError'))
+            if (!res?.ok) throw new Error(formatCompactRpcError(res, 'compact.startError', t))
             const initial = res.value
             if (initial.status !== 'running') {
               if (initial.status === 'cancelled') {
@@ -2154,7 +2240,7 @@ window.__ModuleLoader__.load({
             })
             if (getCompactState(sessionId).previewId !== targetPreviewId) return
             if (!res?.ok) {
-              throw new Error(res?.error?.message || t('compact.commitError'))
+              throw new Error(formatCompactRpcError(res, 'compact.commitError', t))
             }
             if (!mountedRef.current) {
               setCompactState(sessionId, prev => prev.previewId === targetPreviewId
@@ -2528,10 +2614,10 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'slim-cm-progress-rows' },
                   previewGroups.map((g, idx) => {
                     const color = GROUP_COLORS[idx % GROUP_COLORS.length]
-                    const statusText = g.stale ? t('compact.groupStale', { reason: g.staleReason || t('compact.groupHistoryChanged') })
+                    const statusText = g.stale ? t('compact.groupStale', { reason: formatStaleReason(g, t, 'compact.groupHistoryChanged') })
                       : g.status === 'running' ? t('compact.generatingStatus')
                         : g.status === 'success' ? t('compact.groupDone', { count: formatNumber(g.afterTokens) })
-                          : g.status === 'failed' ? t('compact.groupFailed', { reason: g.errorMessage || t('compact.groupUnknownError') })
+                          : g.status === 'failed' ? t('compact.groupFailed', { reason: formatGroupError(g, t, 'compact.groupUnknownError') })
                             : g.status === 'cancelled' ? t('compact.groupCancelled') : t('compact.groupPending')
                     const statusTone = g.stale || g.status === 'failed' ? 'error'
                       : g.status === 'running' ? 'running'
@@ -2686,11 +2772,11 @@ window.__ModuleLoader__.load({
                       scopeBadge ? h('span', { className: 'slim-cm-badge' }, scopeBadge) : null,
                     ),
                     g.stale
-                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.staleReason || t('compact.staleReasonFallback'))
+                      ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, formatStaleReason(g, t, 'compact.staleReasonFallback'))
                       : !isSuccess
-                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, g.errorMessage || t('compact.failedReasonFallback'))
-                        : g.uncheckedReason
-                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, g.uncheckedReason)
+                        ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'error' }, formatGroupError(g, t, 'compact.failedReasonFallback'))
+                        : formatUncheckedReason(g, t)
+                          ? h('div', { className: 'slim-cm-row-sub', 'data-tone': 'warn' }, formatUncheckedReason(g, t))
                           : null,
                   ),
                   h('span', { className: 'slim-cm-num' }, g.stale || g.beforeTokens == null ? '—' : '~' + formatNumber(g.beforeTokens)),
@@ -2707,7 +2793,7 @@ window.__ModuleLoader__.load({
                                 h('span', { className: 'slim-cm-badge', 'data-tone': 'error' }, t('compact.staleCleared')),
                               ),
                               h('div', { className: 'slim-cm-diff-content' },
-                                t('compact.stalePaneBody', { reason: g.staleReason || t('compact.staleBodyFallback') }),
+                                t('compact.stalePaneBody', { reason: formatStaleReason(g, t, 'compact.staleBodyFallback') }),
                               ),
                             ),
                           )
@@ -2883,11 +2969,11 @@ window.__ModuleLoader__.load({
               if (!pr?.ok) {
                 if (isPreviewGone(pr)) {
                   setCompactState(sessionId, prev => prev.previewId === pid
-                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, pollError: null, error: pr?.error?.message || t('compact.previewExpired') }
+                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, pollError: null, error: formatCompactRpcError(pr, 'compact.previewExpired', t) }
                     : prev)
                   return
                 }
-                handleTransientFailure(pr?.error?.message || t('compact.progressError'))
+                handleTransientFailure(formatCompactRpcError(pr, 'compact.progressError', t))
                 return
               }
               failures = 0

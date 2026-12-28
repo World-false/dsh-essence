@@ -67,13 +67,13 @@ test('a huge completed round is sent to the compression model in sequential batc
     packedRecords += `${records}\n`
   }
   const normalized = packedRecords.replace(/\(continued, part \d+\)/g, '')
-  assert.match(normalized, /User \(verbatim\)\n用户的问题完整保留CHUNK-USER-MARKER。/)
+  assert.match(normalized, /User \(verbatim\)\n<record-body>\n用户的问题完整保留CHUNK-USER-MARKER。\n<\/record-body>/)
   assert.match(normalized, /\[001\] · echo/)
   assert.match(normalized, /"text": "BIG"/)
   assert.match(normalized, /HUGE_START_/)
   assert.match(normalized, /_HUGE_END/)
   assert.ok((normalized.match(/Z/g) ?? []).length >= 20000, 'all Z bytes from the saved tool result reached the compression batches')
-  assert.match(normalized, /Final assistant reply \(delivered, do not answer again\)\n最终回复完整保留CHUNK-FINAL-MARKER。/)
+  assert.match(normalized, /Final assistant reply \(delivered, do not answer again\)\n<record-body>\n最终回复完整保留CHUNK-FINAL-MARKER。\n<\/record-body>/)
 
   // A subsequent main request carries only one latest memory, not intermediate batch memories.
   host.adapter.pending.push({ kind: 'text', text: '第二轮回答。' })

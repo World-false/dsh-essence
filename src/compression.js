@@ -111,7 +111,7 @@ export function matchReasoningEffort(target, info) {
   }
   if (supported.size === 0) return undefined
   if (supported.has(target)) return target
-  if (target === 'off') return undefined
+  if (target === 'off') return REASONING_EFFORT_LEVELS.find(level => supported.has(level))
   const targetIndex = REASONING_EFFORT_LEVELS.indexOf(target)
   if (targetIndex === -1) return undefined
   let bestLevel
@@ -553,19 +553,29 @@ function fullCompactionTurn(state) {
 }
 
 async function recordFailure(ctl, diagnostic, error, retry) {
+  const buildLast = state => ({
+    ...diagnostic, status: 'failed', errorCode: failureCode(error), updatedAt: Date.now(),
+    coveredThroughTurn: state.memory?.coversThroughTurn ?? fullCompactionTurn(state) ?? null,
+    coveredThroughSeq: coverageAnchor(state) >= 0 ? coverageAnchor(state) : null,
+  })
   try {
     await ctl.mutate(state => ({
       ...state,
       compression: {
-        last: {
-          ...diagnostic, status: 'failed', errorCode: failureCode(error), updatedAt: Date.now(),
-          coveredThroughTurn: state.memory?.coversThroughTurn ?? fullCompactionTurn(state) ?? null,
-          coveredThroughSeq: coverageAnchor(state) >= 0 ? coverageAnchor(state) : null,
-        },
+        last: buildLast(state),
         retry,
       },
     }))
   } catch (saveError) {
+    if (!ctl.disposed && ctl.state && typeof ctl.state === 'object') {
+      ctl.state = {
+        ...ctl.state,
+        compression: {
+          last: buildLast(ctl.state),
+          retry,
+        },
+      }
+    }
     ctl.logger.warn?.(`dsh-slim: could not save compression diagnostics: ${failureCode(saveError)}`)
   }
 }
@@ -648,7 +658,7 @@ async function compressOnce(ctl, task, signal) {
   const compactedSeqs = compactedSeqSet(ctl.state, transcript.closedRounds)
   const historyLines = compressionHistory(view, targetUnit.startSeq, hiddenThrough, compactedSeqs)
     .map(line => ({ ...line, chars: escapeMaterial(line.text).length + 1 }))
-  const fragments = buildCompressionMaterial(materialRounds)
+  const fragments = buildCompressionMaterial(materialRounds, { delimited: true })
   const materialInputChars = fragments.reduce((sum, fragment) => sum + fragment.length, 0)
   const attempts = retry?.exhausted ? 1 : config.compressionRetries + 1
   let plan = retry?.plan ?? { level: 1, maxTokens: initial ?? null, chunkBudget: null, omitHistory: false }
@@ -1331,7 +1341,7 @@ function buildGroupMaterialAndDisplay(ctl, view, state, selectedItems, isFull) {
           kind: 'records',
           startTurn: round.turn,
           endTurn: round.turn,
-          text: isFull ? records : buildCompressionMaterial([round], { includedSeqs }).join('\n\n').trim(),
+          text: buildCompressionMaterial([round], isFull ? { delimited: true } : { includedSeqs, delimited: true }).join('\n\n').trim(),
         })
       }
       const previewText = dialogue || records
@@ -1459,26 +1469,30 @@ function serializePreviewGroup(group) {
     savedPercent: isStale ? null : group.savedPercent,
     defaultChecked: isStale ? false : group.defaultChecked,
     uncheckedReason: isStale ? (group.staleReason ?? group.errorMessage ?? null) : group.uncheckedReason,
+    uncheckedReasonCode: isStale ? null : (group.uncheckedReasonCode ?? null),
     beforeContent: isStale ? null : group.beforeContent,
     beforeDetails: isStale ? [] : (Array.isArray(group.beforeDetails) ? group.beforeDetails : []),
     afterContent: isStale ? null : group.afterContent,
     inputChars: isStale ? 0 : (group.inputChars ?? 0),
     stale: isStale,
     staleReason: isStale ? (group.staleReason ?? group.errorMessage ?? null) : null,
+    staleReasonCode: isStale ? (group.staleReasonCode ?? 'history_changed') : null,
     memoryPreserved: isStale ? false : Boolean(group.memoryPreserved),
     errorCode: group.errorCode,
     errorMessage: group.errorMessage,
   }
 }
 
-function markPreviewGroupStale(group, reason, { markFailed = false } = {}) {
+function markPreviewGroupStale(group, reason, { markFailed = false, reasonCode = 'history_changed' } = {}) {
   const message = reason || `${group.label} 的原始历史在预览期间发生了变化，已阻止替换，请重新选择压缩`
   group.stale = true
   group.staleReason = message
+  group.staleReasonCode = reasonCode || 'history_changed'
   group.errorCode = 'PREVIEW_STALE'
   group.errorMessage = message
   group.defaultChecked = false
   group.uncheckedReason = message
+  group.uncheckedReasonCode = null
   group.beforeContent = null
   group.beforeDetails = []
   group.afterContent = null
@@ -1525,7 +1539,7 @@ function pruneOldPreviews(ctl) {
  * Coordinates with auto-worker during generation only; never mutates ctl.state or ctl.history.
  */
 export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = false } = {}) {
-  if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭，无法执行主动压缩')
+  if (!ctl || ctl.disposed) throw Object.assign(new Error('Essence 会话已关闭，无法执行主动压缩'), { code: 'SESSION_CLOSED' })
   if (ctl.compacting) {
     throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
   }
@@ -1638,6 +1652,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
       savedPercent: null,
       defaultChecked: false,
       uncheckedReason: null,
+      uncheckedReasonCode: null,
       beforeContent,
       beforeDetails,
       afterContent: null,
@@ -1656,6 +1671,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
       status: 'pending',
       stale: false,
       staleReason: null,
+      staleReasonCode: null,
       memoryPreserved: false,
       errorCode: null,
       errorMessage: null,
@@ -1855,9 +1871,14 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
             ? Math.round((savedTokens / group.beforeTokens) * 100)
             : (afterTokens > 0 ? -100 : 0)
           const defaultChecked = afterTokens < group.beforeTokens
-          const uncheckedReason = defaultChecked
+          const uncheckedReasonCode = defaultChecked
             ? null
             : afterTokens === group.beforeTokens
+              ? 'tokens_flat'
+              : 'tokens_increased'
+          const uncheckedReason = defaultChecked
+            ? null
+            : uncheckedReasonCode === 'tokens_flat'
               ? '压缩后预估上下文占用与压缩前持平，默认不勾选'
               : '压缩后预估上下文占用反而增加，默认不勾选'
 
@@ -1868,12 +1889,16 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           group.savedPercent = savedPercent
           group.defaultChecked = defaultChecked
           group.uncheckedReason = uncheckedReason
+          group.uncheckedReasonCode = uncheckedReasonCode
           group.generator = { provider: route.provider, model: route.model }
           group.errorCode = null
           group.errorMessage = null
         } catch (error) {
           if (error?.code === 'PREVIEW_STALE') {
-            markPreviewGroupStale(group, error.message, { markFailed: true })
+            markPreviewGroupStale(group, error.message, {
+              markFailed: true,
+              reasonCode: error.staleReasonCode ?? 'history_changed',
+            })
           } else if (combinedSignal.aborted || ctl.disposed) {
             group.status = 'cancelled'
             group.errorCode = 'CANCELLED'
@@ -1962,7 +1987,9 @@ function refreshPreviewJobAgainstLive(ctl, job) {
   for (const group of job.groups) {
     if (group.status === 'cancelled') continue
     if (group.stale) {
-      markPreviewGroupStale(group, group.staleReason || group.errorMessage)
+      markPreviewGroupStale(group, group.staleReason || group.errorMessage, {
+        reasonCode: group.staleReasonCode ?? 'history_changed',
+      })
       continue
     }
     let staleErr = null
@@ -1972,11 +1999,14 @@ function refreshPreviewJobAgainstLive(ctl, job) {
       staleErr = err
     }
     if (staleErr) {
-      markPreviewGroupStale(group, staleErr.message)
+      markPreviewGroupStale(group, staleErr.message, {
+        reasonCode: staleErr.staleReasonCode ?? 'history_changed',
+      })
       continue
     }
     group.stale = false
     group.staleReason = null
+    group.staleReasonCode = null
     if (group.status !== 'success' || typeof group.afterTokens !== 'number') continue
 
     const groupSeqSet = new Set(group.roundEndSeqs)
@@ -1996,11 +2026,18 @@ function refreshPreviewJobAgainstLive(ctl, job) {
       ? Math.round((savedTokens / liveBeforeTokens) * 100)
       : (group.afterTokens > 0 ? -100 : 0)
     const defaultChecked = group.afterTokens < liveBeforeTokens
-    const uncheckedReason = defaultChecked
+    const uncheckedReasonCode = defaultChecked
       ? null
       : group.afterTokens === liveBeforeTokens
-        ? '压缩后预估上下文占用与压缩前持平，默认不勾选'
+        ? 'tokens_flat'
         : group.memoryPreserved
+          ? 'memory_preserved_increase'
+          : 'tokens_increased'
+    const uncheckedReason = defaultChecked
+      ? null
+      : uncheckedReasonCode === 'tokens_flat'
+        ? '压缩后预估上下文占用与压缩前持平，默认不勾选'
+        : uncheckedReasonCode === 'memory_preserved_increase'
           ? '预览期间已生成更新的自动补充记忆将被保留，按当前上下文核算净占用反而增加，默认不勾选'
           : '压缩后预估上下文占用反而增加，默认不勾选'
 
@@ -2009,6 +2046,7 @@ function refreshPreviewJobAgainstLive(ctl, job) {
     group.savedPercent = savedPercent
     group.defaultChecked = defaultChecked
     group.uncheckedReason = uncheckedReason
+    group.uncheckedReasonCode = uncheckedReasonCode
   }
 }
 
@@ -2045,7 +2083,7 @@ function validatePreviewGroupsAgainstLive(selectedGroups, liveView, currentState
     if (!matchesRangeDigest(liveTranscript, group.roundEndSeqs, group.rangeDigest)) {
       throw Object.assign(
         new Error(`${group.label} 的原始历史在预览期间发生了撤回或修改，已阻止替换以保护数据安全，请重新选择压缩`),
-        { code: 'PREVIEW_STALE' },
+        { code: 'PREVIEW_STALE', staleReasonCode: 'history_changed' },
       )
     }
     const groupSeqSet = new Set(group.roundEndSeqs)
@@ -2060,7 +2098,7 @@ function validatePreviewGroupsAgainstLive(selectedGroups, liveView, currentState
       || liveTouching.some((entry, idx) => entry !== expectedTouching[idx])) {
       throw Object.assign(
         new Error(`${group.label} 涉及的已有摘要在预览期间已被其他操作更新，已阻止替换，请重新选择压缩`),
-        { code: 'PREVIEW_STALE' },
+        { code: 'PREVIEW_STALE', staleReasonCode: 'summary_changed' },
       )
     }
   }
@@ -2070,7 +2108,7 @@ function validatePreviewGroupsAgainstLive(selectedGroups, liveView, currentState
  * Atomically commit checked preview groups without re-calling the LLM.
  */
 export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds } = {}) {
-  if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭，无法提交替换')
+  if (!ctl || ctl.disposed) throw Object.assign(new Error('Essence 会话已关闭，无法提交替换'), { code: 'SESSION_CLOSED' })
   const job = ctl.pendingPreviews?.get(previewId)
   if (!job) {
     throw Object.assign(new Error('找不到对应的主动压缩预览，可能已过期或已被放弃'), { code: 'PREVIEW_NOT_FOUND' })
@@ -2454,7 +2492,7 @@ export async function runActiveCompaction(ctl, signal) {
             : ''
           const uncoveredRounds = transcript.closedRounds.filter(round => round.endSeq > coveredSeq && round.endSeq <= targetSeq)
           const uncoveredRecords = uncoveredRounds.length > 0
-            ? buildCompressionMaterial(uncoveredRounds).join('\n\n')
+            ? buildCompressionMaterial(uncoveredRounds, { delimited: true }).join('\n\n')
             : ''
           userPrompt = buildActiveCompactionUserPrompt({
             previousCompaction,

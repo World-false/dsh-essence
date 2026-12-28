@@ -177,9 +177,9 @@ test('tool-heavy round: live process is native, completed history keeps only Q&A
   assert.ok(liveCalls[1].messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'tool-call')))
 
   const comp = textOf(compressionCalls[0].messages[1])
-  assert.match(comp, /### Assistant progress \(delivered, not a draft\)\n正在检查文件，稍后汇报。/)
-  assert.match(comp, /### Assistant progress \(delivered, not a draft\)\n已经定位，正在复验。/)
-  assert.match(comp, /### Final assistant reply \(delivered, do not answer again\)\n最终结论：全部完成，原始最终回复。/)
+  assert.match(comp, /### Assistant progress \(delivered, not a draft\)\n<record-body>\n正在检查文件，稍后汇报。\n<\/record-body>/)
+  assert.match(comp, /### Assistant progress \(delivered, not a draft\)\n<record-body>\n已经定位，正在复验。\n<\/record-body>/)
+  assert.match(comp, /### Final assistant reply \(delivered, do not answer again\)\n<record-body>\n最终结论：全部完成，原始最终回复。\n<\/record-body>/)
   assert.match(comp, /\[001\] · echo/)
   assert.match(comp, /\[002\] · read/)
   assert.match(comp, /echo:alpha/)

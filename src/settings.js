@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { resolveStorageDir } from './storage-dir.js'
 import { renameAtomicSync } from './store.js'
@@ -146,6 +146,22 @@ export class SlimSettingsStore {
     return this.sessionDefaults.get(session)
   }
 
+  #backupCorruptFile() {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backup = `${this.filePath}.corrupt-${stamp}`
+    try {
+      renameAtomicSync(this.filePath, backup)
+      this.logger?.warn?.(`dsh-slim: backed up unreadable settings file to ${backup}`)
+    } catch (renameError) {
+      try {
+        copyFileSync(this.filePath, backup)
+        this.logger?.warn?.(`dsh-slim: copied unreadable settings file to ${backup}`)
+      } catch (copyError) {
+        this.logger?.warn?.(`dsh-slim: could not back up unreadable settings file ${this.filePath}: ${String(copyError ?? renameError)}`)
+      }
+    }
+  }
+
   #readFromDisk() {
     try {
       const raw = JSON.parse(readFileSync(this.filePath, 'utf8'))
@@ -153,6 +169,9 @@ export class SlimSettingsStore {
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.logger?.warn?.(`dsh-slim: could not read settings from ${this.filePath}, using defaults: ${String(error)}`)
+        if (error instanceof SyntaxError) {
+          this.#backupCorruptFile()
+        }
       }
       return cloneSettings(DEFAULT_SLIM_SETTINGS)
     }
@@ -161,10 +180,19 @@ export class SlimSettingsStore {
   #writeToDisk(settings) {
     mkdirSync(dirname(this.filePath), { recursive: true })
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
+    const payload = JSON.stringify(settings, null, 2) + '\n'
+    let fd = null
     try {
-      writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8')
+      fd = openSync(tmp, 'wx', 0o600)
+      writeFileSync(fd, payload, 'utf8')
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = null
       renameAtomicSync(tmp, this.filePath)
     } catch (error) {
+      if (fd !== null) {
+        try { closeSync(fd) } catch {}
+      }
       try { rmSync(tmp, { force: true }) } catch {}
       throw error
     }

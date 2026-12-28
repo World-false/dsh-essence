@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setImmediate as nextTick } from 'node:timers/promises'
@@ -130,6 +130,30 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
   writeFileSync(filePath, JSON.stringify({ compressionMode: 'bogus' }), 'utf8')
   assert.equal(new SlimSettingsStore(filePath).get().compressionMode, 'tools')
   store.update({ compressionMode: 'tools' })
+})
+
+test('SlimSettingsStore backs up corrupt settings files and writes atomically without leaving temp files', (t) => {
+  const dir = tempDir(t, 'dsh-slim-settings-corrupt-')
+  const filePath = join(dir, 'settings.json')
+  const brokenPayload = '{ "compressionMode": "tools", invalid json'
+  writeFileSync(filePath, brokenPayload, 'utf8')
+
+  const warnings = []
+  const logger = { warn(msg) { warnings.push(msg) } }
+  const store = new SlimSettingsStore(filePath, logger)
+  assert.deepEqual(store.get(), DEFAULT_SLIM_SETTINGS)
+  assert.ok(warnings.some(w => /could not read settings/.test(w)), 'should warn on corrupt settings file')
+
+  const backups = readdirSync(dir).filter(name => name.startsWith('settings.json.corrupt-'))
+  assert.equal(backups.length, 1, 'corrupt settings file must be backed up with timestamp suffix')
+  assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), brokenPayload)
+
+  // Subsequent save writes clean settings without removing the backup or leaving .tmp files
+  const saved = store.update({ compressionDelayTurns: 3 })
+  assert.equal(saved.changed, true)
+  assert.equal(new SlimSettingsStore(filePath).get().compressionDelayTurns, 3)
+  assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), brokenPayload)
+  assert.equal(readdirSync(dir).some(name => name.endsWith('.tmp')), false, 'no temp files should remain after save')
 })
 
 test('status RPC serves getSettings/updateSettings to owner only and persists changes', async (t) => {
