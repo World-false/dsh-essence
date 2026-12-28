@@ -23,7 +23,7 @@ import {
   legacyCompactionFromSegments,
 } from './controller.js'
 import { estimateMessagesTokens, estimateTextTokens, MAX_OUTPUT_BUDGET_TOKENS } from './guard.js'
-import { isValidCompressionMode } from './settings.js'
+import { isValidCompressionMode, isValidCompressionReasoningEffort, REASONING_EFFORT_LEVELS } from './settings.js'
 import { buildCompressionMaterial, createCompressionQueue, packCompressionFragments, takeCompressionChunk } from './history.js'
 import {
   buildActiveCompactionSystemPrompt,
@@ -51,6 +51,95 @@ function routeFrom(value) {
   return { provider, model }
 }
 
+function modelSelectionFrom(value) {
+  const route = routeFrom(value)
+  if (!route) return undefined
+  const reasoningEffort = typeof value?.reasoningEffort === 'string' && value.reasoningEffort.trim().length > 0
+    ? value.reasoningEffort.trim()
+    : undefined
+  return { ...route, reasoningEffort }
+}
+
+function sameSelection(left, right) {
+  return Boolean(left && right
+    && left.provider === right.provider
+    && left.model === right.model
+    && left.reasoningEffort === right.reasoningEffort)
+}
+
+function selectionMatchesHeader(pending, header) {
+  if (!pending || !header) return false
+  if (pending.provider !== header.provider || pending.model !== header.model) return false
+  return pending.reasoningEffort === undefined || sameSelection(pending, header)
+}
+
+/** Project the session's current { provider, model, reasoningEffort } matching DSH's modelSelection rule. */
+export function resolveSessionModelSelection(session, config = {}, view) {
+  const effective = view ?? captureEffective(session, config.programToolName)
+  const events = effective?.events ?? session.snapshotEvents?.() ?? []
+  let pending = null
+  let lastUsed = null
+  for (let i = 0; i < events.length; ++i) {
+    const event = events[i]
+    if (event?.type === 'model/selection') {
+      const selection = modelSelectionFrom(event.data)
+      if (selection) pending = selection
+    } else if (event?.type === 'request/header') {
+      const selection = modelSelectionFrom(event.data?.header?.config)
+      if (selection) {
+        lastUsed = selection
+        if (selectionMatchesHeader(pending, selection)) {
+          pending = null
+        }
+      }
+    }
+  }
+  if (pending) return pending
+  if (lastUsed) return lastUsed
+  return modelSelectionFrom(session.requestHeader?.()?.config)
+}
+
+/** Match a desired reasoningEffort against info.reasoning.efforts without ever downgrading non-'off' to 'off'. */
+export function matchReasoningEffort(target, info) {
+  if (typeof target !== 'string' || target.length === 0) return undefined
+  const rawEfforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : []
+  if (rawEfforts.length === 0) return undefined
+  const supported = new Set()
+  for (const item of rawEfforts) {
+    const id = typeof item === 'string' ? item : item?.id
+    if (typeof id === 'string' && id.trim().length > 0) supported.add(id.trim())
+  }
+  if (supported.size === 0) return undefined
+  if (supported.has(target)) return target
+  if (target === 'off') return undefined
+  const targetIndex = REASONING_EFFORT_LEVELS.indexOf(target)
+  if (targetIndex === -1) return undefined
+  let bestLevel
+  let bestDistance = Infinity
+  for (let i = 0; i < REASONING_EFFORT_LEVELS.length; ++i) {
+    const candidate = REASONING_EFFORT_LEVELS[i]
+    if (!supported.has(candidate)) continue
+    const distance = Math.abs(i - targetIndex)
+    // Strict '<' preserves the lower level when two candidates are equidistant.
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestLevel = candidate
+    }
+  }
+  return bestLevel
+}
+
+/** Resolve the effective reasoningEffort string to pass to ctx.llm.stream, or undefined to omit. */
+export function resolveCompressionReasoningEffort({ setting, info, session, config = {}, view }) {
+  const normalized = isValidCompressionReasoningEffort(setting) ? setting : 'default'
+  if (normalized === 'default') return undefined
+  const target = normalized === 'follow'
+    ? resolveSessionModelSelection(session, config, view)?.reasoningEffort
+    : normalized
+  if (!target) return undefined
+  return matchReasoningEffort(target, info)
+}
+
 /** Prefer explicit config, then the session's current model (matching DSH's modelSelection projection), then the latest assistant reply. */
 export function resolveCompressionRoute(session, config, view) {
   const configured = routeFrom({
@@ -59,28 +148,8 @@ export function resolveCompressionRoute(session, config, view) {
   })
   if (configured) return configured
   const effective = view ?? captureEffective(session, config.programToolName)
-  const events = effective?.events ?? session.snapshotEvents?.() ?? []
-  let pending = null
-  let lastUsed = null
-  for (let i = 0; i < events.length; ++i) {
-    const event = events[i]
-    if (event?.type === 'model/selection') {
-      const route = routeFrom(event.data)
-      if (route) pending = route
-    } else if (event?.type === 'request/header') {
-      const route = routeFrom(event.data?.header?.config)
-      if (route) {
-        lastUsed = route
-        if (pending && pending.provider === route.provider && pending.model === route.model) {
-          pending = null
-        }
-      }
-    }
-  }
-  if (pending) return pending
-  if (lastUsed) return lastUsed
-  const headerRoute = routeFrom(session.requestHeader?.()?.config)
-  if (headerRoute) return headerRoute
+  const selected = resolveSessionModelSelection(session, config, effective)
+  if (selected) return { provider: selected.provider, model: selected.model }
   const rounds = effective?.transcript?.rounds ?? []
   for (let i = rounds.length - 1; i >= 0; --i) {
     const round = rounds[i]
@@ -587,8 +656,16 @@ async function compressOnce(ctl, task, signal) {
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     assertCurrent()
-    const currentMode = ctx.get?.('slimSettings')?.get?.().compressionMode
+    const currentSettings = ctx.get?.('slimSettings')?.get?.()
+    const currentMode = currentSettings?.compressionMode
     const compressionMode = isValidCompressionMode(currentMode) ? currentMode : 'tools'
+    const reasoningEffort = resolveCompressionReasoningEffort({
+      setting: currentSettings?.compressionReasoningEffort,
+      info,
+      session,
+      config,
+      view: ctl.view(),
+    })
     const isTextMode = compressionMode === 'text'
     const systemPrompt = buildCompressionSystemPrompt(compressionMode)
     const room = knownWindow ? Math.floor(window * 0.9 - estimateTextTokens(systemPrompt) - historySummaryTokens - 256) : Infinity
@@ -608,9 +685,11 @@ async function compressOnce(ctl, task, signal) {
       historyDigest, reason: task.reason, attempts: attempt,
       maxTokens, inputChars: materialInputChars, chunkCount: initialChunks.length, level: plan.level,
       compressionMode,
+      reasoningEffort: reasoningEffort ?? null,
     }
     ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
       kind: 'auto', inputChars: materialInputChars, maxTokens, chunkCount: initialChunks.length,
+      reasoningEffort: reasoningEffort ?? null,
       startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
     })
     let includedHistory = false
@@ -656,6 +735,7 @@ async function compressOnce(ctl, task, signal) {
             model: route.model,
             messages,
             ...(maxTokens && { maxTokens }),
+            ...(reasoningEffort && { reasoningEffort }),
             sessionId: session.id,
             purpose: 'compaction',
             signal,
@@ -717,6 +797,7 @@ async function compressOnce(ctl, task, signal) {
             messages: requestMessages,
             tools: MEMORY_EDIT_TOOLS,
             ...(maxTokens && { maxTokens }),
+            ...(reasoningEffort && { reasoningEffort }),
             sessionId: session.id,
             purpose: 'compaction',
             signal,
@@ -909,6 +990,7 @@ async function compressOnce(ctl, task, signal) {
       }
       ctl.history?.succeed(targetTurn, targetSeq, workingMemory, {
         kind: 'auto', inputChars: materialInputChars, ...totalCharsDetails, maxTokens, chunkCount, generator: route,
+        reasoningEffort: reasoningEffort ?? null,
         startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
       })
       logger.info?.(`dsh-slim: compression committed through turn ${targetTurn} calls=${calls} attempts=${attempt} maxTokens=${maxTokens} totalInputChars=${totalCharsDetails.totalInputChars} totalOutputChars=${totalCharsDetails.totalOutputChars}`)
@@ -954,6 +1036,7 @@ async function compressOnce(ctl, task, signal) {
           cacheReadTokens: usageTotals.cacheReadTokens,
         } : {}),
         maxTokens, chunkCount: diagnostic.chunkCount,
+        reasoningEffort: reasoningEffort ?? null,
       })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} totalInputChars=${usageTotals.inputChars} chunks=${diagnostic.chunkCount}`)
       if (retry?.exhausted || attempt === attempts) break
@@ -1022,6 +1105,11 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
       if (item.reason === 'turn') retryOldestTurn = true
       ctl.history?.cancel(item.targetTurn, item.targetSeq, '等待较早未压缩轮次完成后自动补齐')
     } else {
+      ctl.history?.cancel(
+        item.targetTurn,
+        item.targetSeq,
+        !oldest ? '已被主动压缩覆盖，无需重复压缩' : '已被更早的主动压缩覆盖',
+      )
       maxSeenThroughSeq = Math.max(maxSeenThroughSeq, item.throughSeq ?? item.targetSeq)
     }
   }
@@ -1564,6 +1652,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
       durationMs: 0,
       attempts: 0,
       maxTokens: null,
+      reasoningEffort: null,
       status: 'pending',
       stale: false,
       staleReason: null,
@@ -1664,7 +1753,15 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           const sameRoute = header?.provider === route.provider && header?.model === route.model
           const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
           const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
+          const reasoningEffort = resolveCompressionReasoningEffort({
+            setting: ctx.get?.('slimSettings')?.get?.()?.compressionReasoningEffort,
+            info,
+            session,
+            config,
+            view: liveView,
+          })
           group.maxTokens = maxTokens ?? null
+          group.reasoningEffort = reasoningEffort ?? null
           const window = info?.context?.contextWindow
           const knownWindow = Number.isFinite(window) && window > 0
           const reserve = maxTokens ?? (knownWindow ? Math.min(4096, Math.floor(window * 0.25)) : 0)
@@ -1700,6 +1797,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
                 model: route.model,
                 messages,
                 ...(maxTokens && { maxTokens }),
+                ...(reasoningEffort && { reasoningEffort }),
                 sessionId: session.id,
                 purpose: 'compaction',
                 signal: combinedSignal,
@@ -2223,6 +2321,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
       outputTokens: group.outputTokens,
       cacheReadTokens: group.cacheReadTokens,
       maxTokens: group.maxTokens,
+      reasoningEffort: group.reasoningEffort ?? null,
       generator: seg.generator,
     }, now)
   }
@@ -2372,11 +2471,19 @@ export async function runActiveCompaction(ctl, signal) {
         const sameRoute = header?.provider === route.provider && header?.model === route.model
         const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
         const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
+        const reasoningEffort = resolveCompressionReasoningEffort({
+          setting: ctx.get?.('slimSettings')?.get?.()?.compressionReasoningEffort,
+          info,
+          session,
+          config,
+          view,
+        })
         const window = info?.context?.contextWindow
         const knownWindow = Number.isFinite(window) && window > 0
 
         ctl.history?.beginAttempt(targetTurn, targetSeq, 'active', {
           kind: 'active', inputChars, maxTokens, chunkCount: 1,
+          reasoningEffort: reasoningEffort ?? null,
         })
 
         const activeUsage = {}
@@ -2399,6 +2506,7 @@ export async function runActiveCompaction(ctl, signal) {
             model: route.model,
             messages,
             ...(maxTokens && { maxTokens }),
+            ...(reasoningEffort && { reasoningEffort }),
             sessionId: session.id,
             purpose: 'compaction',
             signal: combinedSignal,
@@ -2450,6 +2558,7 @@ export async function runActiveCompaction(ctl, signal) {
                   targetTurn, targetSeq, historyDigest,
                   reason: 'active', status: 'committed', errorCode: null,
                   attempts: 1, maxTokens: maxTokens ?? null, inputChars,
+                  reasoningEffort: reasoningEffort ?? null,
                   totalInputChars: inputChars, totalOutputChars, ...tokenDetails,
                   chunkCount: 1, level: 1,
                   coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
@@ -2488,6 +2597,7 @@ export async function runActiveCompaction(ctl, signal) {
             totalOutputChars,
             ...tokenDetails,
             maxTokens,
+            reasoningEffort: reasoningEffort ?? null,
             chunkCount: 1,
             generator: route,
             startTurn: first.turn,
@@ -2526,6 +2636,7 @@ export async function runActiveCompaction(ctl, signal) {
             ...(totalOutputChars != null ? { totalOutputChars } : {}),
             ...failTokenDetails,
             maxTokens,
+            reasoningEffort: reasoningEffort ?? null,
             chunkCount: 1,
           })
           logger.warn?.(`dsh-slim: active compaction failed turn=${targetTurn} code=${failureCode(error)} inputChars=${inputChars}`)

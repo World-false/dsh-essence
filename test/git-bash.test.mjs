@@ -148,6 +148,7 @@ test('buildGitBashEnv injects defaults, respects overrides, omits secrets, prepe
   assert.equal(defaultEnv.TERM, 'override-term')
   assert.equal(defaultEnv.PAGER, 'cat')
   assert.equal(defaultEnv.GIT_PAGER, 'cat')
+  assert.equal(defaultEnv.LANG, 'C.UTF-8')
   assert.equal(defaultEnv.MSYS_NO_PATHCONV, '1')
   assert.equal(defaultEnv.MSYS2_ARG_CONV_EXCL, '*')
   assert.equal(defaultEnv.PYTHONUTF8, '1')
@@ -158,12 +159,20 @@ test('buildGitBashEnv injects defaults, respects overrides, omits secrets, prepe
 
   // Explicit user values (case-insensitive) are respected and not overwritten
   const respected = buildGitBashEnv({
-    baseEnv: { msys_no_pathconv: '0', PYTHONUTF8: '0' },
+    baseEnv: { msys_no_pathconv: '0', PYTHONUTF8: '0', lang: 'zh_CN.UTF-8' },
     bashInfo: { available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git' },
   })
+  assert.equal('LANG' in respected, false)
   assert.equal('MSYS_NO_PATHCONV' in respected, false)
   assert.equal('PYTHONUTF8' in respected, false)
   assert.equal(respected.MSYS2_ARG_CONV_EXCL, '*')
+
+  // Explicit LC_ALL (case-insensitive) prevents injecting default LANG
+  const respectedLcAll = buildGitBashEnv({
+    baseEnv: { lc_all: 'C' },
+    bashInfo: { available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git' },
+  })
+  assert.equal('LANG' in respectedLcAll, false)
 
   // usr\bin fallback prepends usr\bin and sibling mingw64\bin (when present) ahead of System32
   const fallbackEnv = buildGitBashEnv({
@@ -463,7 +472,12 @@ test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashM
   assert.equal(resolveWorkdir('C:\\native\\dir', 'G:\\base', undefined, 'win32'), 'C:\\native\\dir')
   assert.equal(resolveWorkdir('\\\\server\\share\\dir', 'G:\\base', undefined, 'win32'), '\\\\server\\share\\dir')
   assert.equal(resolveWorkdir('//server/share/dir', 'G:\\base', undefined, 'win32'), '//server/share/dir')
-  assert.equal(resolveWorkdir('/usr/bin', 'G:\\base', undefined, 'win32'), '/usr/bin')
+  assert.equal(resolveWorkdir('/tmp', 'G:\\base', undefined, 'win32', { TMP: 'F:\\tmp-dir', TEMP: 'E:\\temp-dir' }), 'F:\\tmp-dir')
+  assert.equal(resolveWorkdir('/tmp/', 'G:\\base', undefined, 'win32', { TMP: 'F:\\tmp-dir' }), 'F:\\tmp-dir')
+  assert.equal(resolveWorkdir('/tmp/sub/dir', 'G:\\base', undefined, 'win32', { TEMP: 'E:\\temp-dir' }), join('E:\\temp-dir', 'sub\\dir'))
+  assert.throws(() => resolveWorkdir('/usr/bin', 'G:\\base', undefined, 'win32'), /unsupported POSIX workdir/i)
+  assert.throws(() => resolveWorkdir('/etc', 'G:\\base', undefined, 'win32'), /unsupported POSIX workdir/i)
+  assert.throws(() => resolveWorkdir('/tmp2', 'G:\\base', undefined, 'win32', { TMP: 'F:\\tmp-dir' }), /unsupported POSIX workdir/i)
   assert.equal(resolveWorkdir('/g/foo', '/base', undefined, 'linux'), '/g/foo')
   assert.equal(resolveWorkdir('sub', 'G:\\base', undefined, 'win32'), 'G:\\base\\sub')
   assert.equal(resolveWorkdir(undefined, 'G:\\base', undefined, 'win32'), 'G:\\base')
@@ -554,7 +568,7 @@ test('Git Bash job cancel kills winpid tree before abort/terminate, skips settle
               capturedEnv = spec.env
               capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
               capturedInitScript = spec.env.BASH_ENV
-              writeFileSync(capturedPidFile, '4242\n', 'utf8')
+              writeFileSync(capturedPidFile, 'winpid=4242\nmsysPid=100\nmsysPgid=100\n', 'utf8')
               spec.signal.addEventListener('abort', () => trace.push('abort'), { once: true })
               return {
                 done: new Promise((resolve) => { resolveDone = resolve }),
@@ -574,7 +588,7 @@ test('Git Bash job cancel kills winpid tree before abort/terminate, skips settle
       isEnabled: () => true,
       resolveSandboxMode: () => 'danger-full-access',
       detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
-      killPidTree(winpid) { trace.push(`killTree:${winpid}`) },
+      killPidTree(info) { trace.push(`killTree:${info.winpid}`) },
     })
     const agent = makeAgent('j1')
     mgr.syncAgent(agent)
@@ -589,6 +603,7 @@ test('Git Bash job cancel kills winpid tree before abort/terminate, skips settle
     assert.equal(existsSync(capturedPidFile), true)
     const initContent = readFileSync(capturedInitScript, 'utf8')
     assert.match(initContent, /cat \/proc\/\$\$\/winpid/)
+    assert.match(initContent, /cat \/proc\/\$\$\/pgid/)
     assert.match(initContent, /unset __DSH_SLIM_BASH_PID_FILE/)
     assert.match(initContent, /unset __DSH_SLIM_PREV_BASH_ENV/)
 
@@ -599,6 +614,7 @@ test('Git Bash job cancel kills winpid tree before abort/terminate, skips settle
     resolveDone({ exitCode: null, signal: 'SIGTERM' })
     const final = await jobs.wait(res.jobId)
     assert.equal(final.status, 'killed')
+    assert.equal(final.detail, 'signal: SIGTERM')
     assert.equal(existsSync(capturedPidFile), false)
 
     mgr.dispose()
@@ -617,7 +633,7 @@ test('Git Bash job cancel kills winpid tree before abort/terminate, skips settle
           return {
             spawn(spec) {
               capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
-              writeFileSync(capturedPidFile, '5151\n', 'utf8')
+              writeFileSync(capturedPidFile, 'winpid=5151\nmsysPid=200\nmsysPgid=200\n', 'utf8')
               return {
                 done: new Promise((resolve) => { resolveDone = resolve }),
                 waitForExit: async () => {},
@@ -721,7 +737,7 @@ test('runForegroundDirect kills winpid tree before abort on both timeout and exe
           return {
             spawn(spec) {
               capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
-              writeFileSync(capturedPidFile, '6161', 'utf8')
+              writeFileSync(capturedPidFile, 'winpid=6161\nmsysPid=300\nmsysPgid=300\n', 'utf8')
               return {
                 done: new Promise((resolve) => {
                   spec.signal.addEventListener('abort', () => {
@@ -744,7 +760,7 @@ test('runForegroundDirect kills winpid tree before abort on both timeout and exe
       isEnabled: () => true,
       resolveSandboxMode: () => 'danger-full-access',
       detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
-      killPidTree(winpid) { trace.push(`killTree:${winpid}`) },
+      killPidTree(info) { trace.push(`killTree:${info.winpid}`) },
     })
     const agent = makeAgent('fg-timeout')
     mgr.syncAgent(agent)
@@ -770,7 +786,7 @@ test('runForegroundDirect kills winpid tree before abort on both timeout and exe
           return {
             spawn(spec) {
               capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
-              writeFileSync(capturedPidFile, '7272', 'utf8')
+              writeFileSync(capturedPidFile, 'winpid=7272\nmsysPid=400\nmsysPgid=400\n', 'utf8')
               setTimeout(() => execCtl.abort(), 15)
               return {
                 done: new Promise((resolve) => {
@@ -794,7 +810,7 @@ test('runForegroundDirect kills winpid tree before abort on both timeout and exe
       isEnabled: () => true,
       resolveSandboxMode: () => 'danger-full-access',
       detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
-      killPidTree(winpid) { trace.push(`killTree:${winpid}`) },
+      killPidTree(info) { trace.push(`killTree:${info.winpid}`) },
     })
     const agent = makeAgent('fg-abort')
     mgr.syncAgent(agent)
@@ -808,6 +824,426 @@ test('runForegroundDirect kills winpid tree before abort on both timeout and exe
     )
     assert.deepEqual(trace, ['killTree:7272', 'abort'])
     assert.equal(existsSync(capturedPidFile), false)
+    mgr.dispose()
+  }
+})
+
+test('bash execute validates resolved workdir before spawning (missing path and non-directory)', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-gitbash-workdir-')
+  const filePath = join(dir, 'not-a-dir.txt')
+  writeFileSync(filePath, 'hello', 'utf8')
+  const missingPath = join(dir, 'does-not-exist')
+  const missingMsysPath = missingPath.replace(/^([a-zA-Z]):/, (_m, d) => `/${d.toLowerCase()}`).replace(/\\/g, '/')
+
+  let spawnCalls = 0
+  const agent = {
+    id: 'agent-wd',
+    session: { id: 'sess-wd' },
+    ctx: { tools: { restrict: () => () => {} } },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'subprocess') {
+        return {
+          spawn() {
+            spawnCalls += 1
+            throw new Error('should not spawn on invalid workdir')
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  const mgr = createGitBashManager(ctx, {
+    platform: 'win32',
+    jobs: undefined,
+    isEnabled: () => true,
+    resolveSandboxMode: () => 'danger-full-access',
+    detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+  })
+  t.after(() => mgr.dispose())
+
+  mgr.syncAgent(agent)
+  const tool = mgr.registry.get('bash', agent)
+
+  await assert.rejects(
+    () => tool.execute(
+      { command: 'echo hi', description: 'Missing workdir', workdir: missingPath },
+      { agent, signal: new AbortController().signal, callId: 'w1', rootCallId: 'w1' },
+    ),
+    (err) => err instanceof Error && err.message.includes('working directory does not exist') && err.message.includes(missingPath),
+  )
+
+  await assert.rejects(
+    () => tool.execute(
+      { command: 'echo hi', description: 'Missing MSYS workdir', workdir: missingMsysPath },
+      { agent, signal: new AbortController().signal, callId: 'w2', rootCallId: 'w2' },
+    ),
+    (err) => err instanceof Error && err.message.includes('working directory does not exist') && err.message.includes(missingPath),
+  )
+
+  await assert.rejects(
+    () => tool.execute(
+      { command: 'echo hi', description: 'File as workdir', workdir: filePath },
+      { agent, signal: new AbortController().signal, callId: 'w3', rootCallId: 'w3' },
+    ),
+    (err) => err instanceof Error && err.message.includes('working directory is not a directory') && err.message.includes(filePath),
+  )
+
+  assert.equal(spawnCalls, 0)
+})
+
+test('default async kill sequence runs taskkill and MSYS kill.exe when pgid matches, skips abort if settled in flight, and avoids duplicate cancel reason', async () => {
+  const makeAgent = (id) => ({
+    id,
+    session: { id: `sess-${id}` },
+    ctx: { tools: { restrict: () => () => {} } },
+  })
+  const makeFakeJobs = () => {
+    const entries = new Map()
+    let seq = 0
+    return {
+      start(opts) {
+        const id = `bash-${++seq}`
+        const run = opts.run()
+        entries.set(id, { opts, run })
+        return id
+      },
+      kill(id, _owner, reason) { entries.get(id)?.run.cancel(reason) },
+      async wait(id) {
+        const entry = entries.get(id)
+        const result = await entry.run.done
+        return { id, status: result.status, detail: result.detail }
+      },
+      read() { return { chunks: [], lossy: false, job: { output: { spillPaths: [] } } } },
+      remove(id) { entries.delete(id) },
+      detach() {},
+    }
+  }
+
+  // Case A: msysPid === msysPgid invokes taskkill.exe then <rootDir>\usr\bin\kill.exe asynchronously;
+  // abort/terminate run only AFTER async kill finishes.
+  {
+    const calls = []
+    const events = []
+    const callbacks = []
+    let resolveDone = null
+    const jobs = makeFakeJobs()
+    const ctx = {
+      get(name) {
+        if (name === 'subprocess') {
+          return {
+            spawn(spec) {
+              writeFileSync(spec.env.__DSH_SLIM_BASH_PID_FILE, 'winpid=4296\nmsysPid=1289\nmsysPgid=1289\n', 'utf8')
+              spec.signal.addEventListener('abort', () => events.push('abort'), { once: true })
+              return {
+                done: new Promise((resolve) => { resolveDone = resolve }),
+                waitForExit: async () => {},
+                terminate() { events.push('terminate') },
+                collected: {},
+              }
+            },
+          }
+        }
+        return undefined
+      },
+    }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      jobs,
+      isEnabled: () => true,
+      resolveSandboxMode: () => 'danger-full-access',
+      detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+      isFile: p => p.toLowerCase() === 'd:\\git\\usr\\bin\\kill.exe',
+      execFile(file, args, opts, cb) {
+        calls.push({ file, args, opts })
+        callbacks.push(cb)
+      },
+    })
+    const agent = makeAgent('async-group')
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    const res = await tool.execute(
+      { command: 'sleep 50; echo tail-done', description: 'Run sleep', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'a1', rootCallId: 'a1' },
+    )
+    jobs.kill(res.jobId, agent.id, 'stopped by user')
+    // Duplicate cancel while async kill is pending does not trigger second kill or early abort
+    jobs.kill(res.jobId, agent.id, 'duplicate')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].file, 'taskkill.exe')
+    assert.deepEqual(calls[0].args, ['/PID', '4296', '/T', '/F'])
+    assert.equal(calls[0].opts.windowsHide, true)
+    assert.deepEqual(events, [])
+
+    callbacks.shift()()
+    await nextTick()
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].file, 'D:\\Git\\usr\\bin\\kill.exe')
+    assert.deepEqual(calls[1].args, ['-9', '--', '-1289'])
+    assert.equal(calls[1].opts.windowsHide, true)
+    assert.deepEqual(events, [])
+
+    callbacks.shift()()
+    await nextTick()
+    assert.deepEqual(events, ['abort', 'terminate'])
+
+    // Also verifies detail does NOT duplicate cancel reason when signal is null
+    resolveDone({ exitCode: null, signal: null })
+    const final = await jobs.wait(res.jobId)
+    assert.equal(final.status, 'killed')
+    assert.equal(final.detail, 'killed before exit')
+    mgr.dispose()
+  }
+
+  // Case B: msysPid !== msysPgid skips kill.exe; and if process settles while taskkill is in flight,
+  // abort/terminate are skipped to prevent EPIPE.
+  {
+    const calls = []
+    const events = []
+    let taskkillCb = null
+    let resolveDone = null
+    const jobs = makeFakeJobs()
+    const ctx = {
+      get(name) {
+        if (name === 'subprocess') {
+          return {
+            spawn(spec) {
+              writeFileSync(spec.env.__DSH_SLIM_BASH_PID_FILE, 'winpid=4296\nmsysPid=1289\nmsysPgid=999\n', 'utf8')
+              spec.signal.addEventListener('abort', () => events.push('abort'), { once: true })
+              return {
+                done: new Promise((resolve) => { resolveDone = resolve }),
+                waitForExit: async () => {},
+                terminate() { events.push('terminate') },
+                collected: {},
+              }
+            },
+          }
+        }
+        return undefined
+      },
+    }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      jobs,
+      isEnabled: () => true,
+      resolveSandboxMode: () => 'danger-full-access',
+      detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+      isFile: () => true,
+      execFile(file, args, _opts, cb) {
+        calls.push({ file, args })
+        taskkillCb = cb
+      },
+    })
+    const agent = makeAgent('async-settled')
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    const res = await tool.execute(
+      { command: 'sleep 50', description: 'Run sleep', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'a2', rootCallId: 'a2' },
+    )
+    jobs.kill(res.jobId, agent.id, 'user reason')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].file, 'taskkill.exe')
+
+    // Process exits before taskkill finishes
+    resolveDone({ exitCode: 1, signal: null })
+    const final = await jobs.wait(res.jobId)
+    assert.equal(final.status, 'killed')
+    assert.equal(final.detail, 'killed before exit')
+
+    taskkillCb()
+    await nextTick()
+    assert.equal(calls.length, 1)
+    assert.deepEqual(events, [])
+    mgr.dispose()
+  }
+})
+
+test('PID file key=value format never shifts msysPid into winpid when winpid is empty, and disableFor keeps bash and disposer on restore failure', async () => {
+  const makeFakeJobs = () => {
+    const entries = new Map()
+    let seq = 0
+    return {
+      start(opts) {
+        const id = `bash-${++seq}`
+        const run = opts.run()
+        entries.set(id, { opts, run })
+        return id
+      },
+      kill(id, _owner, reason) { entries.get(id)?.run.cancel(reason) },
+      async wait(id) {
+        const entry = entries.get(id)
+        const result = await entry.run.done
+        return { id, status: result.status, detail: result.detail }
+      },
+      read() { return { chunks: [], lossy: false, job: { output: { spillPaths: [] } } } },
+      remove(id) { entries.delete(id) },
+      detach() {},
+    }
+  }
+
+  // Empty winpid + matching msysPid/msysPgid: calls MSYS kill.exe ONLY, never taskkill.exe.
+  {
+    const calls = []
+    let resolveDone = null
+    const jobs = makeFakeJobs()
+    const ctx = {
+      get(name) {
+        if (name === 'subprocess') {
+          return {
+            spawn(spec) {
+              writeFileSync(spec.env.__DSH_SLIM_BASH_PID_FILE, 'winpid=\nmsysPid=1289\nmsysPgid=1289\n', 'utf8')
+              return {
+                done: new Promise((resolve) => { resolveDone = resolve }),
+                waitForExit: async () => {},
+                terminate() {},
+                collected: {},
+              }
+            },
+          }
+        }
+        return undefined
+      },
+    }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      jobs,
+      isEnabled: () => true,
+      resolveSandboxMode: () => 'danger-full-access',
+      detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+      isFile: p => p.toLowerCase() === 'd:\\git\\usr\\bin\\kill.exe',
+      execFile(file, args, _opts, cb) {
+        calls.push({ file, args })
+        cb()
+      },
+    })
+    const agent = { id: 'kv-group', session: { id: 'sess-kv-group' }, ctx: { tools: { restrict: () => () => {} } } }
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    const res = await tool.execute(
+      { command: 'sleep 10', description: 'Empty winpid group', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'kv1', rootCallId: 'kv1' },
+    )
+    jobs.kill(res.jobId, agent.id, 'stop')
+    await nextTick()
+    assert.deepEqual(calls, [{ file: 'D:\\Git\\usr\\bin\\kill.exe', args: ['-9', '--', '-1289'] }])
+    resolveDone({ exitCode: null, signal: 'SIGTERM' })
+    await jobs.wait(res.jobId)
+    mgr.dispose()
+  }
+
+  // Empty winpid + mismatched msysPid/msysPgid (or legacy shifted format): calls neither taskkill nor kill.exe.
+  for (const content of ['winpid=\nmsysPid=1289\nmsysPgid=999\n', ' 1289 1289\n', '1289 1289\n']) {
+    const calls = []
+    let resolveDone = null
+    const jobs = makeFakeJobs()
+    const ctx = {
+      get(name) {
+        if (name === 'subprocess') {
+          return {
+            spawn(spec) {
+              writeFileSync(spec.env.__DSH_SLIM_BASH_PID_FILE, content, 'utf8')
+              return {
+                done: new Promise((resolve) => { resolveDone = resolve }),
+                waitForExit: async () => {},
+                terminate() {},
+                collected: {},
+              }
+            },
+          }
+        }
+        return undefined
+      },
+    }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      jobs,
+      isEnabled: () => true,
+      resolveSandboxMode: () => 'danger-full-access',
+      detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+      isFile: () => true,
+      execFile(file, args, _opts, cb) { calls.push({ file, args }); cb() },
+    })
+    const agent = { id: 'kv-skip', session: { id: 'sess-kv-skip' }, ctx: { tools: { restrict: () => () => {} } } }
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    const res = await tool.execute(
+      { command: 'sleep 10', description: 'Skip invalid winpid', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'kv2', rootCallId: 'kv2' },
+    )
+    jobs.kill(res.jobId, agent.id, 'stop')
+    await nextTick()
+    assert.deepEqual(calls, [], `must not invoke taskkill or kill.exe for content ${JSON.stringify(content)}`)
+    resolveDone({ exitCode: null, signal: 'SIGTERM' })
+    await jobs.wait(res.jobId)
+    mgr.dispose()
+  }
+
+  // disableFor: if disposeDeny throws, bash stays visible, disposer is retained, no duplicate restrict,
+  // and a subsequent syncAgent/releaseAgent retries and cleans up successfully.
+  {
+    let mode = 'danger-full-access'
+    let shouldFailRestore = true
+    let restrictCalls = 0
+    let restoreAttempts = 0
+    let restoreSucceeded = false
+    const warnings = []
+    const agent = {
+      id: 'restore-fail',
+      session: { id: 'sess-restore-fail' },
+      ctx: {
+        tools: {
+          restrict() {
+            restrictCalls += 1
+            return () => {
+              restoreAttempts += 1
+              if (shouldFailRestore) throw new Error('restore boom')
+              restoreSucceeded = true
+            }
+          },
+        },
+      },
+    }
+    const ctx = {
+      logger: { warn(msg) { warnings.push(msg) } },
+      get(name) { return name === 'subprocess' ? {} : undefined },
+    }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      isEnabled: () => true,
+      resolveSandboxMode: () => mode,
+      detect: () => ({ available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }),
+    })
+    assert.equal(mgr.syncAgent(agent), true)
+    assert.equal(restrictCalls, 1)
+    assert.equal(mgr.isActiveFor(agent), true)
+
+    mode = 'workspace-write'
+    assert.equal(mgr.syncAgent(agent), false)
+    assert.equal(restoreAttempts, 1)
+    assert.equal(restoreSucceeded, false)
+    assert.equal(mgr.isActiveFor(agent), true, 'bash must stay exposed when pwsh restore fails')
+    assert.ok(mgr.registry.get('bash', agent), 'registry must still expose bash until pwsh is restored')
+    assert.ok(warnings.some(w => /restore boom/.test(w)))
+
+    // Re-enabling while disposer is retained must NOT call restrict a second time
+    mode = 'danger-full-access'
+    assert.equal(mgr.syncAgent(agent), true)
+    assert.equal(restrictCalls, 1)
+
+    // Subsequent disable retries restore and hides bash once it succeeds
+    mode = 'workspace-write'
+    shouldFailRestore = false
+    assert.equal(mgr.syncAgent(agent), false)
+    assert.equal(restoreAttempts, 2)
+    assert.equal(restoreSucceeded, true)
+    assert.equal(mgr.isActiveFor(agent), false)
+    assert.equal(mgr.registry.get('bash', agent), undefined)
+
+    // Further release is a no-op since disposer was already deleted after success
+    mgr.releaseAgent(agent)
+    assert.equal(restoreAttempts, 2)
     mgr.dispose()
   }
 })

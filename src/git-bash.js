@@ -1,4 +1,4 @@
-import { execFileSync as nodeExecFileSync } from 'node:child_process'
+import { execFile as nodeExecFile, execFileSync as nodeExecFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   mkdirSync as nodeMkdirSync,
@@ -37,6 +37,7 @@ const NON_INTERACTIVE_ENV = Object.freeze({
 })
 
 const GIT_BASH_UTF8_ENV_DEFAULTS = Object.freeze({
+  LANG: 'C.UTF-8',
   MSYS_NO_PATHCONV: '1',
   MSYS2_ARG_CONV_EXCL: '*',
   PYTHONUTF8: '1',
@@ -48,7 +49,7 @@ const PID_FILE_ENV = '__DSH_SLIM_BASH_PID_FILE'
 const PREV_BASH_ENV = '__DSH_SLIM_PREV_BASH_ENV'
 const BASH_ENV_INIT_SCRIPT = [
   `if [ -n "\${${PID_FILE_ENV}:-}" ]; then`,
-  `  cat /proc/$$/winpid > "$${PID_FILE_ENV}" 2>/dev/null`,
+  `  printf 'winpid=%s\\nmsysPid=%s\\nmsysPgid=%s\\n' "$(cat /proc/$$/winpid 2>/dev/null)" "$$" "$(cat /proc/$$/pgid 2>/dev/null)" > "$${PID_FILE_ENV}" 2>/dev/null`,
   `  unset ${PID_FILE_ENV}`,
   'fi',
   `if [ -n "\${${PREV_BASH_ENV}+x}" ]; then`,
@@ -62,27 +63,69 @@ const BASH_ENV_INIT_SCRIPT = [
   '',
 ].join('\n')
 
-function defaultKillPidTree(winpid, execFileSync = nodeExecFileSync) {
+function parsePositiveInt(token) {
+  if (!token || !/^\d+$/.test(token)) return null
+  const num = Number(token)
+  return Number.isSafeInteger(num) && num > 0 ? num : null
+}
+
+function readValidProcessInfo(pidFile) {
+  if (!pidFile) return null
   try {
-    execFileSync('taskkill.exe', ['/PID', String(winpid), '/T', '/F'], {
-      stdio: 'ignore',
-      timeout: TASKKILL_TIMEOUT_MS,
-      windowsHide: true,
-    })
+    const raw = nodeReadFileSync(pidFile, 'utf8')
+    if (!raw) return null
+    const fields = { winpid: null, msysPid: null, msysPgid: null }
+    for (const line of raw.split(/\r?\n/)) {
+      const eq = line.indexOf('=')
+      if (eq <= 0) continue
+      const key = line.slice(0, eq).trim()
+      const val = line.slice(eq + 1).trim()
+      if (key === 'winpid' || key === 'msysPid' || key === 'msysPgid') {
+        fields[key] = parsePositiveInt(val)
+      }
+    }
+    if (fields.winpid !== null) return fields
+    if (fields.msysPid !== null && fields.msysPgid !== null && fields.msysPid === fields.msysPgid) {
+      return { winpid: null, msysPid: fields.msysPid, msysPgid: fields.msysPgid }
+    }
+    return null
   } catch {
-    // Process may have exited between reading the pid file and calling taskkill.
+    return null
   }
 }
 
-function readValidWinPid(pidFile) {
-  if (!pidFile) return null
-  try {
-    const raw = nodeReadFileSync(pidFile, 'utf8').trim()
-    if (!/^\d+$/.test(raw)) return null
-    const pid = Number(raw)
-    return Number.isSafeInteger(pid) && pid > 0 ? pid : null
-  } catch {
-    return null
+function resolveMsysKillExe(bashInfo, isFile = defaultIsFile) {
+  const rootDir = bashInfo?.rootDir
+  if (!rootDir) return null
+  const candidate = join(rootDir, 'usr', 'bin', 'kill.exe')
+  return isFile(candidate) ? candidate : null
+}
+
+function runExecFileQuietly(file, args, execFile = nodeExecFile) {
+  return new Promise((resolveDone) => {
+    try {
+      execFile(file, args, {
+        timeout: TASKKILL_TIMEOUT_MS,
+        windowsHide: true,
+      }, () => resolveDone())
+    } catch {
+      resolveDone()
+    }
+  })
+}
+
+async function defaultKillPidTree(procInfo, { bashInfo = null, execFile = nodeExecFile, isFile = defaultIsFile } = {}) {
+  const winpid = typeof procInfo === 'number' ? procInfo : procInfo?.winpid
+  if (Number.isSafeInteger(winpid) && winpid > 0) {
+    await runExecFileQuietly('taskkill.exe', ['/PID', String(winpid), '/T', '/F'], execFile)
+  }
+  const msysPid = typeof procInfo === 'object' ? procInfo?.msysPid : null
+  const msysPgid = typeof procInfo === 'object' ? procInfo?.msysPgid : null
+  if (msysPgid !== null && msysPid !== null && msysPid === msysPgid) {
+    const killExe = resolveMsysKillExe(bashInfo, isFile)
+    if (killExe) {
+      await runExecFileQuietly(killExe, ['-9', '--', `-${msysPgid}`], execFile)
+    }
   }
 }
 
@@ -96,13 +139,34 @@ function removeFileQuietly(filePath) {
 function createTerminationGuard(pidFile, killPidTree) {
   let settled = false
   let treeKilled = false
+  let pendingKill = null
   return {
-    killTree() {
-      if (settled || treeKilled) return false
-      const winpid = readValidWinPid(pidFile)
-      if (winpid === null) return false
+    terminate(onAfterKill) {
+      if (settled) return false
+      if (treeKilled) {
+        if (!pendingKill) onAfterKill()
+        return true
+      }
+      const procInfo = readValidProcessInfo(pidFile)
+      if (procInfo === null) {
+        onAfterKill()
+        return false
+      }
       treeKilled = true
-      killPidTree(winpid)
+      const finish = () => {
+        pendingKill = null
+        if (!settled) onAfterKill()
+      }
+      try {
+        const result = killPidTree(procInfo)
+        if (result && typeof result.then === 'function') {
+          pendingKill = result.then(finish, finish)
+          return true
+        }
+      } catch {
+        // Proceed to abort/terminate even if killPidTree threw synchronously.
+      }
+      finish()
       return true
     },
     settle() {
@@ -405,6 +469,9 @@ export function buildGitBashEnv({ baseEnv = process.env, dshEnv = undefined, bas
     env[key] = value
   }
   for (const [key, value] of Object.entries(GIT_BASH_UTF8_ENV_DEFAULTS)) {
+    if (key === 'LANG' && (envValue(baseEnv, 'LANG') !== undefined || envValue(baseEnv, 'LC_ALL') !== undefined)) {
+      continue
+    }
     const existing = envValue(baseEnv, key)
     if (existing === undefined) {
       env[key] = value
@@ -519,15 +586,36 @@ function clampTimeout(requested, defaultMs, maxMs) {
   return Math.min(Math.floor(requested), maxMs)
 }
 
-export function resolveWorkdir(modelWorkdir, sessionCwd, fallbackCwd, platform = process.platform) {
+function resolveWindowsTmpDir(env) {
+  const fromTmp = envValue(env, 'TMP')
+  if (typeof fromTmp === 'string' && fromTmp.trim()) return fromTmp.trim()
+  const fromTemp = envValue(env, 'TEMP')
+  if (typeof fromTemp === 'string' && fromTemp.trim()) return fromTemp.trim()
+  return tmpdir()
+}
+
+export function resolveWorkdir(modelWorkdir, sessionCwd, fallbackCwd, platform = process.platform, env = process.env) {
   if (typeof modelWorkdir === 'string' && modelWorkdir.trim().length > 0) {
     if (platform === 'win32') {
+      if (/^[a-zA-Z]:[\\/]/.test(modelWorkdir) || modelWorkdir.startsWith('\\\\') || modelWorkdir.startsWith('//')) {
+        return modelWorkdir
+      }
       const msysMatch = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(modelWorkdir)
       if (msysMatch) {
         const drive = msysMatch[1].toUpperCase()
         const rest = (msysMatch[2] ?? '').replace(/\//g, '\\')
         return rest ? `${drive}:\\${rest}` : `${drive}:\\`
       }
+      const tmpMatch = /^\/tmp(?:\/(.*))?$/.exec(modelWorkdir)
+      if (tmpMatch) {
+        const winTmp = resolveWindowsTmpDir(env)
+        const rest = (tmpMatch[1] ?? '').replace(/\//g, '\\')
+        return rest ? join(winTmp, rest) : winTmp
+      }
+      if (modelWorkdir.startsWith('/')) {
+        throw new Error(`unsupported POSIX workdir on Windows: ${modelWorkdir} (use a Windows path, /c/... drive path, or /tmp)`)
+      }
+      return resolve(sessionCwd ?? fallbackCwd ?? process.cwd(), modelWorkdir)
     }
     if (/^[a-zA-Z]:[\\/]/.test(modelWorkdir) || modelWorkdir.startsWith('\\\\') || modelWorkdir.startsWith('/')) {
       return modelWorkdir
@@ -535,6 +623,24 @@ export function resolveWorkdir(modelWorkdir, sessionCwd, fallbackCwd, platform =
     return resolve(sessionCwd ?? fallbackCwd ?? process.cwd(), modelWorkdir)
   }
   return sessionCwd ?? fallbackCwd ?? process.cwd()
+}
+
+function assertValidWorkdir(workdir) {
+  let stat
+  try {
+    stat = nodeStatSync(workdir)
+  } catch (error) {
+    if (error?.code === 'ENOTDIR') {
+      throw new Error(`working directory is not a directory: ${workdir}`)
+    }
+    if (error?.code === 'ENOENT') {
+      throw new Error(`working directory does not exist: ${workdir}`)
+    }
+    throw new Error(`invalid working directory: ${workdir} (${error?.message ?? error})`)
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`working directory is not a directory: ${workdir}`)
+  }
 }
 
 function bashDescription(promote) {
@@ -591,7 +697,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
     },
     workdir: {
       type: 'string',
-      description: 'Working directory for this command. Defaults to the session workspace; a relative path is resolved against it. Accepts native Windows paths (`C:\\...`) or Git Bash drive paths (`/c/...`).',
+      description: 'Working directory for this command. Defaults to the session workspace; a relative path is resolved against it. Accepts native Windows paths (`C:\\...`), UNC paths (`\\\\server\\share`), Git Bash drive paths (`/c/...`), or `/tmp` (mapped to the Windows temp directory). Other POSIX absolute paths such as `/usr/bin` are rejected.',
     },
   }
   if (background) {
@@ -734,7 +840,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
               const subprocess = ctx.get?.('subprocess')
               if (!subprocess) throw new Error('ctx.subprocess is unavailable; cannot launch Git Bash.')
               if (abortCtl.signal.aborted) {
-                return { status: 'killed', detail: stopped ?? 'killed before start' }
+                return { status: 'killed', detail: 'killed before start' }
               }
               const handle = subprocess.spawn({ ...spec, signal: abortCtl.signal })
               liveHandle = handle
@@ -744,7 +850,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
               if (killed) {
                 return {
                   status: 'killed',
-                  detail: outcome.signal !== null ? `signal: ${outcome.signal}` : (stopped ?? 'killed before exit'),
+                  detail: outcome.signal !== null ? `signal: ${outcome.signal}` : 'killed before exit',
                 }
               }
               return {
@@ -765,9 +871,10 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
             cancel(reason) {
               killed = true
               stopped = reason
-              guard.killTree()
-              abortCtl.abort()
-              try { liveHandle?.terminate?.() } catch {}
+              guard.terminate(() => {
+                abortCtl.abort()
+                try { liveHandle?.terminate?.() } catch {}
+              })
             },
           }
         },
@@ -861,17 +968,17 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
     let timedOut = false
     const onExecAbort = () => {
       if (!timedOut) {
-        guard.killTree()
+        guard.terminate(() => killCtl.abort())
+      } else {
+        killCtl.abort()
       }
-      killCtl.abort()
     }
     if (exec.signal) {
       exec.signal.addEventListener('abort', onExecAbort, { once: true })
     }
     const timer = setTimeout(() => {
       timedOut = true
-      guard.killTree()
-      killCtl.abort()
+      guard.terminate(() => killCtl.abort())
     }, timeoutMs)
     let handle
     try {
@@ -934,6 +1041,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
         ? await workingDirSvc.ensure(exec.agent, exec.signal)
         : undefined
       const workdir = resolveWorkdir(args.workdir, sessionCwd, limits.cwd, platform)
+      assertValidWorkdir(workdir)
       const spec = spawnSpecFor({ bashInfo, command: args.command, workdir, limits, exec })
 
       if (args.run_in_background === true) {
@@ -998,7 +1106,13 @@ export function createGitBashManager(ctx, options = {}) {
   const resolveSandboxMode = options.resolveSandboxMode
     ?? (session => ctx.get?.('sandboxPolicy')?.resolve?.({ session })?.mode)
   const hasSubprocess = options.hasSubprocess ?? (() => Boolean(ctx.get?.('subprocess')))
-  const killPidTree = options.killPidTree ?? (winpid => defaultKillPidTree(winpid, options.execFileSync ?? nodeExecFileSync))
+  const killPidTree = options.killPidTree ?? (
+    procInfo => defaultKillPidTree(procInfo, {
+      bashInfo: getBashInfo(),
+      execFile: options.execFile ?? nodeExecFile,
+      isFile: options.isFile ?? defaultIsFile,
+    })
+  )
   const pidTracker = createPidTracker(platform)
 
   let cachedBashInfo = null
@@ -1052,13 +1166,15 @@ export function createGitBashManager(ctx, options = {}) {
 
   function enableFor(agent) {
     if (activeAgents.has(agent)) return true
-    if (typeof agent?.ctx?.tools?.restrict !== 'function') {
-      ctx.logger?.warn?.('dsh-slim: cannot switch to Git Bash because agent.ctx.tools.restrict is unavailable')
-      return false
+    if (!denyDisposers.has(agent)) {
+      if (typeof agent?.ctx?.tools?.restrict !== 'function') {
+        ctx.logger?.warn?.('dsh-slim: cannot switch to Git Bash because agent.ctx.tools.restrict is unavailable')
+        return false
+      }
+      // Hide pwsh BEFORE exposing bash so the model never sees both tools simultaneously.
+      const disposeDeny = agent.ctx.tools.restrict({ deny: ['pwsh'] })
+      denyDisposers.set(agent, disposeDeny)
     }
-    // Hide pwsh BEFORE exposing bash so the model never sees both tools simultaneously.
-    const disposeDeny = agent.ctx.tools.restrict({ deny: ['pwsh'] })
-    denyDisposers.set(agent, disposeDeny)
     activeAgents.add(agent)
     return true
   }
@@ -1068,8 +1184,12 @@ export function createGitBashManager(ctx, options = {}) {
     activeAgents.delete(agent)
     const disposeDeny = denyDisposers.get(agent)
     if (disposeDeny) {
-      denyDisposers.delete(agent)
-      try { disposeDeny() } catch (error) {
+      try {
+        disposeDeny()
+        denyDisposers.delete(agent)
+      } catch (error) {
+        // Retain disposer for future retries and keep bash visible so the session never loses both shells.
+        activeAgents.add(agent)
         ctx.logger?.warn?.(`dsh-slim: failed to restore pwsh tool: ${String(error)}`)
       }
     }

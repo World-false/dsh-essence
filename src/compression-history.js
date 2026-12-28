@@ -73,6 +73,12 @@ function optionalText(value, maximum = MAX_ERROR_MESSAGE) {
   return text.length > maximum ? `${text.slice(0, maximum - 1)}…` : text
 }
 
+function optionalReasoningEffort(value) {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text.length > 0 ? text : null
+}
+
 function failureCodeOf(error) {
   return typeof error?.code === 'string' && ERROR_CODE.test(error.code) ? error.code : 'COMPRESSION_FAILED'
 }
@@ -155,6 +161,7 @@ function normalizeRecord(raw) {
     cacheReadTokens: optionalInteger(raw.cacheReadTokens),
     chunkCount: optionalInteger(raw.chunkCount),
     maxTokens: optionalInteger(raw.maxTokens),
+    reasoningEffort: optionalReasoningEffort(raw.reasoningEffort),
     errorCode: typeof raw.errorCode === 'string' && ERROR_CODE.test(raw.errorCode) ? raw.errorCode : null,
     errorMessage: optionalText(raw.errorMessage),
     previousFailure: normalizePreviousFailure(raw.previousFailure),
@@ -1063,6 +1070,7 @@ export class CompressionHistoryRecorder {
       cacheReadTokens: optionalInteger(details.cacheReadTokens),
       chunkCount: 1,
       maxTokens: optionalInteger(details.maxTokens),
+      reasoningEffort: optionalReasoningEffort(details.reasoningEffort),
       errorCode: null,
       errorMessage: null,
       coversThroughTurn: turn,
@@ -1107,7 +1115,7 @@ export class CompressionHistoryRecorder {
           inputChars: null, outputChars: null,
           totalInputChars: null, totalOutputChars: null,
           inputTokens: null, outputTokens: null, cacheReadTokens: null,
-          chunkCount: null, maxTokens: null,
+          chunkCount: null, maxTokens: null, reasoningEffort: null,
           errorCode: null, errorMessage: null, coversThroughTurn: null, coversThroughSeq: null,
           memoryChars: null, revision,
         }
@@ -1139,6 +1147,9 @@ export class CompressionHistoryRecorder {
           inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
           chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
           maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+          reasoningEffort: details.reasoningEffort !== undefined
+            ? optionalReasoningEffort(details.reasoningEffort)
+            : (existing.status === 'success' ? null : (existing.reasoningEffort ?? null)),
           totalInputChars: optionalInteger(details.totalInputChars, 1) ?? (existing.status === 'success' ? null : (existing.totalInputChars ?? null)),
           totalOutputChars: optionalInteger(details.totalOutputChars, 1) ?? (existing.status === 'success' ? null : (existing.totalOutputChars ?? null)),
           inputTokens: optionalInteger(details.inputTokens) ?? (existing.status === 'success' ? null : (existing.inputTokens ?? null)),
@@ -1165,6 +1176,7 @@ export class CompressionHistoryRecorder {
           outputTokens: optionalInteger(details.outputTokens),
           cacheReadTokens: optionalInteger(details.cacheReadTokens),
           chunkCount: optionalInteger(details.chunkCount), maxTokens: optionalInteger(details.maxTokens),
+          reasoningEffort: optionalReasoningEffort(details.reasoningEffort),
           errorCode: null, errorMessage: null, previousFailure: null, coversThroughTurn: null, coversThroughSeq: null,
           memoryChars: null, revision,
         }
@@ -1191,6 +1203,7 @@ export class CompressionHistoryRecorder {
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+      ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
       ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
       ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
       ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
@@ -1239,6 +1252,7 @@ export class CompressionHistoryRecorder {
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
+      ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
       ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
       ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
       ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),

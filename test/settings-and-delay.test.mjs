@@ -52,6 +52,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
   })
   assert.equal(store.captureSession(blank), 0)
@@ -71,6 +72,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
   })
 
@@ -164,6 +166,7 @@ test('status RPC serves getSettings/updateSettings to owner only and persists ch
     hiddenPresetIds: ['slim-standard'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
   })
 

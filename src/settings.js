@@ -7,12 +7,17 @@ import { renameAtomicSync } from './store.js'
 const PRESET_ID_PTC = 'slim'
 const PRESET_ID_STANDARD = 'slim-standard'
 
+export const REASONING_EFFORT_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+export const COMPRESSION_REASONING_EFFORTS = Object.freeze(['default', 'follow', 'off', ...REASONING_EFFORT_LEVELS])
+const COMPRESSION_REASONING_EFFORT_SET = new Set(COMPRESSION_REASONING_EFFORTS)
+
 export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   enableSlimPtc: true,
   enableSlimStandard: true,
   hiddenPresetIds: Object.freeze([]),
   compressionDelayTurns: 0,
   compressionMode: 'tools',
+  compressionReasoningEffort: 'default',
   useGitBashInFullAccess: false,
 })
 
@@ -23,6 +28,7 @@ function cloneSettings(settings) {
     hiddenPresetIds: [...settings.hiddenPresetIds],
     compressionDelayTurns: settings.compressionDelayTurns,
     compressionMode: settings.compressionMode,
+    compressionReasoningEffort: settings.compressionReasoningEffort,
     useGitBashInFullAccess: settings.useGitBashInFullAccess === true,
   }
 }
@@ -82,6 +88,9 @@ export function normalizeSlimSettings(input = {}) {
     compressionMode: isValidCompressionMode(raw.compressionMode)
       ? raw.compressionMode
       : DEFAULT_SLIM_SETTINGS.compressionMode,
+    compressionReasoningEffort: isValidCompressionReasoningEffort(raw.compressionReasoningEffort)
+      ? raw.compressionReasoningEffort
+      : DEFAULT_SLIM_SETTINGS.compressionReasoningEffort,
     useGitBashInFullAccess: typeof raw.useGitBashInFullAccess === 'boolean'
       ? raw.useGitBashInFullAccess
       : DEFAULT_SLIM_SETTINGS.useGitBashInFullAccess,
@@ -98,6 +107,10 @@ export function isValidDelay(value) {
 
 export function isValidCompressionMode(value) {
   return value === 'tools' || value === 'text'
+}
+
+export function isValidCompressionReasoningEffort(value) {
+  return typeof value === 'string' && COMPRESSION_REASONING_EFFORT_SET.has(value)
 }
 
 export class SlimSettingsStore {
@@ -192,6 +205,11 @@ export class SlimSettingsStore {
     }
     if (isValidCompressionMode(patch.compressionMode) && patch.compressionMode !== next.compressionMode) {
       next.compressionMode = patch.compressionMode
+      changed = true
+    }
+    if (isValidCompressionReasoningEffort(patch.compressionReasoningEffort)
+      && patch.compressionReasoningEffort !== next.compressionReasoningEffort) {
+      next.compressionReasoningEffort = patch.compressionReasoningEffort
       changed = true
     }
     if (typeof patch.useGitBashInFullAccess === 'boolean' && patch.useGitBashInFullAccess !== next.useGitBashInFullAccess) {

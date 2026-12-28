@@ -15,13 +15,18 @@ export function installRequestView(ctl) {
   const derive = function () {
     const native = upstream()
     if (!attached || ctl.disposed) return native
-    const view = captureEffective(session, ctl.config.programToolName, native)
-    return buildSlimMessages({
-      view,
-      state: ctl.refresh(view),
-      sessionId: session.id,
-      mode: ctl.config.mode,
-    })
+    try {
+      const view = captureEffective(session, ctl.config.programToolName, native)
+      return buildSlimMessages({
+        view,
+        state: ctl.refresh(view),
+        sessionId: session.id,
+        mode: ctl.config.mode,
+      })
+    } catch (error) {
+      ctl.ctx?.logger?.warn?.(`dsh-slim: request view projection failed for session ${session?.id ?? '?'}, falling back to native messages: ${String(error)}`)
+      return native
+    }
   }
   try {
     Object.defineProperty(session, 'deriveMessages', { configurable: true, writable: true, value: derive })

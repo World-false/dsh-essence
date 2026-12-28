@@ -385,8 +385,22 @@ export function apply(ctx, inputConfig = {}) {
         ctx.logger?.warn?.(`dsh-slim: validated state could not be saved for ${session.id}: ${String(error)}`)
       })
     }
+    scheduleCatchup(ctl, { ignoreThrottle: true })
+  }
+
+  function scheduleCatchup(ctl, options) {
     queueMicrotask(() => {
-      if (!ctl.disposed) void maybeStartCatchup(ctl, { ignoreThrottle: true })
+      if (ctl.disposed) return
+      try {
+        const pending = maybeStartCatchup(ctl, options)
+        if (pending && typeof pending.catch === 'function') {
+          pending.catch((error) => {
+            ctx.logger?.warn?.(`dsh-slim: background catch-up failed for ${ctl.session?.id ?? '?'}: ${String(error)}`)
+          })
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-slim: background catch-up threw for ${ctl.session?.id ?? '?'}: ${String(error)}`)
+      }
     })
   }
 
@@ -487,7 +501,13 @@ export function apply(ctx, inputConfig = {}) {
     }
     if (event.type === 'sandbox/mode') {
       const ctl = bySession.get(session)
-      if (ctl && !ctl.disposed) syncShellTool(ctl)
+      if (ctl && !ctl.disposed) {
+        try {
+          syncShellTool(ctl)
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not sync shell tool for session ${session?.id ?? '?'}: ${String(error)}`)
+        }
+      }
       return
     }
     const ctl = bySession.get(session)
@@ -495,10 +515,12 @@ export function apply(ctx, inputConfig = {}) {
     const generation = session.surface.contentGeneration
     if (generation !== ctl.lastGeneration) {
       ctl.lastGeneration = generation
-      ctl.refresh()
-      queueMicrotask(() => {
-        if (!ctl.disposed) void maybeStartCatchup(ctl)
-      })
+      try {
+        ctl.refresh()
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-slim: could not refresh state for session ${session?.id ?? '?'}: ${String(error)}`)
+      }
+      scheduleCatchup(ctl)
     }
     if (event.type === 'model/selection') {
       ctl.worker.lastFailureAt = 0
@@ -507,7 +529,16 @@ export function apply(ctx, inputConfig = {}) {
       ctl.overflowTrial = null
     } else if (event.type === 'turn/end') {
       ctl.overflowRetries = 0
-      void enqueueTurnCompression(ctl, event.data.turn, event.seq)
+      try {
+        const pending = enqueueTurnCompression(ctl, event.data.turn, event.seq)
+        if (pending && typeof pending.catch === 'function') {
+          pending.catch((error) => {
+            ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
+          })
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
+      }
     }
   }, { global: true })
 

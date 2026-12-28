@@ -279,6 +279,7 @@ function createClientHarness(rpcImpl, { mockRulerRect = null, mockTickCells = nu
     calls,
     timers,
     instances,
+    bundle,
     commandDecorator,
     renderOnce,
     flushEffects,
@@ -774,23 +775,29 @@ test('Issue 7: CSS focus-visible fallback typo is fixed and minimized background
   assert.equal(ov.tree, null)
   assert.match(textOf(dock.tree), /主动压缩中/)
 
-  // Now fail background progress poll
+  // Now fail background progress poll repeatedly -> retries without cancel/discard, then surfaces error on dock
   failProgress = true
-  await h.fireAllTimers()
-  ov = await h.settle('ov', Overlay, p)
+  for (let i = 0; i < 4; i += 1) {
+    await h.fireAllTimers()
+    ov = await h.settle('ov', Overlay, p)
+  }
   dock = await h.settle('dock', Dock, p)
   assert.equal(ov.tree, null, 'modal should not abruptly pop open over user input')
-  assert.match(textOf(dock.tree), /主动压缩失败：后台生成超时/, 'dock pill must surface background failure instead of swallowing it')
-  assert.ok(h.calls.some(c => c.method === 'compactCancel' && c.payload?.previewId === 'pv-bg'), 'background poll error must cancel backend task')
-  assert.ok(h.calls.some(c => c.method === 'compactDiscard' && c.payload?.previewId === 'pv-bg'), 'background poll error must discard backend preview')
+  assert.match(textOf(dock.tree), /进度同步中断：后台生成超时/, 'dock pill must surface background poll error instead of swallowing it')
+  assert.equal(h.calls.some(c => c.method === 'compactCancel' || c.method === 'compactDiscard'), false, 'transient background poll error must not destroy backend preview')
 
-  // Clicking "查看" reopens modal preserving the error message
+  // Clicking "查看" reopens modal preserving the error message and keeping previewId for retry
   collectNodes(dock.tree).find(n => n.tag === 'button' && textOf(n) === '查看').props.onClick()
   ov = await h.settle('ov', Overlay, p)
   modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
   assert.match(textOf(modal.tree), /后台生成超时/)
 
-  // Closing via 暂时收起 / 取消? When in select phase, discard clears error
+  // Cancelling generation cleans up the backend task
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '取消生成').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  assert.ok(h.calls.some(c => c.method === 'compactCancel' && c.payload?.previewId === 'pv-bg'), 'explicit cancel must cancel backend task')
+  assert.ok(h.calls.some(c => c.method === 'compactDiscard' && c.payload?.previewId === 'pv-bg'), 'explicit cancel must discard backend preview')
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
   collectNodes(modal.tree).find(n => n.tag === 'button' && n.props?.['aria-label'] === '关闭').props.onClick()
   ov = await h.settle('ov', Overlay, p)
   dock = await h.settle('dock', Dock, p)
@@ -923,4 +930,152 @@ test('issue #14: inspect retry, background cancel/discard, compression load erro
   dismissBtn.props.onClick()
   await h.settle('notice', Notice, { sessionId: 'sess-14', useSession: () => false, useProjection: () => 'slim' })
   assert.ok(storeMap.has('slim:dismissed:sess-14'))
+})
+
+test('issue #15: generating poll retries transient errors without cancel/discard, surfaces dock+modal retry on exhaustion, and exits cleanly on PREVIEW_NOT_FOUND', async () => {
+  // Part A: transient errors retry 3 times without cancel/discard, exhaust into pollError on dock + modal, manual retry recovers same previewId.
+  let progressMode = 'error'
+  let progressCalls = 0
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        items: [{ id: 'turn:10', kind: 'turn', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '#1', estimatedMainTokens: 100, preview: 'hi', coveredByMemory: false, deferred: false }],
+      })
+    }
+    if (method === 'compactGenerate') {
+      return ok({ previewId: 'pv-retry', status: 'running', completedCount: 0, totalCount: 1, succeededCount: 0, failedCount: 0, groups: [] })
+    }
+    if (method === 'compactProgress') {
+      progressCalls += 1
+      if (progressMode === 'error') {
+        return { ok: false, error: { code: 'RPC_TIMEOUT', message: 'temporary timeout' } }
+      }
+      if (progressMode === 'throw') {
+        throw new Error('network blip')
+      }
+      if (progressMode === 'not-found') {
+        return { ok: false, error: { code: 'PREVIEW_NOT_FOUND', message: 'preview gone' } }
+      }
+      return ok({
+        previewId: 'pv-retry',
+        status: 'ready',
+        completedCount: 1,
+        totalCount: 1,
+        succeededCount: 1,
+        failedCount: 0,
+        groups: [{ id: 'g1', label: '1', status: 'success', stale: false, defaultChecked: true, beforeTokens: 100, afterTokens: 40, savedTokens: 60, savedPercent: 60, beforeContent: 'B', afterContent: 'A' }],
+      })
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const Dock = h.slots.get('slim-compact-dock')
+  const p = { sessionId: 'sess-15', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-15' })
+  let ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const selectAll = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选')
+  selectAll.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const startBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩')
+  startBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  // Minimize to dock while generating
+  const minBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '暂时收起')
+  minBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  let dock = await h.settle('dock', Dock, p)
+
+  // Initial poll + 3 retries = 4 failures -> pollError exhausted, zero cancel/discard calls
+  for (let i = 0; i < 4; i += 1) {
+    if (i === 2) progressMode = 'throw'
+    await h.fireNextTimer('ov', Overlay, p)
+  }
+  assert.equal(progressCalls, 4)
+  assert.equal(h.calls.some(c => c.method === 'compactCancel' || c.method === 'compactDiscard'), false, 'transient errors must NOT cancel or discard preview')
+  dock = await h.settle('dock', Dock, p)
+  assert.match(textOf(dock.tree), /进度同步中断/)
+
+  // Reopen from dock -> error banner with Retry button visible; clicking Retry polls same previewId and reaches preview
+  const viewBtn = collectNodes(dock.tree).find(n => n.tag === 'button' && textOf(n) === '查看')
+  viewBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.match(textOf(modal.tree), /后台任务可能仍在运行/)
+  progressMode = 'ready'
+  const retryBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '重试')
+  assert.ok(retryBtn, 'poll error must expose Retry button')
+  retryBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  await h.fireNextTimer('ov', Overlay, p)
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.match(textOf(modal.tree), /替换已勾选内容/)
+  assert.ok(h.calls.filter(c => c.method === 'compactProgress').every(c => c.payload?.previewId === 'pv-retry'))
+
+  // Part B: PREVIEW_NOT_FOUND transitions back to select without calling cancel/discard
+  progressMode = 'not-found'
+  const h2 = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({ hasMemory: false, memoryEstimatedTokens: 0, items: [{ id: 'turn:1', kind: 'turn', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '#1', estimatedMainTokens: 50, preview: 'hi', coveredByMemory: false, deferred: false }] })
+    }
+    if (method === 'compactGenerate') {
+      return ok({ previewId: 'pv-gone', status: 'running', completedCount: 0, totalCount: 1, succeededCount: 0, failedCount: 0, groups: [] })
+    }
+    if (method === 'compactProgress') {
+      return { ok: false, error: { code: 'PREVIEW_NOT_FOUND', message: 'preview gone' } }
+    }
+    return ok(true)
+  })
+  const Overlay2 = h2.slots.get('slim-compact-dialog')
+  const p2 = { sessionId: 'sess-15b', useProjection: () => 'slim' }
+  await h2.settle('ov', Overlay2, p2)
+  h2.commandDecorator.ui.run({ sessionId: 'sess-15b' })
+  let ov2 = await h2.settle('ov', Overlay2, p2)
+  let modal2 = await h2.settle('modal', ov2.tree.tag, ov2.tree.props)
+  collectNodes(modal2.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov2 = await h2.settle('ov', Overlay2, p2)
+  modal2 = await h2.settle('modal', ov2.tree.tag, ov2.tree.props)
+  collectNodes(modal2.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩').props.onClick()
+  ov2 = await h2.settle('ov', Overlay2, p2)
+  await h2.fireNextTimer('ov', Overlay2, p2)
+  ov2 = await h2.settle('ov', Overlay2, p2)
+  modal2 = await h2.settle('modal', ov2.tree.tag, ov2.tree.props)
+  assert.match(textOf(modal2.tree), /开始压缩/)
+  assert.equal(h2.calls.some(c => c.method === 'compactCancel' || c.method === 'compactDiscard'), false)
+})
+
+test('issue #16: ruler tasks track itemIds and remap safely or drop when items shift/collapse on reload', async () => {
+  const h = createClientHarness(async () => ok(true))
+  const { toggleSingleTick, applyDragRange, remapTasksToItems } = h.bundle.factory(() => ({}))._testing
+  const plain = value => JSON.parse(JSON.stringify(value))
+  const initialItems = [
+    { id: 't1' }, { id: 't2' }, { id: 't3' }, { id: 't4' },
+  ]
+  let tasks = toggleSingleTick([], 1, initialItems)
+  assert.deepEqual(plain(tasks[0].itemIds), ['t2'])
+  tasks = applyDragRange(tasks, 2, 3, { items: initialItems })
+  assert.deepEqual(plain(tasks.map(t => t.itemIds)), [['t2'], ['t3', 't4']])
+
+  // After a summary replaces t1 (or new turn inserted at front), indices shift cleanly by itemIds.
+  const shifted = [{ id: 'sum0' }, { id: 't1' }, { id: 't2' }, { id: 't3' }, { id: 't4' }, { id: 't5' }]
+  const remapped = remapTasksToItems(tasks, shifted)
+  assert.equal(remapped.droppedCount, 0)
+  assert.deepEqual(plain(remapped.tasks.map(t => ({ startIdx: t.startIdx, endIdx: t.endIdx, itemIds: t.itemIds }))), [
+    { startIdx: 2, endIdx: 2, itemIds: ['t2'] },
+    { startIdx: 3, endIdx: 4, itemIds: ['t3', 't4'] },
+  ])
+
+  // If t3 was folded into a summary, task ['t3','t4'] is dropped cleanly while ['t2'] survives.
+  const collapsed = [{ id: 't1' }, { id: 't2' }, { id: 'sum34' }, { id: 't5' }]
+  const afterCollapse = remapTasksToItems(tasks, collapsed)
+  assert.equal(afterCollapse.droppedCount, 1)
+  assert.deepEqual(plain(afterCollapse.tasks.map(t => ({ startIdx: t.startIdx, endIdx: t.endIdx, itemIds: t.itemIds }))), [
+    { startIdx: 1, endIdx: 1, itemIds: ['t2'] },
+  ])
 })

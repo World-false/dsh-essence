@@ -1222,3 +1222,43 @@ test('issue #8: attachAgent rolls back request view wrapper on midway throw', ()
   assert.equal(unregisterCalled, true, 'live history registration must be rolled back')
   assert.equal(session.deriveMessages, originalDerive, 'request view wrapper must be restored on failure')
 })
+
+test('resumeAutoCompressionAfterActive cancels queued history rows dropped in else branch', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-slim-resume-cancel-'))
+  t.after(() => { rmSync(dir, { recursive: true, force: true }) })
+  const { getCompactionPreview } = await import('../src/compression.js')
+  const session = makeSimpleSession([{ turn: 1, user: 'hello', assistant: 'world' }], 'resume-cancel-s')
+  session.requestHeader = () => ({ config: { provider: 'fake', model: 'fake-1' } })
+  const { ctl } = makeTestCtl(session, dir, { compressionDelayTurns: 1 })
+  const cancelled = []
+  ctl.ctx = {
+    llm: {
+      resolveModelInfo: async () => ({ context: { contextWindow: 128000 } }),
+      async *stream() { yield { type: 'text-delta', text: 'SUMMARY' }; yield { type: 'finish', finishReason: 'stop' } },
+    },
+    get() { return undefined },
+  }
+  ctl.history = {
+    queue() {},
+    beginAttempt() {},
+    finish() {},
+    fail() {},
+    reconcile() {},
+    restorePreviousFailure() {},
+    cancel(turn, seq, msg) { cancelled.push({ turn, seq, msg }) },
+  }
+  // Seed a stale queued item; with compressionDelayTurns=1 covering turn 1, oldest is null so else branch drops & cancels it.
+  const endSeq = ctl.view().transcript.closedRounds[0].endSeq
+  const ruler = inspectCompactionRuler(ctl)
+  ctl.worker.queue.push({ targetTurn: 1, targetSeq: endSeq, throughSeq: endSeq, reason: 'turn' })
+  // startCompactionPreview runs resumeAutoCompressionAfterActive in .finally()
+  const started = startCompactionPreview(ctl, { groups: [{ id: 'g1', itemIds: [ruler.items[0].id] }] })
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    const prog = getCompactionPreview(ctl, started.previewId)
+    if (prog && prog.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(ctl.worker.queue.length, 0)
+  assert.ok(cancelled.some(c => c.turn === 1 && c.seq === endSeq && /无需重复压缩|覆盖/.test(c.msg)), `expected cancel for dropped queue item, got ${JSON.stringify(cancelled)}`)
+})

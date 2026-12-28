@@ -484,6 +484,7 @@ window.__ModuleLoader__.load({
       'record.inputTokensLabel': '输入 token',
       'record.outputTokensLabel': '输出 token',
       'record.cacheReadTokensLabel': '缓存读取 token',
+      'record.reasoningEffortLabel': '思考努力程度',
       'record.updatedLabel': '最近更新',
       'record.finishedLabel': '完成时间',
       'record.errorLabel': '失败原因',
@@ -536,12 +537,24 @@ window.__ModuleLoader__.load({
       'settings.presetLastVisibleHint': '至少保留一个显示中的预设。',
       'settings.presetHiddenDefaultWarning': '未手动选择预设的新会话仍会使用当前默认预设「{name}」，且它也会从系统「设置 → Agent 预设」列表中隐藏；如需切换默认预设，请先打开目标预设再到系统预设设置中切换。',
       'settings.presetsHint': '关闭某个预设后仅在新建会话的预设列表中隐藏它，已创建的旧会话不受影响（记忆、历史回查与压缩页仍正常使用）。若当前软件默认预设被隐藏，未指定预设的新建会话仍会使用它，请在软件预设设置中另选默认预设。若当前已打开空白会话的预设列表未刷新，请新建会话或重启软件。',
-      'settings.compressionTitle': '自动压缩策略',
+      'settings.compressionTitle': '压缩策略',
       'settings.modeLabel': '记忆压缩模式',
       'settings.modeTools': '工具编辑（默认）',
       'settings.modeText': '直接输出（旧版）',
       'settings.modeDesc': '工具编辑：通过内存编辑工具只改动记忆变化的部分，减少重复输出；直接输出：每次让模型一次性输出整份新记忆。两者只影响自动压缩。',
       'settings.modeNote': '全局即时生效，切换后下一次自动压缩立即使用新模式，无需重开会话；手动 /compact 不受影响。',
+      'settings.reasoningLabel': '压缩思考努力程度',
+      'settings.reasoningDesc': '控制压缩请求发给模型的思考档位，同时作用于自动压缩和主动 /compact。不同模型支持的档位不同；若当前压缩模型不支持所选档位，会自动就近匹配其支持的思考档位，非推理模型会忽略该项，不会导致压缩失败。',
+      'settings.reasoningNote': '全局即时生效，下一次自动压缩或主动 /compact 立即按新设置执行，无需重开会话。',
+      'settings.reasoningDefault': '模型默认',
+      'settings.reasoningFollow': '跟随当前会话',
+      'settings.reasoningOff': '关闭（off）',
+      'settings.reasoningMinimal': '极低（minimal）',
+      'settings.reasoningLow': '低（low）',
+      'settings.reasoningMedium': '中（medium）',
+      'settings.reasoningHigh': '高（high）',
+      'settings.reasoningXhigh': '极高（xhigh）',
+      'settings.reasoningMax': '最大（max）',
       'settings.delayLabel': '自动压缩延迟轮数',
       'settings.delayDesc': '按压缩单位保留最近指定组数的完整工具记录。一组从上次正常结束到下一次正常结束；中途报错、停止或中断的轮次会与后续正常结束轮一起压缩。填 0 表示正常结束后立即压缩。',
       'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。',
@@ -679,9 +692,12 @@ window.__ModuleLoader__.load({
       'compact.commitSelected': '替换已勾选内容',
       'compact.startError': '启动主动压缩失败',
       'compact.progressError': '读取压缩进度失败',
+      'compact.pollError': '读取压缩进度失败（后台任务可能仍在运行）：{message}',
+      'compact.selectionAdjusted': '对话历史已更新，已自动移除 {count} 个无法对应的选区',
       'compact.commitError': '替换失败，请重试',
       'compact.dockRunning': '主动压缩中 {completed}/{total}',
       'compact.dockStarting': '主动压缩启动中…',
+      'compact.dockPollError': '进度同步中断：{error}',
       'compact.dockError': '主动压缩失败：{error}',
       'compact.dockReady': '预览待确认 · {count} 项可用',
       'compact.dockViewProgress': '查看进度',
@@ -813,6 +829,7 @@ window.__ModuleLoader__.load({
       'record.inputTokensLabel': 'Input tokens',
       'record.outputTokensLabel': 'Output tokens',
       'record.cacheReadTokensLabel': 'Cache read tokens',
+      'record.reasoningEffortLabel': 'Reasoning effort',
       'record.updatedLabel': 'Last updated',
       'record.finishedLabel': 'Finished',
       'record.errorLabel': 'Failure reason',
@@ -865,12 +882,24 @@ window.__ModuleLoader__.load({
       'settings.presetLastVisibleHint': 'Keep at least one visible preset.',
       'settings.presetHiddenDefaultWarning': 'New sessions created without choosing a preset will still use the current default preset "{name}", and it will also be hidden from Settings → Agent Presets. To switch the default preset, show the target preset first and change it in system preset settings.',
       'settings.presetsHint': 'Turning off a preset only hides it from the new-session preset list. Existing sessions continue to work normally (memory, history lookup, and the Compression tab are unaffected). If your current default preset is hidden, new sessions created without choosing a preset will keep using it—select another default preset in app preset settings. Open a new session or restart if an already-open blank session picker has not refreshed.',
-      'settings.compressionTitle': 'Automatic compression',
+      'settings.compressionTitle': 'Compression',
       'settings.modeLabel': 'Memory compression mode',
       'settings.modeTools': 'Tool editing (default)',
       'settings.modeText': 'Direct output (legacy)',
       'settings.modeDesc': 'Tool editing: update only changed parts of memory through in-memory edit tools to cut repeated output. Direct output: have the model rewrite the entire memory text each time. Applies to automatic compression only.',
       'settings.modeNote': 'Global and applied immediately: the next automatic compression uses the new mode without reopening sessions. Manual /compact is unaffected.',
+      'settings.reasoningLabel': 'Compression reasoning effort',
+      'settings.reasoningDesc': 'Controls the reasoning effort sent to the compression model for both automatic compression and active /compact. Supported levels vary by model: unsupported levels automatically match the closest supported thinking level, and non-reasoning models ignore this setting without failing compression.',
+      'settings.reasoningNote': 'Global and applied immediately: the next automatic compression or active /compact uses the new setting without reopening sessions.',
+      'settings.reasoningDefault': 'Model default',
+      'settings.reasoningFollow': 'Follow current session',
+      'settings.reasoningOff': 'Off',
+      'settings.reasoningMinimal': 'Minimal',
+      'settings.reasoningLow': 'Low',
+      'settings.reasoningMedium': 'Medium',
+      'settings.reasoningHigh': 'High',
+      'settings.reasoningXhigh': 'Extra high (xhigh)',
+      'settings.reasoningMax': 'Max',
       'settings.delayLabel': 'Automatic compression delay (turns)',
       'settings.delayDesc': 'Keep full tool traces for this many recent compression units. A unit runs from the previous normal completion to the next normal completion, so failed, stopped or interrupted turns are compressed with the following normal turn. Use 0 to compress right after normal completion.',
       'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected.',
@@ -1008,9 +1037,12 @@ window.__ModuleLoader__.load({
       'compact.commitSelected': 'Replace checked',
       'compact.startError': 'Failed to start active compaction',
       'compact.progressError': 'Failed to load compaction progress',
+      'compact.pollError': 'Failed to read progress (the background job may still be running): {message}',
+      'compact.selectionAdjusted': 'History updated; removed {count} selection(s) that no longer match',
       'compact.commitError': 'Replacement failed, please retry',
       'compact.dockRunning': 'Compacting {completed}/{total}',
       'compact.dockStarting': 'Starting compaction…',
+      'compact.dockPollError': 'Progress sync paused: {error}',
       'compact.dockError': 'Compaction failed: {error}',
       'compact.dockReady': 'Preview ready · {count} available',
       'compact.dockViewProgress': 'Progress',
@@ -1075,24 +1107,93 @@ window.__ModuleLoader__.load({
       return 'task-' + (nextTaskSeq++)
     }
 
-    function toggleSingleTick(tasks, idx) {
+    function itemIdsForRange(items, startIdx, endIdx) {
+      if (!Array.isArray(items)) return undefined
+      const slice = items.slice(startIdx, endIdx + 1)
+      if (slice.length !== endIdx - startIdx + 1 || slice.some(it => it?.id == null)) return undefined
+      return slice.map(it => it.id)
+    }
+
+    function toggleSingleTick(tasks, idx, items = null) {
       const hit = tasks.some(t => idx >= t.startIdx && idx <= t.endIdx)
       if (hit) {
         return tasks.filter(t => idx < t.startIdx || idx > t.endIdx)
       }
-      return [...tasks, { id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click' }]
+      const itemIds = itemIdsForRange(items, idx, idx)
+      return [...tasks, { id: newTaskId(), startIdx: idx, endIdx: idx, kind: 'click', ...(itemIds ? { itemIds } : {}) }]
         .sort((a, b) => a.startIdx - b.startIdx)
     }
 
     function applyDragRange(tasks, fromIdx, toIdx, options = null) {
       const lo = Math.min(fromIdx, toIdx)
       const hi = Math.max(fromIdx, toIdx)
-      if (lo === hi) return toggleSingleTick(tasks, lo)
+      if (lo === hi) return toggleSingleTick(tasks, lo, options?.items ?? null)
       const kept = tasks.filter(t => t.endIdx < lo || t.startIdx > hi)
       const id = options?.previewId || newTaskId()
-      return [...kept, { id, startIdx: lo, endIdx: hi, kind: 'drag' }]
+      const itemIds = itemIdsForRange(options?.items, lo, hi)
+      return [...kept, { id, startIdx: lo, endIdx: hi, kind: 'drag', ...(itemIds ? { itemIds } : {}) }]
         .sort((a, b) => a.startIdx - b.startIdx)
     }
+
+    function remapTasksToItems(tasks, items) {
+      if (!Array.isArray(tasks) || tasks.length === 0) return { tasks: [], droppedCount: 0 }
+      if (!Array.isArray(items) || items.length === 0) return { tasks: [], droppedCount: tasks.length }
+      const indexById = new Map()
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i]?.id != null) indexById.set(items[i].id, i)
+      }
+      const mapped = []
+      let droppedCount = 0
+      for (const task of tasks) {
+        if (!Array.isArray(task?.itemIds) || task.itemIds.length === 0) {
+          droppedCount += 1
+          continue
+        }
+        const indices = []
+        let valid = true
+        for (const id of task.itemIds) {
+          const idx = indexById.get(id)
+          if (idx === undefined) {
+            valid = false
+            break
+          }
+          indices.push(idx)
+        }
+        if (!valid) {
+          droppedCount += 1
+          continue
+        }
+        const startIdx = indices[0]
+        const endIdx = indices[indices.length - 1]
+        let contiguous = endIdx - startIdx + 1 === indices.length
+        if (contiguous) {
+          for (let i = 0; i < indices.length; i += 1) {
+            if (indices[i] !== startIdx + i) {
+              contiguous = false
+              break
+            }
+          }
+        }
+        if (!contiguous) {
+          droppedCount += 1
+          continue
+        }
+        const coversAll = startIdx === 0 && endIdx === items.length - 1
+        const kind = task.kind === 'all' && !coversAll ? 'drag' : task.kind
+        mapped.push({ ...task, startIdx, endIdx, kind, itemIds: [...task.itemIds] })
+      }
+      mapped.sort((a, b) => a.startIdx - b.startIdx)
+      return { tasks: mapped, droppedCount }
+    }
+
+    function isPreviewGone(res) {
+      const code = res?.error?.code
+      const msg = String(res?.error?.message || '')
+      return code === 'PREVIEW_NOT_FOUND' || msg.includes('过期') || /not\s*found/i.test(msg)
+    }
+
+    const POLL_MAX_RETRIES = 3
+    const POLL_RETRY_BASE_MS = 600
 
     const DRAG_MOVE_THRESHOLD_PX = 6
 
@@ -1114,22 +1215,22 @@ window.__ModuleLoader__.load({
       return { ...dragState, currentIdx: idx, hasDragged: true }
     }
 
-    function previewDragTasks(baseTasks, dragState) {
+    function previewDragTasks(baseTasks, dragState, items = null) {
       if (!dragState || !dragState.hasDragged || dragState.anchorIdx === dragState.currentIdx) {
         return baseTasks
       }
-      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { previewId: '__drag_preview__' })
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { previewId: '__drag_preview__', items })
     }
 
-    function commitDragInteraction(baseTasks, dragState) {
+    function commitDragInteraction(baseTasks, dragState, items = null) {
       if (!dragState) return baseTasks
       if (!dragState.hasDragged) {
-        return toggleSingleTick(baseTasks, dragState.anchorIdx)
+        return toggleSingleTick(baseTasks, dragState.anchorIdx, items)
       }
       if (dragState.anchorIdx === dragState.currentIdx) {
         return baseTasks
       }
-      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx)
+      return applyDragRange(baseTasks, dragState.anchorIdx, dragState.currentIdx, { items })
     }
 
     function formatRange(startTurn, endTurn, t) {
@@ -1433,6 +1534,8 @@ window.__ModuleLoader__.load({
           expandedIds: new Set(),
           refreshingPreview: false,
           error: null,
+          pollError: null,
+          pollNonce: 0,
           commitError: null,
         }
       }
@@ -1573,7 +1676,7 @@ window.__ModuleLoader__.load({
       function CompactDialogModal({ sessionId, compactState }) {
         const {
           open, phase, commitStatus, tasks, previewId, preview,
-          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, commitError,
+          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, pollError, commitError,
         } = compactState
         const [loading, setLoading] = React.useState(() => Boolean(open && sessionId && phase === 'select'))
         const [inspectNonce, setInspectNonce] = React.useState(0)
@@ -1637,9 +1740,22 @@ window.__ModuleLoader__.load({
               const res = await ctx.connection.rpc.call('/dsh-slim', 'compactInspect', { sessionId }, controller.signal)
               if (!active || controller.signal.aborted) return
               if (!res?.ok) throw new Error(res?.error?.message || t('compact.inspectError'))
-              setCompactState(sessionId, prev => prev.error ? { ...prev, error: null } : prev)
+              const nextItems = res.value?.items ?? []
+              setCompactState(sessionId, prev => {
+                const remapped = remapTasksToItems(prev.tasks, nextItems)
+                const nextError = remapped.droppedCount > 0
+                  ? t('compact.selectionAdjusted', { count: remapped.droppedCount })
+                  : null
+                const sameTasks = remapped.tasks.length === prev.tasks.length
+                  && remapped.tasks.every((task, i) => {
+                    const old = prev.tasks[i]
+                    return old && task.id === old.id && task.startIdx === old.startIdx && task.endIdx === old.endIdx && task.kind === old.kind
+                  })
+                if (sameTasks && prev.error === nextError) return prev
+                return { ...prev, tasks: remapped.tasks, error: nextError }
+              })
               setRuler(res.value)
-              setDense((res.value?.items?.length ?? 0) > 20)
+              setDense(nextItems.length > 20)
             } catch (err) {
               if (active && !controller.signal.aborted) {
                 setCompactState(sessionId, prev => ({ ...prev, error: errorText(err) }))
@@ -1808,7 +1924,7 @@ window.__ModuleLoader__.load({
             const ds = dragStateRef.current
             dragPointerXRef.current = null
             if (ds) {
-              setTasks(() => commitDragInteraction(ds.baseTasks, ds))
+              setTasks(() => commitDragInteraction(ds.baseTasks, ds, ruler?.items ?? null))
             }
             updateDragState(null)
           }
@@ -1830,7 +1946,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('pointerup', finishDrag)
             window.removeEventListener('pointercancel', cancelDrag)
           }
-        }, [isDraggingActive, setTasks])
+        }, [isDraggingActive, setTasks, ruler])
 
         const handleMinimizeOrClose = React.useCallback(() => {
           if (commitPhase !== 'idle') return
@@ -1864,7 +1980,7 @@ window.__ModuleLoader__.load({
         const items = ruler?.items ?? []
 
         const isLiveDragRange = Boolean(dragState && dragState.hasDragged && dragState.currentIdx !== dragState.anchorIdx)
-        const displayTasks = previewDragTasks(dragState ? dragState.baseTasks : tasks, dragState)
+        const displayTasks = previewDragTasks(dragState ? dragState.baseTasks : tasks, dragState, items)
 
         // Build lookup from tick index -> { task, taskIndex, color }
         const tickAssignment = new Map()
@@ -1886,6 +2002,11 @@ window.__ModuleLoader__.load({
           const first = slice[0]
           const last = slice[slice.length - 1]
           if (!first || !last) return null
+          if (Array.isArray(task.itemIds) && task.itemIds.length > 0) {
+            if (slice.length !== task.itemIds.length || slice.some((it, i) => it?.id !== task.itemIds[i])) {
+              return null
+            }
+          }
           const rangeLabel = formatRange(first.startTurn, last.endTurn, t)
           const isAll = task.kind === 'all' || (task.startIdx === 0 && task.endIdx === items.length - 1)
           let typeLabel = t('compact.typeMerge')
@@ -1923,6 +2044,7 @@ window.__ModuleLoader__.load({
             launchSeq: mySeq,
             commitStatus: 'idle',
             error: null,
+            pollError: null,
             commitError: null,
             phase: 'generating',
             previewId: null,
@@ -2007,6 +2129,7 @@ window.__ModuleLoader__.load({
             previewId: null,
             preview: null,
             error: null,
+            pollError: null,
           }))
           if (pid) {
             void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
@@ -2163,7 +2286,7 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-sm',
-                    onClick: () => setTasks([{ id: newTaskId(), startIdx: 0, endIdx: items.length - 1, kind: 'all' }]),
+                    onClick: () => setTasks([{ id: newTaskId(), startIdx: 0, endIdx: items.length - 1, kind: 'all', itemIds: items.map(it => it.id) }]),
                   }, t('compact.selectAll')),
                   h('button', {
                     type: 'button',
@@ -2342,6 +2465,19 @@ window.__ModuleLoader__.load({
                   : null,
               ),
             )
+            : null,
+
+          phase === 'generating' && pollError
+            ? h('div', { className: 'slim-cv-error', role: 'alert', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+                h('span', null, t('compact.pollError', { message: pollError })),
+                h('button', {
+                  type: 'button',
+                  className: 'slim-cm-btn slim-cm-btn-sm',
+                  onClick: () => setCompactState(sessionId, prev => prev.phase === 'generating' && prev.previewId
+                    ? { ...prev, pollError: null, pollNonce: (prev.pollNonce ?? 0) + 1 }
+                    : prev),
+                }, t('compact.retry')),
+              )
             : null,
 
           phase === 'generating' && !preview
@@ -2722,6 +2858,20 @@ window.__ModuleLoader__.load({
           const pid = compactState.previewId
           let stopped = false
           let timer = null
+          let failures = 0
+
+          function handleTransientFailure(message) {
+            if (stopped) return
+            failures += 1
+            if (failures <= POLL_MAX_RETRIES) {
+              const delay = POLL_RETRY_BASE_MS * Math.pow(2, failures - 1)
+              timer = setTimeout(poll, delay)
+              return
+            }
+            setCompactState(sessionId, prev => prev.previewId === pid
+              ? { ...prev, pollError: message }
+              : prev)
+          }
 
           async function poll() {
             try {
@@ -2731,21 +2881,21 @@ window.__ModuleLoader__.load({
               })
               if (stopped) return
               if (!pr?.ok) {
-                const code = pr?.error?.code
-                if (code !== 'PREVIEW_NOT_FOUND') {
-                  void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
-                  void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
+                if (isPreviewGone(pr)) {
+                  setCompactState(sessionId, prev => prev.previewId === pid
+                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, pollError: null, error: pr?.error?.message || t('compact.previewExpired') }
+                    : prev)
+                  return
                 }
-                setCompactState(sessionId, prev => prev.previewId === pid
-                  ? { ...prev, phase: 'select', previewId: null, preview: null, error: pr?.error?.message || t('compact.progressError') }
-                  : prev)
+                handleTransientFailure(pr?.error?.message || t('compact.progressError'))
                 return
               }
+              failures = 0
               const snapshot = pr.value
               if (snapshot.status !== 'running') {
                 if (snapshot.status === 'cancelled') {
                   setCompactState(sessionId, prev => prev.previewId === pid
-                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null }
+                    ? { ...prev, phase: 'select', minimized: false, previewId: null, preview: null, pollError: null }
                     : prev)
                 } else {
                   setCompactState(sessionId, prev => prev.previewId === pid
@@ -2753,6 +2903,7 @@ window.__ModuleLoader__.load({
                         ...prev,
                         phase: 'preview',
                         preview: snapshot,
+                        pollError: null,
                         refreshingPreview: false,
                         checkedIds: syncCheckedFromPreview(prev.checkedIds, prev.userToggledIds, snapshot),
                         expandedIds: pruneExpandedFromPreview(prev.expandedIds, snapshot),
@@ -2761,14 +2912,10 @@ window.__ModuleLoader__.load({
                 }
                 return
               }
-              setCompactState(sessionId, prev => prev.previewId === pid ? { ...prev, preview: snapshot } : prev)
+              setCompactState(sessionId, prev => prev.previewId === pid ? { ...prev, preview: snapshot, pollError: null } : prev)
             } catch (err) {
               if (!stopped) {
-                void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: pid }).catch(() => {})
-                void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: pid }).catch(() => {})
-                setCompactState(sessionId, prev => prev.previewId === pid
-                  ? { ...prev, phase: 'select', previewId: null, preview: null, error: errorText(err) }
-                  : prev)
+                handleTransientFailure(errorText(err) || t('compact.progressError'))
               }
               return
             }
@@ -2780,7 +2927,7 @@ window.__ModuleLoader__.load({
             stopped = true
             if (timer) clearTimeout(timer)
           }
-        }, [sessionId, compactState.phase, compactState.previewId])
+        }, [sessionId, compactState.phase, compactState.previewId, compactState.pollNonce])
 
         if (!compactState.open || !isSlimPreset(preset)) return null
         return h(CompactDialogModal, { key: sessionId, sessionId, compactState })
@@ -2792,7 +2939,8 @@ window.__ModuleLoader__.load({
         if (!isSlimPreset(preset)) return null
         if (compactState.open || !compactState.minimized) return null
         const isGenerating = compactState.phase === 'generating'
-        const isError = !isGenerating && compactState.phase === 'select' && Boolean(compactState.error)
+        const isPollError = isGenerating && Boolean(compactState.pollError)
+        const isError = isPollError || (!isGenerating && compactState.phase === 'select' && Boolean(compactState.error))
         if (!isGenerating && !isError && !(compactState.phase === 'preview' && compactState.previewId)) return null
 
         const preview = compactState.preview
@@ -2802,20 +2950,22 @@ window.__ModuleLoader__.load({
         const dockPct = Math.round((completed / total) * 100)
         const groups = preview?.groups ?? []
         const hasIssues = isError || (!isGenerating && groups.some(g => g.stale || g.status === 'failed'))
-        const pillTone = isGenerating ? 'running' : hasIssues ? 'warn' : 'ready'
-        const label = isGenerating
-          ? (preview ? t('compact.dockRunning', { completed, total }) : t('compact.dockStarting'))
-          : isError
-            ? t('compact.dockError', { error: compactState.error })
-            : t('compact.dockReady', { count: preview?.succeededCount ?? 0 })
+        const pillTone = isPollError ? 'warn' : isGenerating ? 'running' : hasIssues ? 'warn' : 'ready'
+        const label = isPollError
+          ? t('compact.dockPollError', { error: compactState.pollError })
+          : isGenerating
+            ? (preview ? t('compact.dockRunning', { completed, total }) : t('compact.dockStarting'))
+            : isError
+              ? t('compact.dockError', { error: compactState.error })
+              : t('compact.dockReady', { count: preview?.succeededCount ?? 0 })
 
         return h('span', { className: 'slim-cm-dock-pill', 'data-tone': pillTone, role: isError ? 'alert' : 'status', title: label },
           h('style', null, COMPACT_DOCK_STYLES),
-          isGenerating
+          isGenerating && !isPollError
             ? h('span', { className: 'slim-cm-dock-spinner', 'aria-hidden': 'true' })
             : h('span', { className: 'slim-cm-dock-dot', 'data-tone': hasIssues ? 'warn' : 'ready', 'aria-hidden': 'true' }),
           h('span', { className: 'slim-cm-dock-text' }, label),
-          isGenerating
+          isGenerating && !isPollError
             ? h('span', { className: 'slim-cm-dock-bar', 'aria-hidden': 'true' },
                 h('span', {
                   className: 'slim-cm-dock-bar-fill',
@@ -2828,7 +2978,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'slim-cm-dock-btn',
             onClick: () => openCompactDialog(sessionId),
-          }, isGenerating ? t('compact.dockViewProgress') : isError ? t('compact.dockView') : t('compact.dockResume')),
+          }, isPollError ? t('compact.dockView') : isGenerating ? t('compact.dockViewProgress') : isError ? t('compact.dockView') : t('compact.dockResume')),
           h('button', {
             type: 'button',
             className: 'slim-cm-dock-btn slim-cm-dock-btn-ghost',
@@ -3276,6 +3426,7 @@ window.__ModuleLoader__.load({
               record.inputTokens != null ? h(Detail, { label: t('record.inputTokensLabel'), value: formatNumber(record.inputTokens) }) : null,
               record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
               record.cacheReadTokens != null ? h(Detail, { label: t('record.cacheReadTokensLabel'), value: formatNumber(record.cacheReadTokens) }) : null,
+              record.reasoningEffort ? h(Detail, { label: t('record.reasoningEffortLabel'), value: record.reasoningEffort }) : null,
               h(Detail, { label: t('record.updatedLabel'), value: formatDateTime(record.updatedAt) }),
               h(Detail, { label: t('record.finishedLabel'), value: formatDateTime(record.finishedAt) }),
             ),
@@ -3803,6 +3954,19 @@ window.__ModuleLoader__.load({
         cordis: { labelKey: 'settings.presetBuiltinCordisLabel', descKey: 'settings.presetBuiltinCordisDesc' },
       }
 
+      const COMPRESSION_REASONING_EFFORT_OPTIONS = [
+        { value: 'default', labelKey: 'settings.reasoningDefault' },
+        { value: 'follow', labelKey: 'settings.reasoningFollow' },
+        { value: 'off', labelKey: 'settings.reasoningOff' },
+        { value: 'minimal', labelKey: 'settings.reasoningMinimal' },
+        { value: 'low', labelKey: 'settings.reasoningLow' },
+        { value: 'medium', labelKey: 'settings.reasoningMedium' },
+        { value: 'high', labelKey: 'settings.reasoningHigh' },
+        { value: 'xhigh', labelKey: 'settings.reasoningXhigh' },
+        { value: 'max', labelKey: 'settings.reasoningMax' },
+      ]
+      const VALID_COMPRESSION_REASONING_EFFORTS = new Set(COMPRESSION_REASONING_EFFORT_OPTIONS.map(item => item.value))
+
       function normalizeClientSettings(raw) {
         const value = raw && typeof raw === 'object' ? raw : {}
         const legacyPtc = value.enableSlimPtc !== false
@@ -3828,6 +3992,9 @@ window.__ModuleLoader__.load({
           hiddenPresetIds,
           compressionDelayTurns: value.compressionDelayTurns ?? 0,
           compressionMode: value.compressionMode === 'text' ? 'text' : 'tools',
+          compressionReasoningEffort: VALID_COMPRESSION_REASONING_EFFORTS.has(value.compressionReasoningEffort)
+            ? value.compressionReasoningEffort
+            : 'default',
           useGitBashInFullAccess: value.useGitBashInFullAccess === true,
         }
       }
@@ -3896,6 +4063,7 @@ window.__ModuleLoader__.load({
           hiddenPresetIds: [],
           compressionDelayTurns: 0,
           compressionMode: 'tools',
+          compressionReasoningEffort: 'default',
           useGitBashInFullAccess: false,
         })
         const [presets, setPresets] = React.useState(FALLBACK_PRESETS)
@@ -4092,6 +4260,26 @@ window.__ModuleLoader__.load({
               h('div', { className: 'slim-settings-row' },
                 h('div', { className: 'slim-settings-row-text' },
                   h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.reasoningLabel')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.reasoningDesc')),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.reasoningNote')),
+                ),
+                h('select', {
+                  className: 'slim-mode-select',
+                  disabled: busy,
+                  'aria-label': t('settings.reasoningLabel'),
+                  value: settings.compressionReasoningEffort,
+                  onChange: e => { if (e.target.value !== settings.compressionReasoningEffort) void saveSetting('compressionReasoningEffort', e.target.value) },
+                },
+                  ...COMPRESSION_REASONING_EFFORT_OPTIONS.map(option =>
+                    h('option', { key: option.value, value: option.value }, t(option.labelKey)),
+                  ),
+                ),
+              ),
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-head' },
                     h('div', { className: 'slim-settings-row-label' }, t('settings.delayLabel')),
                   ),
                   h('div', { className: 'slim-settings-row-desc' }, t('settings.delayDesc')),
@@ -4174,7 +4362,15 @@ window.__ModuleLoader__.load({
       name: 'dsh-slim-client',
       inject: ['locale', 'slots', 'connection'],
       apply,
-      _testing: { toggleSingleTick, applyDragRange, previewDragTasks, commitDragInteraction, advanceDragOnPointerEnter },
+      _testing: {
+        toggleSingleTick,
+        applyDragRange,
+        previewDragTasks,
+        commitDragInteraction,
+        advanceDragOnPointerEnter,
+        remapTasksToItems,
+        isPreviewGone,
+      },
     }
   },
 })
