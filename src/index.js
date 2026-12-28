@@ -491,54 +491,58 @@ export function apply(ctx, inputConfig = {}) {
   })
 
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'agent-preset/selected') {
-      try {
-        reconcileAgent(agentForSession(session))
-      } catch (error) {
-        ctx.logger?.warn?.(`dsh-slim: could not reconcile preset for session ${session?.id ?? '?'}: ${String(error)}`)
-      }
-      return
-    }
-    if (event.type === 'sandbox/mode') {
-      const ctl = bySession.get(session)
-      if (ctl && !ctl.disposed) {
+    try {
+      if (event.type === 'agent-preset/selected') {
         try {
-          syncShellTool(ctl)
+          reconcileAgent(agentForSession(session))
         } catch (error) {
-          ctx.logger?.warn?.(`dsh-slim: could not sync shell tool for session ${session?.id ?? '?'}: ${String(error)}`)
+          ctx.logger?.warn?.(`dsh-slim: could not reconcile preset for session ${session?.id ?? '?'}: ${String(error)}`)
+        }
+        return
+      }
+      if (event.type === 'sandbox/mode') {
+        const ctl = bySession.get(session)
+        if (ctl && !ctl.disposed) {
+          try {
+            syncShellTool(ctl)
+          } catch (error) {
+            ctx.logger?.warn?.(`dsh-slim: could not sync shell tool for session ${session?.id ?? '?'}: ${String(error)}`)
+          }
+        }
+        return
+      }
+      const ctl = bySession.get(session)
+      if (!ctl || ctl.disposed) return
+      const generation = session.surface.contentGeneration
+      if (generation !== ctl.lastGeneration) {
+        ctl.lastGeneration = generation
+        try {
+          ctl.refresh()
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not refresh state for session ${session?.id ?? '?'}: ${String(error)}`)
+        }
+        scheduleCatchup(ctl)
+      }
+      if (event.type === 'model/selection') {
+        ctl.worker.lastFailureAt = 0
+      } else if (event.type === 'assistant/message') {
+        ctl.overflowRetries = 0
+        ctl.overflowTrial = null
+      } else if (event.type === 'turn/end') {
+        ctl.overflowRetries = 0
+        try {
+          const pending = enqueueTurnCompression(ctl, event.data.turn, event.seq)
+          if (pending && typeof pending.catch === 'function') {
+            pending.catch((error) => {
+              ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
+            })
+          }
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
         }
       }
-      return
-    }
-    const ctl = bySession.get(session)
-    if (!ctl || ctl.disposed) return
-    const generation = session.surface.contentGeneration
-    if (generation !== ctl.lastGeneration) {
-      ctl.lastGeneration = generation
-      try {
-        ctl.refresh()
-      } catch (error) {
-        ctx.logger?.warn?.(`dsh-slim: could not refresh state for session ${session?.id ?? '?'}: ${String(error)}`)
-      }
-      scheduleCatchup(ctl)
-    }
-    if (event.type === 'model/selection') {
-      ctl.worker.lastFailureAt = 0
-    } else if (event.type === 'assistant/message') {
-      ctl.overflowRetries = 0
-      ctl.overflowTrial = null
-    } else if (event.type === 'turn/end') {
-      ctl.overflowRetries = 0
-      try {
-        const pending = enqueueTurnCompression(ctl, event.data.turn, event.seq)
-        if (pending && typeof pending.catch === 'function') {
-          pending.catch((error) => {
-            ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
-          })
-        }
-      } catch (error) {
-        ctx.logger?.warn?.(`dsh-slim: could not enqueue turn compression for session ${session?.id ?? '?'}: ${String(error)}`)
-      }
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-slim: session/event handler failed for session ${session?.id ?? '?'}: ${String(error)}`)
     }
   }, { global: true })
 
@@ -553,6 +557,11 @@ export function apply(ctx, inputConfig = {}) {
     if (!ctl || ctl.disposed || decision.kind !== 'enter' || signal.aborted) return decision
     try {
       const pending = maybeStartCatchup(ctl)
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch((error) => {
+          ctx.logger?.warn?.(`dsh-slim: background compression check skipped: ${String(error)}`)
+        })
+      }
       if (step === 1 && pending) {
         await waitForPreviousMemory(ctl, pending, signal, turn)
         if (signal.aborted) throw abortError(signal)

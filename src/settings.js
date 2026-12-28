@@ -153,9 +153,10 @@ export class SlimSettingsStore {
       renameAtomicSync(this.filePath, backup)
       this.logger?.warn?.(`dsh-slim: backed up unreadable settings file to ${backup}`)
     } catch (renameError) {
+      const fallback = `${this.filePath}.corrupt`
       try {
-        copyFileSync(this.filePath, backup)
-        this.logger?.warn?.(`dsh-slim: copied unreadable settings file to ${backup}`)
+        copyFileSync(this.filePath, fallback)
+        this.logger?.warn?.(`dsh-slim: copied unreadable settings file to ${fallback}`)
       } catch (copyError) {
         this.logger?.warn?.(`dsh-slim: could not back up unreadable settings file ${this.filePath}: ${String(copyError ?? renameError)}`)
       }

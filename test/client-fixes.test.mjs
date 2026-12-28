@@ -1173,3 +1173,94 @@ test('EN locale localizes preview uncheckedReasonCode, staleReasonCode, and know
   assert.match(errText, /Another active compaction is already running/)
   assert.equal(/[\u4e00-\u9fff]/.test(errText), false, `unexpected Chinese leakage in EN RPC error: ${errText}`)
 })
+
+test('isPreviewGone matches only PREVIEW_NOT_FOUND and refreshLive keeps preview on non-matching error text', async () => {
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        items: [{ id: 't1', kind: 'turn', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '#1', estimatedMainTokens: 100, preview: 'hi', coveredByMemory: false, deferred: false }],
+      })
+    }
+    if (method === 'compactGenerate') {
+      return ok({
+        previewId: 'pv-stay',
+        status: 'ready',
+        totalCount: 1,
+        completedCount: 1,
+        succeededCount: 1,
+        failedCount: 0,
+        groups: [{
+          id: 'g1', label: '1', status: 'success', stale: false, defaultChecked: true,
+          beforeTokens: 100, afterTokens: 50, savedTokens: 50, savedPercent: 50,
+          beforeContent: 'B', afterContent: 'A', beforeDetails: [],
+        }],
+      })
+    }
+    if (method === 'compactProgress') {
+      return { ok: false, error: { code: 'PROVIDER_ERROR', message: 'model not found / 令牌已过期' } }
+    }
+    return ok(true)
+  })
+  const { isPreviewGone } = h.bundle.factory(() => ({}))._testing
+  assert.equal(isPreviewGone({ ok: false, error: { code: 'PREVIEW_NOT_FOUND', message: 'gone' } }), true)
+  assert.equal(isPreviewGone({ ok: false, error: { code: 'MODEL_ERROR', message: 'model not found' } }), false)
+  assert.equal(isPreviewGone({ ok: false, error: { code: 'TOKEN_EXPIRED', message: '凭证已过期' } }), false)
+  assert.equal(isPreviewGone({ ok: false, error: { message: 'preview not found' } }), false)
+  assert.equal(isPreviewGone(null), false)
+
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-stay', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-stay' })
+  let ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  // Preview-stage refreshLive fires immediately in useEffect and returns PROVIDER_ERROR containing 'not found' and '过期'
+  assert.ok(h.calls.some(c => c.method === 'compactProgress'), 'refreshLive should have polled compactProgress')
+  const text = textOf(modal.tree)
+  assert.match(text, /替换已勾选内容/, 'non-PREVIEW_NOT_FOUND error must NOT eject user out of preview')
+  assert.match(text, /model not found/)
+})
+
+test('EN locale renders WaitNotice and extended COMPACT_ERROR_CODES without Chinese text', async () => {
+  const newCodes = ['CONTEXT_WINDOW_EXCEEDED', 'INCOMPLETE_STREAM', 'MAX_TOKENS', 'invalid-request', 'internal']
+  for (const code of newCodes) {
+    const hErr = createClientHarness(async (method) => {
+      if (method === 'compactInspect') {
+        return { ok: false, error: { code, message: '后端中文错误' } }
+      }
+      return ok(true)
+    }, { lang: 'en' })
+    const OverlayErr = hErr.slots.get('slim-compact-dialog')
+    const pErr = { sessionId: `sess-en-${code}`, useProjection: () => 'slim' }
+    await hErr.settle('ov', OverlayErr, pErr)
+    hErr.commandDecorator.ui.run({ sessionId: `sess-en-${code}` })
+    let ovErr = await hErr.settle('ov', OverlayErr, pErr)
+    await hErr.settle('modal', ovErr.tree.tag, ovErr.tree.props)
+    ovErr = await hErr.settle('ov', OverlayErr, pErr)
+    const modalErr = await hErr.settle('modal', ovErr.tree.tag, ovErr.tree.props)
+    const errText = textOf(modalErr.tree)
+    assert.equal(/[\u4e00-\u9fff]/.test(errText), false, `Chinese leaked for code ${code}: ${errText}`)
+    assert.doesNotMatch(errText, /后端中文错误/, `code ${code} must use localized EN message`)
+  }
+
+  const hWait = createClientHarness(async () => ok(true), { lang: 'en' })
+  const WaitNotice = hWait.slots.get('slim-wait')
+  const waitProps = {
+    sessionId: 'sess-wait-en',
+    useSession: sel => sel({ running: true }),
+    useProjection: key => (key === 'agentPreset' ? 'slim' : [{ turn: 2, prompt: '' }]),
+  }
+  await hWait.settle('wait', WaitNotice, waitProps)
+  const waitInst = await hWait.fireNextTimer('wait', WaitNotice, waitProps)
+  const waitText = textOf(waitInst.tree)
+  assert.match(waitText, /Compressing previous turn memory/)
+  assert.equal(/[\u4e00-\u9fff]/.test(waitText), false, `Chinese leaked in EN WaitNotice: ${waitText}`)
+})

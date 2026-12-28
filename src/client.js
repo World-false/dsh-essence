@@ -13,7 +13,6 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'slim'
     const isSlimPreset = preset => preset === 'slim-standard' || preset === 'slim'
-    const WAIT_LABEL = '正在压缩上一轮记忆，完成后自动继续'
     const PAGE_SIZE = 20
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
 
@@ -674,6 +673,12 @@ window.__ModuleLoader__.load({
       'compact.err.CANCELLED': '主动压缩已取消',
       'compact.err.SESSION_CLOSED': 'Essence 会话已关闭，无法执行操作',
       'compact.err.not-slim': '当前会话未启用 Essence 预设',
+      'compact.err.CONTEXT_WINDOW_EXCEEDED': '上下文超出模型窗口上限，请缩小选区后重试',
+      'compact.err.INCOMPLETE_STREAM': '压缩模型输出意外中断，未提交不完整摘要',
+      'compact.err.MAX_TOKENS': '压缩模型输出达到长度上限，未提交不完整摘要',
+      'compact.err.invalid-request': '请求参数无效，请刷新后重试',
+      'compact.err.internal': '服务内部错误，请稍后重试',
+      'wait.label': '正在压缩上一轮记忆，完成后自动继续',
       'compact.staleReasonFallback': '历史已变化，无法替换',
       'compact.failedReasonFallback': '压缩失败',
       'compact.stalePaneHead': '第 {label} 轮 · 候选已失效',
@@ -1036,6 +1041,12 @@ window.__ModuleLoader__.load({
       'compact.err.CANCELLED': 'Active compaction was cancelled.',
       'compact.err.SESSION_CLOSED': 'The Essence session is closed.',
       'compact.err.not-slim': 'This session does not use an Essence preset.',
+      'compact.err.CONTEXT_WINDOW_EXCEEDED': 'Context exceeded the model window limit. Select fewer turns and try again.',
+      'compact.err.INCOMPLETE_STREAM': 'The compaction model stream ended unexpectedly; no incomplete summary was saved.',
+      'compact.err.MAX_TOKENS': 'The compaction model reached its output limit; no incomplete summary was saved.',
+      'compact.err.invalid-request': 'Invalid request. Please refresh and try again.',
+      'compact.err.internal': 'Internal error. Please try again later.',
+      'wait.label': 'Compressing previous turn memory; continuing automatically when done.',
       'compact.staleReasonFallback': 'History changed; cannot replace',
       'compact.failedReasonFallback': 'Compaction failed',
       'compact.stalePaneHead': 'Turn {label} · candidate invalidated',
@@ -1221,9 +1232,7 @@ window.__ModuleLoader__.load({
     }
 
     function isPreviewGone(res) {
-      const code = res?.error?.code
-      const msg = String(res?.error?.message || '')
-      return code === 'PREVIEW_NOT_FOUND' || msg.includes('过期') || /not\s*found/i.test(msg)
+      return res?.error?.code === 'PREVIEW_NOT_FOUND'
     }
 
     const COMPACT_UNCHECKED_CODES = new Set(['tokens_flat', 'memory_preserved_increase', 'tokens_increased'])
@@ -1241,6 +1250,11 @@ window.__ModuleLoader__.load({
       'CANCELLED',
       'SESSION_CLOSED',
       'not-slim',
+      'CONTEXT_WINDOW_EXCEEDED',
+      'INCOMPLETE_STREAM',
+      'MAX_TOKENS',
+      'invalid-request',
+      'internal',
     ])
 
     function formatUncheckedReason(group, t) {
@@ -1875,8 +1889,7 @@ window.__ModuleLoader__.load({
               }, controller.signal)
               if (stopped || controller.signal.aborted || commitPhaseRef.current !== 'idle') return
               if (!pr?.ok) {
-                const code = pr?.error?.code
-                if (code === 'PREVIEW_NOT_FOUND' || String(pr?.error?.message || '').includes('过期')) {
+                if (isPreviewGone(pr)) {
                   shouldContinue = false
                   setCompactState(sessionId, prev => {
                     if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
@@ -3104,12 +3117,13 @@ window.__ModuleLoader__.load({
           }
         }, [sessionId, turn])
         if (visible?.sessionId !== sessionId || visible?.turn !== turn) return null
+        const waitLabel = t('wait.label')
         return h('span', {
-          role: 'status', title: WAIT_LABEL, className: 'slim-wait-bar',
+          role: 'status', title: waitLabel, className: 'slim-wait-bar',
         },
         h('style', null, WAIT_STYLES),
         h('span', { className: 'slim-wait-spinner', 'aria-hidden': 'true' }),
-        h('span', { className: 'slim-wait-text' }, WAIT_LABEL))
+        h('span', { className: 'slim-wait-text' }, waitLabel))
       }
 
       function FailureNotice({ sessionId, useSession, useProjection }) {

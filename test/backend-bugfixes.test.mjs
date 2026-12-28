@@ -1422,3 +1422,96 @@ test('preview serialization exposes structured uncheckedReasonCode and staleReas
   assert.equal(staleSummary.groups[0].stale, true)
   assert.equal(staleSummary.groups[0].staleReasonCode, 'summary_changed')
 })
+
+test('session/event guards malformed events and missing surface; background worker failures avoid unhandled rejections', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-event-guard-')
+  const session = makeSimpleSession([{ turn: 1, user: 'Q1', assistant: 'A1' }], 'sess-event-guard')
+  session.requestHeader = () => ({ config: { provider: 'fake', model: 'fake-1' } })
+  const handlers = new Map()
+  const warnings = []
+  const unhandled = []
+  const onUnhandled = err => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+
+  applySlimRuntime({
+    logger: { warn(msg) { warnings.push(msg) }, info() {} },
+    llm: {
+      resolveModelInfo: async () => ({ context: { contextWindow: 128000 } }),
+      async *stream() {
+        throw new Error('simulated worker stream failure')
+      },
+    },
+    tools: { register() {} },
+    systemPrompt: { section() {}, add() {} },
+    provide() {},
+    inject() {},
+    on(event, fn) { handlers.set(event, fn) },
+    effect() {},
+    get() { return undefined },
+  }, { mode: 'ptc', storageDir: dir, compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 0 })
+
+  const onCreated = handlers.get('agent/created')
+  const onSessionEvent = handlers.get('session/event')
+  const onPreStep = handlers.get('agent/pre-step')
+  assert.equal(typeof onSessionEvent, 'function')
+  assert.equal(typeof onPreStep, 'function')
+
+  onCreated({ agent: { id: 'a-guard', session, ctx: {} } })
+  // Malformed event (null / undefined) must not throw
+  assert.doesNotThrow(() => onSessionEvent(session, null))
+  assert.doesNotThrow(() => onSessionEvent(session, undefined))
+  // Missing session.surface must not throw
+  const origSurface = session.surface
+  session.surface = null
+  assert.doesNotThrow(() => onSessionEvent(session, { type: 'assistant/message', seq: 99 }))
+  session.surface = origSurface
+  assert.ok(warnings.some(w => /session\/event handler failed/.test(w)), 'malformed session/event should log warning')
+
+  // Trigger agent/pre-step with step > 1 (non-awaited catch-up) while worker throws synchronously/asynchronously
+  const decision = await onPreStep({
+    agent: { id: 'a-guard', session, ctx: {} },
+    signal: new AbortController().signal,
+    modelSelection: { provider: 'fake', model: 'fake-1' },
+    turn: 2,
+    step: 2,
+  }, () => ({ kind: 'enter', messages: [] }))
+  assert.equal(decision.kind, 'enter')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(unhandled.length, 0, `unexpected unhandledRejection: ${unhandled.map(String).join('; ')}`)
+
+  // Directly exercise startWorker recursive restart in finally with a rejecting logger inside catch path
+  const { startCompressionWorker } = await import('../src/compression.js')
+  const sess2 = makeSimpleSession([
+    { turn: 1, user: 'U1', assistant: 'A1' },
+    { turn: 2, user: 'U2', assistant: 'A2' },
+  ], 'sess-worker-finally')
+  const { ctl } = makeTestCtl(sess2, dir)
+  const v2 = ctl.view()
+  const [r1, r2] = v2.transcript.closedRounds
+  let warnCount = 0
+  ctl.logger = {
+    info() {},
+    warn(msg) {
+      warnings.push(msg)
+      warnCount += 1
+      // Force the first worker loop iteration to throw outside inner try/catch via logger
+      if (warnCount === 1) throw new Error('boom inside first worker warn')
+    },
+  }
+  // Make ctl.view() throw on the second iteration? No, simulate coverage error -> logger.warn throws!
+  let viewCalls = 0
+  ctl.view = () => {
+    viewCalls += 1
+    if (viewCalls <= 2) throw new Error('boom in view')
+    return v2
+  }
+  ctl.worker.queue.push(
+    { targetTurn: 1, targetSeq: r1.endSeq, throughSeq: r1.endSeq, reason: 'turn' },
+    { targetTurn: 2, targetSeq: r2.endSeq, throughSeq: r2.endSeq, reason: 'turn' },
+  )
+  const firstRun = startCompressionWorker(ctl)
+  await firstRun.catch(() => {})
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(unhandled.length, 0, `recursive startWorker rejection leaked: ${unhandled.map(String).join('; ')}`)
+})

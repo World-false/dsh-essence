@@ -2979,7 +2979,12 @@ function startWorker(ctl) {
     ctl.worker.current = null
     if (ctl.disposed || ctl.compacting) return
     if (ctl.worker.queue.length > 0) {
-      startWorker(ctl)
+      const next = startWorker(ctl)
+      if (next && typeof next.catch === 'function') {
+        next.catch((error) => {
+          ctl.logger?.warn?.(`dsh-slim: background compression worker failed: ${String(error)}`)
+        })
+      }
       return
     }
   })

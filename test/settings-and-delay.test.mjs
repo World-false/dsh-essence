@@ -156,6 +156,48 @@ test('SlimSettingsStore backs up corrupt settings files and writes atomically wi
   assert.equal(readdirSync(dir).some(name => name.endsWith('.tmp')), false, 'no temp files should remain after save')
 })
 
+test('SlimSettingsStore fallback copy overwrites a single .corrupt file when rename fails repeatedly', { skip: process.platform !== 'win32' }, async (t) => {
+  const { spawn } = await import('node:child_process')
+  const dir = tempDir(t, 'dsh-slim-settings-lock-')
+  const filePath = join(dir, 'settings.json')
+  const brokenPayload = '{ "broken": true'
+  writeFileSync(filePath, brokenPayload, 'utf8')
+
+  // Hold a FileShare.Read lock so readFileSync and copyFileSync succeed while renameSync fails.
+  const locker = spawn('pwsh', [
+    '-NoProfile',
+    '-Command',
+    `$fs = [System.IO.File]::Open('${filePath.replaceAll("'", "''")}', 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('LOCKED'); [Console]::In.ReadLine() | Out-Null; $fs.Close()`,
+  ], { stdio: ['pipe', 'pipe', 'ignore'] })
+  t.after(() => { try { locker.kill() } catch {} })
+  await new Promise((resolve, reject) => {
+    let out = ''
+    const timer = setTimeout(() => reject(new Error('lock helper timed out')), 5000)
+    locker.stdout.on('data', (chunk) => {
+      out += chunk.toString()
+      if (out.includes('LOCKED')) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    locker.once('error', reject)
+  })
+
+  const warnings = []
+  const logger = { warn(msg) { warnings.push(msg) } }
+  new SlimSettingsStore(filePath, logger)
+  new SlimSettingsStore(filePath, logger)
+
+  locker.stdin.end('\n')
+  await new Promise(resolve => locker.once('close', resolve))
+
+  const files = readdirSync(dir)
+  assert.equal(files.filter(name => name.startsWith('settings.json.corrupt-')).length, 0, 'fallback copy must not create timestamped backups')
+  assert.equal(files.filter(name => name === 'settings.json.corrupt').length, 1, 'fallback copy must reuse fixed settings.json.corrupt')
+  assert.equal(readFileSync(join(dir, 'settings.json.corrupt'), 'utf8'), brokenPayload)
+  assert.ok(warnings.some(w => /copied unreadable settings file/.test(w)))
+})
+
 test('status RPC serves getSettings/updateSettings to owner only and persists changes', async (t) => {
   const dir = tempDir(t, 'dsh-slim-settings-rpc-')
   const { Context } = await loadPackage('cordis')

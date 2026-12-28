@@ -298,14 +298,16 @@ test('Cordis mounts the compression tab and notices, and the dock shows only the
   const { Context } = await loadPackage('cordis')
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  let zhDict = {}
   const services = {
     locale: {
       register(namespace, dictionaries) {
         assert.equal(namespace, 'slim')
         assert.ok(dictionaries.zh && dictionaries.en)
+        zhDict = dictionaries.zh
         return () => {}
       },
-      bind() { return key => key },
+      bind() { return key => zhDict[key] ?? key },
     },
     slots: {
       inject(name, mount) {
