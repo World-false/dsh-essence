@@ -176,7 +176,7 @@ async function waitForPreviousMemory(ctl, pending, signal, turn) {
 export function apply(ctx, inputConfig = {}) {
   const config = normalizeConfig(inputConfig, ctx.logger)
   const storageDirectory = resolveStorageDir(ctx, config)
-  const store = new SlimStore(storageDirectory)
+  const store = new SlimStore(storageDirectory, ctx.logger)
   const fallbackHistory = new SlimHistoryService(storageDirectory)
   const getHistory = () => {
     const shared = ctx.get?.('slimHistory')
@@ -307,13 +307,21 @@ export function apply(ctx, inputConfig = {}) {
     const previousOwner = activeOwner.get(session)
     if (previousOwner) previousOwner.detach()
     const { events, transcript } = captureEffective(session, config.programToolName, session.deriveMessages())
-    let raw = store.load(session.id)
+    // This session's own file is being taken over, so a damaged original is
+    // backed up now (before any save can overwrite it). The parent file read
+    // below stays read-only and is never renamed as a side effect.
+    const ownLoad = typeof store.loadDetailed === 'function'
+      ? store.loadDetailed(session.id, { backupOnCorrupt: true })
+      : { state: store.load(session.id), status: null }
+    let raw = ownLoad.state
     // Snapshot before looking up a seeded parent's memory. Each child owns its delay.
     const hasDelay = isValidDelay(raw?.compressionDelayTurns)
     const delay = hasDelay ? raw.compressionDelayTurns
       : ctx.get?.('slimSettings')?.captureSession(session) ?? config.compressionDelayTurns
     let adopted = false
-    if (!raw && session.header?.isSeeded && session.header?.parentSession) {
+    // Only a genuinely absent own file may inherit the parent. A present but
+    // corrupt own state must not be silently treated as a fresh session.
+    if (!raw && ownLoad.status !== 'corrupt' && session.header?.isSeeded && session.header?.parentSession) {
       raw = store.load(session.header.parentSession)
       adopted = raw !== null
     }

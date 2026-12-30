@@ -19,6 +19,14 @@ const TRANSIENT_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
 const pendingHistoryWrites = new Map()
 const activeHistoryOwner = new Map()
 const latestHistoryByPath = new Map()
+// Decided summarySaved outcomes per index path: recordKey -> {summarySaved,
+// summaryDigest}. Writes are serialized per path, but a later batch's enqueue
+// snapshot can predate an earlier batch's outcome marking; without this, the
+// later saveIndex would write its stale snapshot (summarySaved: null) over
+// the earlier batch's just-persisted false/true. Entries are keyed by digest
+// too, so a re-compressed record with a new summary never inherits the old
+// outcome.
+const decidedSummaryOutcomesByPath = new Map()
 const HISTORY_REASONS = new Set(['turn', 'catch-up', 'manual', 'active'])
 const ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 const MAX_ERROR_MESSAGE = 500
@@ -44,6 +52,27 @@ function recordKey(seq, kind = 'auto', recordId = null) {
     return `active-id:${recordId}`
   }
   return recordKindOf(kind) === 'active' ? `active:${seq}` : String(seq)
+}
+
+// An outcome entry {summarySaved, summaryDigest} applies to a record only
+// when the digests correspond (both present and equal). Key-only matching
+// could stamp an old summary's outcome onto a re-compressed record.
+function outcomeAppliesTo(entry, record) {
+  return typeof entry?.summarySaved === 'boolean'
+    && (!entry.summaryDigest || !record.summaryDigest || entry.summaryDigest === record.summaryDigest)
+}
+
+// Return {records, changed} with decided outcomes stamped at `revision`.
+// Records whose summarySaved already matches are returned untouched.
+function applySummaryOutcomes(records, outcomes, revision) {
+  let changed = false
+  const next = records.map(record => {
+    const entry = outcomes.get(recordKey(record.seq, record.kind, record.recordId))
+    if (!outcomeAppliesTo(entry, record) || entry.summarySaved === record.summarySaved) return record
+    changed = true
+    return { ...record, summarySaved: entry.summarySaved, revision }
+  })
+  return { records: changed ? next : records, changed }
 }
 
 function compareRecords(left, right) {
@@ -168,6 +197,10 @@ function normalizeRecord(raw) {
     coversThroughTurn: optionalInteger(raw.coversThroughTurn, 1),
     coversThroughSeq: optionalInteger(raw.coversThroughSeq),
     memoryChars: optionalInteger(raw.memoryChars),
+    // Whether the separate full-text summary file was actually written.
+    // Missing on old records (unknown); false only when writing it failed
+    // after retries, while the compression itself still succeeded.
+    summarySaved: raw.summarySaved === false ? false : (raw.summarySaved === true ? true : null),
     revision: nonNegativeInteger(raw.revision),
   }
 }
@@ -814,6 +847,18 @@ export class CompressionHistoryRecorder {
     const disk = normalizeHistory(store.load(sessionId), sessionId)
     const handedOff = adopted ? normalizeHistory(adopted.history, sessionId) : null
     this.history = handedOff && handedOff.revision >= disk.revision ? handedOff : disk
+    // Seed decided outcomes from already-marked records so a replacement
+    // recorder's later batches keep honoring earlier batches' markings.
+    {
+      let decided = decidedSummaryOutcomesByPath.get(key)
+      if (!decided) { decided = new Map(); decidedSummaryOutcomesByPath.set(key, decided) }
+      for (const record of this.history.records) {
+        if (typeof record.summarySaved === 'boolean') {
+          decided.set(recordKey(record.seq, record.kind, record.recordId),
+            { summarySaved: record.summarySaved, summaryDigest: record.summaryDigest ?? null })
+        }
+      }
+    }
     this.chain = Promise.resolve()
     this.disposed = false
     this._savedDuringInit = false
@@ -902,6 +947,7 @@ export class CompressionHistoryRecorder {
           status: 'success',
           activeStartedAt: null,
           summaryDigest: summaryDigestFor(committed.summary),
+          summarySaved: null,
           generator: committed.generator ?? null,
           finishedAt: committed.updatedAt ?? record.finishedAt ?? now,
           updatedAt: now,
@@ -952,6 +998,10 @@ export class CompressionHistoryRecorder {
     const existingInFlight = latestHistoryByPath.get(key)
     const pendingSummaries = new Map(existingInFlight?.history.sessionId === sessionId ? existingInFlight.pendingSummaries : [])
     for (const item of removedList) pendingSummaries.delete(recordKey(item.seq, item.kind, item.recordId))
+    {
+      const decided = decidedSummaryOutcomesByPath.get(key)
+      if (decided) for (const item of removedList) decided.delete(recordKey(item.seq, item.kind, item.recordId))
+    }
     for (const item of summaryList) pendingSummaries.set(recordKey(item.seq, item.kind, item.recordId), item)
     const snapshot = { history, pendingSummaries }
     latestHistoryByPath.set(key, snapshot)
@@ -966,25 +1016,84 @@ export class CompressionHistoryRecorder {
           this.logger?.warn?.('dsh-slim: could not remove invalid compression record: ' + String(error?.code ?? 'WRITE_FAILED'))
         }
       }
+      // The compression itself has already succeeded in the main state; only
+      // this separate full-text file can fail. Retry it a bounded number of
+      // times for transient write errors, then record the outcome honestly
+      // in the index (summarySaved) instead of pretending the text is saved.
+      // The record keeps status 'success' — the compression did succeed.
+      const summaryOutcomes = new Map()
       for (const summary of summaryList) {
         if (!isOwner()) return
         const kind = recordKindOf(summary.kind)
         const sKey = recordKey(summary.seq, kind, summary.recordId ?? null)
         if (isHistoryRecordValid(summary, this.getDigests(), this.getTranscript?.() ?? null)) {
-          try {
-            const saved = await this.store.saveSummary(sessionId, summary.seq, summary.summary, summary.historyDigest, isOwner, kind, summary.recordId ?? null)
-            if (saved) {
-              snapshot.pendingSummaries.delete(sKey)
-              const live = latestHistoryByPath.get(key)
-              if (live?.pendingSummaries.get(sKey) === summary) live.pendingSummaries.delete(sKey)
+          const outcomeDigest = typeof summary.summary === 'string' ? summaryDigestFor(summary.summary) : null
+          const recordOutcome = (value) => {
+            const entry = { summarySaved: value, summaryDigest: outcomeDigest }
+            summaryOutcomes.set(sKey, entry)
+            let decided = decidedSummaryOutcomesByPath.get(key)
+            if (!decided) { decided = new Map(); decidedSummaryOutcomesByPath.set(key, decided) }
+            decided.set(sKey, entry)
+          }
+          let saved = false
+          let lastError = null
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            if (!isOwner()) return
+            try {
+              saved = await this.store.saveSummary(sessionId, summary.seq, summary.summary, summary.historyDigest, isOwner, kind, summary.recordId ?? null)
+              if (saved) break
+              lastError = null
+              break
+            } catch (error) {
+              lastError = error
+              if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 10 * attempt))
             }
-          } catch (error) {
-            this.logger?.warn?.(`dsh-slim: could not save compression memory for turn: ${String(error)}`)
+          }
+          if (saved) {
+            recordOutcome(true)
+            snapshot.pendingSummaries.delete(sKey)
+            const live = latestHistoryByPath.get(key)
+            if (live?.pendingSummaries.get(sKey) === summary) live.pendingSummaries.delete(sKey)
+          } else if (lastError) {
+            recordOutcome(false)
+            this.logger?.warn?.(`dsh-slim: could not save compression memory for turn: ${String(lastError)}`)
           }
         }
       }
       if (!isOwner()) return
-      await this.store.saveIndex(sessionId, history, isOwner)
+      // Merge every already-decided outcome into this batch's snapshot before
+      // persisting: this batch may have been enqueued before an earlier batch
+      // marked its record, and its stale snapshot must not overwrite that
+      // marking back to summarySaved: null. Sources, oldest to newest: live
+      // history markings, outcomes decided by previous batches (per-path map,
+      // digest-checked), then this batch's own outcomes.
+      const mergedOutcomes = new Map()
+      for (const record of this.history.records) {
+        if (typeof record.summarySaved === 'boolean') {
+          mergedOutcomes.set(recordKey(record.seq, record.kind, record.recordId),
+            { summarySaved: record.summarySaved, summaryDigest: record.summaryDigest ?? null })
+        }
+      }
+      const decided = decidedSummaryOutcomesByPath.get(key)
+      if (decided) for (const [oKey, entry] of decided) mergedOutcomes.set(oKey, entry)
+      for (const [oKey, entry] of summaryOutcomes) mergedOutcomes.set(oKey, entry)
+
+      let indexHistory = history
+      const marked = applySummaryOutcomes(history.records, mergedOutcomes, history.revision + 1)
+      if (marked.changed || summaryOutcomes.size > 0) {
+        indexHistory = { ...history, revision: history.revision + 1, records: marked.records }
+      }
+      // Reflect this batch's own outcomes in the live history, digest-checked
+      // so a record replaced since enqueue is never stamped with a stale
+      // outcome.
+      if (summaryOutcomes.size > 0) {
+        const liveRevision = this.history.revision + 1
+        const liveMarked = applySummaryOutcomes(this.history.records, summaryOutcomes, liveRevision)
+        if (liveMarked.changed) {
+          this.history = { ...this.history, revision: liveRevision, records: liveMarked.records }
+        }
+      }
+      await this.store.saveIndex(sessionId, indexHistory, isOwner)
     }).catch((error) => {
       this.logger?.warn?.(`dsh-slim: could not save compression history: ${String(error)}`)
     })
@@ -1048,6 +1157,7 @@ export class CompressionHistoryRecorder {
       mode: details.mode === 'full' ? 'full' : 'partial',
       generation: optionalInteger(details.generation, 1) ?? 1,
       summaryDigest: summaryDigestFor(details.summary),
+      summarySaved: null,
       generator: details.generator && typeof details.generator.provider === 'string'
         ? { provider: details.generator.provider, model: String(details.generator.model ?? '') }
         : null,
@@ -1246,7 +1356,7 @@ export class CompressionHistoryRecorder {
       endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
       mode: details.mode === 'full' || details.mode === 'partial' ? details.mode : existing.mode,
       generation: optionalInteger(details.generation, 1) ?? existing.generation,
-      summaryDigest: summaryDigestFor(summary), generator: details.generator ?? null,
+      summaryDigest: summaryDigestFor(summary), summarySaved: null, generator: details.generator ?? null,
       durationMs, finishedAt: now, outputChars: summary.length, memoryChars: summary.length,
       coversThroughTurn: turn, coversThroughSeq: seq,
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, renameSync } from 'node:fs'
+import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { buildCompressionMaterial } from './history.js'
 
 // Serialize atomic writes per file path so an older detached controller's
@@ -30,26 +30,109 @@ function sessionKey(sessionId) {
   return createHash('sha256').update(String(sessionId)).digest('hex')
 }
 
+export const MAX_CORRUPT_BACKUPS_PER_SESSION = 3
+
 export class SlimStore {
-  constructor(directory) {
+  constructor(directory, logger = null, options = {}) {
     this.directory = directory
+    this.logger = logger
+    this.maxCorruptBackups = Number.isSafeInteger(options?.maxCorruptBackups) && options.maxCorruptBackups >= 0
+      ? options.maxCorruptBackups
+      : MAX_CORRUPT_BACKUPS_PER_SESSION
   }
 
   pathFor(sessionId) {
     return join(this.directory, `${sessionKey(sessionId)}.json`)
   }
 
-  load(sessionId) {
+  #pruneCorruptBackups(path) {
+    const dir = dirname(path)
+    const prefix = `${basename(path)}.corrupt-`
+    let names
     try {
-      const text = readFileSync(this.pathFor(sessionId), 'utf8')
-      const parsed = JSON.parse(text)
-      if (!parsed || typeof parsed !== 'object' || parsed.schema !== 1 || parsed.sessionId !== sessionId) {
-        return null
-      }
-      return parsed
+      names = readdirSync(dir)
     } catch {
-      return null
+      return
     }
+    const backups = names
+      .filter(name => name.startsWith(prefix))
+      .map(name => {
+        let mtime = 0
+        try { mtime = statSync(join(dir, name)).mtimeMs } catch {}
+        return { name, mtime }
+      })
+      .sort((a, b) => a.mtime - b.mtime || a.name.localeCompare(b.name))
+    while (backups.length > this.maxCorruptBackups) {
+      const oldest = backups.shift()
+      try { rmSync(join(dir, oldest.name), { force: true }) } catch {}
+    }
+  }
+
+  // Move a corrupt original aside (settings-style `.corrupt-*` name, capped
+  // per session file). Only invoked on explicit attach-time loads
+  // (backupOnCorrupt); renaming then means later loads observe ENOENT
+  // instead of manufacturing a fresh backup every time.
+  #backupCorruptFile(path) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backup = `${path}.corrupt-${stamp}-${randomUUID().slice(0, 8)}`
+    try {
+      renameAtomicSync(path, backup)
+      this.logger?.warn?.(`dsh-slim: backed up unreadable session state file to ${backup}`)
+    } catch (renameError) {
+      const fallback = `${path}.corrupt`
+      try {
+        copyFileSync(path, fallback)
+        this.logger?.warn?.(`dsh-slim: copied unreadable session state file to ${fallback}`)
+        return
+      } catch (copyError) {
+        this.logger?.warn?.(`dsh-slim: could not back up unreadable session state file ${path}: ${String(copyError ?? renameError)}`)
+        return
+      }
+    }
+    this.#pruneCorruptBackups(path)
+  }
+
+  /**
+   * Load with an explicit outcome so callers (seeded-child inheritance) can
+   * tell "no file yet" from "file exists but is damaged": status is
+   * 'ok' | 'missing' (ENOENT, silent) | 'corrupt' (parse/structure/IO error,
+   * logged). Backing up (renaming the damaged original aside) is a write
+   * side effect, so it happens ONLY when the caller explicitly passes
+   * `backupOnCorrupt: true` — i.e. when attachAgent is taking over that
+   * session's own state file. Read-only queries (load(), history panel,
+   * reading a parent for inheritance) must never rename the file: doing so
+   * would turn a damaged seeded child into a seemingly "missing" one and
+   * let it wrongly inherit the parent state on the next attach.
+   */
+  loadDetailed(sessionId, { backupOnCorrupt = false } = {}) {
+    const path = this.pathFor(sessionId)
+    let text
+    try {
+      text = readFileSync(path, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { state: null, status: 'missing' }
+      this.logger?.warn?.(`dsh-slim: could not read session state from ${path}, ignoring it: ${String(error)}`)
+      return { state: null, status: 'corrupt', error }
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      this.logger?.warn?.(`dsh-slim: could not parse session state from ${path}, ignoring it: ${String(error)}`)
+      if (backupOnCorrupt && (error instanceof SyntaxError || error?.name === 'SyntaxError')) this.#backupCorruptFile(path)
+      return { state: null, status: 'corrupt', error }
+    }
+    if (!parsed || typeof parsed !== 'object' || parsed.schema !== 1 || parsed.sessionId !== sessionId) {
+      this.logger?.warn?.(`dsh-slim: session state in ${path} has an invalid structure, ignoring it`)
+      if (backupOnCorrupt) this.#backupCorruptFile(path)
+      return { state: null, status: 'corrupt' }
+    }
+    return { state: parsed, status: 'ok' }
+  }
+
+  // Read-only by default: never renames/backs up a damaged file.
+  load(sessionId, options) {
+    return this.loadDetailed(sessionId, options).state
   }
 
   save(sessionId, state, canPublish) {

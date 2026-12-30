@@ -539,6 +539,13 @@ function retryOverlapsCompaction(retry, closedRounds, committedSeqs = null, full
   return Boolean(unit && unit.roundEndSeqs.some(seq => committedSeqs?.has(seq) || seq <= fullThroughSeq))
 }
 
+// Identity of the base memory an auto-compression run started from. A full
+// active compaction that clears/replaces that memory invalidates any
+// in-flight run built on the old base.
+function memoryBaseKey(memory) {
+  return memory ? `${memory.coversThroughSeq}:${memory.historyDigest}:${memory.updatedAt}` : null
+}
+
 function fullCompactionTurn(state) {
   if (Number.isInteger(state?.compaction?.coversThroughTurn)) return state.compaction.coversThroughTurn
   let bestSeq = -1
@@ -602,8 +609,11 @@ async function compressOnce(ctl, task, signal) {
   if (materialRounds.length === 0) return { noop: true }
   const materialSeqs = materialRounds.map(round => round.endSeq)
   const historyDigest = ctl.digests(view).get(targetSeq)
+  const baseMemoryKey = memoryBaseKey(previous)
+  const baseFullAnchor = fullCompactionAnchor(state)
   ctl.worker.input = {
     targetTurn, targetSeq, startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn, historyDigest,
+    baseMemoryKey, baseFullAnchor,
   }
   const route = resolveCompressionRoute(session, config, view)
   if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
@@ -621,6 +631,22 @@ async function compressOnce(ctl, task, signal) {
     const liveMaterial = uncoveredRoundsInUnit(liveUnit, currentState, liveClosed).map(round => round.endSeq)
     if (liveMaterial.length !== materialSeqs.length || liveMaterial.some((seq, index) => seq !== materialSeqs[index])) {
       throw activeCompactionChangedError()
+    }
+    // The material of this unit may be unchanged while its base changed: a
+    // full active compaction confirmed in the meantime (possibly covering
+    // only earlier units) cleared or replaced the memory this run started
+    // from. Publishing now would resurrect the pre-full memory under a
+    // later anchor. Invalidate so the unit recompresses from latest state.
+    // The full anchor is recorded alongside the base key, but an anchor
+    // advance alone does not invalidate a run whose base memory is still
+    // the live memory: a memory that landed before that confirmation is
+    // preserved by the commit itself, so successor runs built on it remain
+    // legitimate and keep their (matching) base key.
+    if (memoryBaseKey(currentState.memory) !== baseMemoryKey) {
+      throw Object.assign(
+        new Error('全量主动压缩已更新，自动压缩将按最新摘要重新生成'),
+        { code: 'ACTIVE_COMPACTION', partial: false },
+      )
     }
   }
   const assertCurrent = () => checkCurrent(ctl.view(), ctl.state)
@@ -885,8 +911,10 @@ async function compressOnce(ctl, task, signal) {
               batchDone = true
               break
             }
-            // Progress means at least one valid mutation succeeded; over-limit, empty, error or read-only rounds increment the counter.
-            noProgressRounds = (!overSize && !emptyFile && anyMutation) ? 0 : noProgressRounds + 1
+            // Progress means a clean round with at least one valid mutation; any tool
+            // error (even alongside a successful edit), over-limit, empty or
+            // read-only rounds increment the counter instead of resetting it.
+            noProgressRounds = (!overSize && !emptyFile && anyMutation && !hadToolError) ? 0 : noProgressRounds + 1
             if (noProgressRounds >= 10) {
               const stuck = new Error('压缩模型连续多轮工具编辑未产生有效进展，已保留旧记忆')
               stuck.code = 'MEMORY_EDIT_STALLED'
@@ -960,27 +988,55 @@ async function compressOnce(ctl, task, signal) {
         } : {}),
       }
       Object.assign(diagnostic, totalCharsDetails)
-      const result = await ctl.mutate((current) => {
-        checkCurrent(ctl.view(), current)
-        return {
-          ...current,
-          memory: {
-            coversThroughTurn: targetTurn,
-            coversThroughSeq: targetSeq,
-            summary: workingMemory,
-            historyDigest,
-            updatedAt: Date.now(),
-            generator: { provider: route.provider, model: route.model },
-          },
-          compression: {
-            last: {
-              ...diagnostic, status: 'committed', errorCode: null, updatedAt: Date.now(),
-              coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
-            },
-            retry: null,
-          },
+      // Persisting the finished result is local work, kept apart from the
+      // model work above: a disk failure retries only the save of this same
+      // result a bounded number of times (re-validating currency before each
+      // attempt inside mutate/checkCurrent), never a fresh model pass.
+      // Stale/abort outcomes are not storage failures and propagate as-is.
+      let result
+      let persistError = null
+      for (let persistAttempt = 1; persistAttempt <= 3; persistAttempt += 1) {
+        try {
+          assertCurrent()
+          result = await ctl.mutate((current) => {
+            checkCurrent(ctl.view(), current)
+            return {
+              ...current,
+              memory: {
+                coversThroughTurn: targetTurn,
+                coversThroughSeq: targetSeq,
+                summary: workingMemory,
+                historyDigest,
+                updatedAt: Date.now(),
+                generator: { provider: route.provider, model: route.model },
+              },
+              compression: {
+                last: {
+                  ...diagnostic, status: 'committed', errorCode: null, updatedAt: Date.now(),
+                  coveredThroughTurn: targetTurn, coveredThroughSeq: targetSeq,
+                },
+                retry: null,
+              },
+            }
+          }, signal)
+          persistError = null
+          break
+        } catch (error) {
+          if (signal.aborted || ctl.disposed || error?.name === 'AbortError'
+            || error?.code === 'HISTORY_CHANGED' || error?.code === 'DEFERRED_BY_SETTING'
+            || error?.code === 'ACTIVE_COMPACTION') throw error
+          persistError = error
+          if (persistAttempt < 3) {
+            await abortableDelay(Math.min(100, (config.compressionRetryDelayMs || 0) * persistAttempt), signal)
+          }
         }
-      }, signal)
+      }
+      if (persistError) {
+        const saveFailed = new Error(`本地保存失败：新生成的记忆未能写入本地文件（${persistError?.code ?? persistError?.message ?? 'WRITE_FAILED'}），已保留旧记忆，请检查磁盘空间与文件权限`)
+        saveFailed.code = 'LOCAL_SAVE_FAILED'
+        saveFailed.cause = persistError
+        throw saveFailed
+      }
       if (!result.changed) {
         assertCurrent()
         return { calls, chunks: chunkCount, targetTurn, targetSeq, changed: false }
@@ -1035,7 +1091,10 @@ async function compressOnce(ctl, task, signal) {
       }
       await recordFailure(ctl, diagnostic, error, retry)
       assertCurrent()
-      const final = retry?.exhausted === true || attempt === attempts
+      // A local save failure already retried its own bounded persist loop;
+      // it is final for this run and must never re-run the model pass.
+      const isLocalSaveFailure = error?.code === 'LOCAL_SAVE_FAILED'
+      const final = isLocalSaveFailure || retry?.exhausted === true || attempt === attempts
       ctl.history?.failAttempt(targetTurn, targetSeq, error, final, {
         kind: 'auto', inputChars: materialInputChars,
         totalInputChars: usageTotals.inputChars > 0 ? usageTotals.inputChars : null,
@@ -1049,7 +1108,7 @@ async function compressOnce(ctl, task, signal) {
         reasoningEffort: reasoningEffort ?? null,
       })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} totalInputChars=${usageTotals.inputChars} chunks=${diagnostic.chunkCount}`)
-      if (retry?.exhausted || attempt === attempts) break
+      if (isLocalSaveFailure || retry?.exhausted || attempt === attempts) break
       await abortableDelay(config.compressionRetryDelayMs * attempt, signal)
     }
   }
@@ -1063,6 +1122,14 @@ function activeCancelledError(signal) {
   error.name = 'AbortError'
   error.code = 'CANCELLED'
   return error
+}
+
+// Local save failures get their own cooldown, separate from model-failure
+// backoff: a normally finished next turn may retry model failures at once,
+// but a persistently failing disk must not re-run a whole model pass per turn.
+function saveFailureBackoffActive(ctl) {
+  const at = ctl.worker?.lastSaveFailureAt ?? 0
+  return at > 0 && Date.now() - at < (ctl.config.catchupBackoffMs || 0)
 }
 
 function canRecoverSupersededTask(ctl, view, task) {
@@ -1142,7 +1209,8 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
       && ctl.state.compressionDelayTurns === 0
       && !(ctl.state.compression?.retry?.exhausted &&
         matchesRetry(ctl.state.compression.retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view)))
-    if (canRetryOldestTurn || Date.now() - ctl.worker.lastFailureAt >= ctl.config.catchupBackoffMs) {
+    if (!saveFailureBackoffActive(ctl)
+      && (canRetryOldestTurn || Date.now() - ctl.worker.lastFailureAt >= ctl.config.catchupBackoffMs)) {
       const throughSeq = Math.max(maxSeenThroughSeq, latestEligible?.endSeq ?? oldest.endSeq)
       enqueueUncoveredRounds(ctl, canRetryOldestTurn ? 'turn' : 'catch-up', throughSeq)
     }
@@ -2144,7 +2212,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
   }
   let invalidatedRetry = null
 
-  await ctl.mutate((current) => {
+  const commitResult = await ctl.mutate((current) => {
     const liveView = ctl.view()
     const liveDigests = ctl.digests(liveView)
     const base = ctl.rebase(current, liveDigests, undefined, liveView)
@@ -2242,6 +2310,14 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
     ),
   })
 
+  // A skipped mutate (e.g. controller disposed before the write published)
+  // wrote nothing: fail loudly instead of recording history and reporting a
+  // success that never reached disk. A mutate that did publish before a
+  // racing dispose still returns changed:true (see controller) and flows on.
+  if (!commitResult?.changed) {
+    throw Object.assign(new Error('Essence 会话已关闭，替换未写入本地文件，已取消提交'), { code: 'SESSION_CLOSED' })
+  }
+
   const fullCommittedGroup = selectedGroups.find(g => g.mode === 'full') ?? null
   const isSeqCoveredByCommit = (seq) => allCommittedSeqs.has(seq) || (fullCommittedGroup && seq <= fullCommittedGroup.endSeq)
   const liveView = ctl.view()
@@ -2286,14 +2362,27 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
 
   // Abort an in-flight auto-compression task as soon as any member of its unit
   // is committed; the worker then decides from the unit's remaining rounds
-  // whether to stop or immediately recompress.
+  // whether to stop or immediately recompress. The same applies to a task for
+  // a later, untouched unit that started from the memory this full commit
+  // just cleared: its result is built on the replaced base, so it must be
+  // superseded and recompressed from the new full summary. A task whose
+  // base is a memory preserved by this commit (landed before confirmation)
+  // still matches the live state and is left alone.
   let abortedActive = false
   if (ctl.worker.current) {
     const activeSeq = ctl.worker.input?.targetSeq ?? ctl.worker.current.targetSeq
     const activeTurn = ctl.worker.input?.targetTurn ?? ctl.worker.current.targetTurn
     const activeUnit = unitForSeq(activeSeq)
-    if (unitTouchedByCommit(activeUnit) || (!activeUnit && isSeqCoveredByCommit(activeSeq))) {
-      const partial = activeUnit ? unitStillUncovered(activeUnit) : !isSeqCoveredByCommit(activeSeq)
+    const input = ctl.worker.input
+    const hasBaseMarker = Boolean(input && ('baseMemoryKey' in input || 'baseFullAnchor' in input))
+    const staleBase = Boolean(fullCommittedGroup && (hasBaseMarker
+      ? input.baseMemoryKey !== memoryBaseKey(liveState.memory)
+      : liveState.memory === null))
+    const touched = unitTouchedByCommit(activeUnit) || (!activeUnit && isSeqCoveredByCommit(activeSeq))
+    if (touched || staleBase) {
+      const partial = staleBase && !touched
+        ? false
+        : (activeUnit ? unitStillUncovered(activeUnit) : !isSeqCoveredByCommit(activeSeq))
       const supersede = Object.assign(new Error('active compaction committed'), { code: 'ACTIVE_COMPACTION', partial })
       ctl.worker.abort?.abort(supersede)
       catchupThroughSeq = Math.max(catchupThroughSeq, ctl.worker.current.throughSeq ?? activeSeq)
@@ -2321,6 +2410,7 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
   if (resetCooldown) {
     ctl.worker.lastError = null
     ctl.worker.lastFailureAt = 0
+    ctl.worker.lastSaveFailureAt = 0
   }
 
   if (!abortedActive) {
@@ -2824,6 +2914,10 @@ function noteWorkerFailure(ctl, error, cancelled, target = null, cancelMessage =
  */
 export function enqueueTurnCompression(ctl, turn, targetSeq) {
   if (ctl.disposed) return null
+  // Respect the local-save cooldown: leave the rounds uncovered for the
+  // post-backoff catch-up instead of burning a fresh model pass per turn
+  // while persisting keeps failing.
+  if (saveFailureBackoffActive(ctl)) return null
   const view = ctl.view()
   ctl.refresh(view)
   const closedRounds = view.transcript.closedRounds
@@ -2879,7 +2973,9 @@ export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
 function startWorker(ctl) {
   if (ctl.disposed || ctl.compacting) return null
   if (ctl.worker.running) return ctl.worker.running
+  if (saveFailureBackoffActive(ctl)) return null
   if (ctl.worker.queue.length === 0) return null
+  let stopForSaveBackoff = false
   const promise = (async () => {
     while (!ctl.disposed && !ctl.compacting) {
       const task = ctl.worker.queue.shift()
@@ -2917,6 +3013,7 @@ function startWorker(ctl) {
         if (succeeded) {
           ctl.worker.lastError = null
           ctl.worker.lastFailureAt = 0
+          ctl.worker.lastSaveFailureAt = 0
         }
       } catch (error) {
         if (ctl.disposed) break
@@ -2956,6 +3053,10 @@ function startWorker(ctl) {
         } else {
           ctl.worker.lastError = error
           ctl.worker.lastFailureAt = Date.now()
+          if (error?.code === 'LOCAL_SAVE_FAILED') {
+            ctl.worker.lastSaveFailureAt = ctl.worker.lastFailureAt
+            stopForSaveBackoff = true
+          }
           ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
           noteWorkerFailure(ctl, error, false, activeTarget)
         }
@@ -2964,6 +3065,7 @@ function startWorker(ctl) {
         ctl.worker.input = null
         ctl.worker.current = null
       }
+      if (stopForSaveBackoff) break
       const throughSeq = task.throughSeq ?? task.targetSeq
       if ((succeeded || invalidated || supersededByCommit) && !ctl.worker.queue.length) {
         try {
@@ -2977,7 +3079,7 @@ function startWorker(ctl) {
   })().finally(() => {
     if (ctl.worker.running === promise) ctl.worker.running = null
     ctl.worker.current = null
-    if (ctl.disposed || ctl.compacting) return
+    if (ctl.disposed || ctl.compacting || stopForSaveBackoff) return
     if (ctl.worker.queue.length > 0) {
       const next = startWorker(ctl)
       if (next && typeof next.catch === 'function') {
@@ -3071,6 +3173,7 @@ export function maybeStartCatchup(ctl, { ignoreThrottle = false } = {}) {
     if (!throttled) extendRunningBacklog(ctl)
     return ctl.worker.running
   }
+  if (!ignoreThrottle && saveFailureBackoffActive(ctl)) return null
   if (ctl.worker.queue.length > 0) return startWorker(ctl)
   if (throttled) return null
   const added = enqueueUncoveredRounds(ctl, 'catch-up')

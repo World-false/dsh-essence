@@ -494,6 +494,8 @@ window.__ModuleLoader__.load({
       'record.activeSummaryTitle': '主动压缩历史摘要',
       'record.memoryLoading': '正在读取完整记忆…',
       'record.memoryMissing': '没有找到这次压缩保存的完整记忆。',
+      'record.summaryLabel': '归档正文',
+      'record.summarySaveFailed': '压缩成功，但归档正文保存失败',
       'record.memoryEmpty': '这次压缩尚未生成可查看的完整记忆。',
       'record.memoryError': '完整记忆读取失败。',
       'record.noMemory': '这次压缩尚未成功，暂无完整记忆。',
@@ -862,6 +864,8 @@ window.__ModuleLoader__.load({
       'record.activeSummaryTitle': 'Active historical summary',
       'record.memoryLoading': 'Loading full memory…',
       'record.memoryMissing': 'No saved full memory was found for this compression.',
+      'record.summaryLabel': 'Archived text',
+      'record.summarySaveFailed': 'Compression succeeded, but the archived full text could not be saved.',
       'record.memoryEmpty': 'This compression has not produced a viewable full memory yet.',
       'record.memoryError': 'Could not load the full memory.',
       'record.noMemory': 'This compression has not succeeded yet, so there is no full memory.',
@@ -3527,6 +3531,9 @@ window.__ModuleLoader__.load({
               record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
               record.cacheReadTokens != null ? h(Detail, { label: t('record.cacheReadTokensLabel'), value: formatNumber(record.cacheReadTokens) }) : null,
               record.reasoningEffort ? h(Detail, { label: t('record.reasoningEffortLabel'), value: record.reasoningEffort }) : null,
+              record.status === 'success' && record.summarySaved === false
+                ? h(Detail, { label: t('record.summaryLabel'), value: t('record.summarySaveFailed') })
+                : null,
               h(Detail, { label: t('record.updatedLabel'), value: formatDateTime(record.updatedAt) }),
               h(Detail, { label: t('record.finishedLabel'), value: formatDateTime(record.finishedAt) }),
             ),
@@ -3586,6 +3593,9 @@ window.__ModuleLoader__.load({
                   : null,
                 isActive && record.generation > 1
                   ? h('span', { className: 'slim-cv-kind' }, t('compaction.generation', { gen: record.generation }))
+                  : null,
+                record.status === 'success' && record.summarySaved === false
+                  ? h('span', { className: 'slim-cv-kind' }, t('record.summarySaveFailed'))
                   : null,
                 h(StatusPill, { status: record.status, t }),
               ),

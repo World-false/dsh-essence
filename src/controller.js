@@ -481,7 +481,11 @@ export function makeController({ agent, session, store, config, logger, state, r
             if (atomicGuard && !atomicGuard(liveView, current)) return false
             return true
           })
-          if (ctl.disposed) return skipped()
+          // Only an unpublished write may be reported as skipped on dispose.
+          // If save() already returned true the bytes are on disk; a dispose
+          // racing in right after the rename must not rewrite that real
+          // commit into a false "nothing changed".
+          if (ctl.disposed && published !== true) return skipped()
           if (published === false) signal?.throwIfAborted()
           const liveView = ctl.view()
           if (atomicGuard && !atomicGuard(liveView, current)) throw staleError()
@@ -490,6 +494,13 @@ export function makeController({ agent, session, store, config, logger, state, r
             if (published === false) throw atomicGuard ? staleError() : historyChangedError()
             ctl.state = checked
             return { changed: true, state: checked }
+          }
+          if (ctl.disposed && published === true) {
+            // The cleaned-up fields could not be re-persisted after dispose,
+            // but the version already on disk is `current`; report that
+            // truth instead of a skipped/no-change result.
+            ctl.state = current
+            return { changed: true, state: current, disposedAfterPublish: true }
           }
           if (atomicGuard) throw staleError()
           // Effective history changed across I/O. Remove invalid fields and
