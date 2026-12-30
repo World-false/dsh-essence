@@ -1264,3 +1264,45 @@ test('EN locale renders WaitNotice and extended COMPACT_ERROR_CODES without Chin
   assert.match(waitText, /Compressing previous turn memory/)
   assert.equal(/[\u4e00-\u9fff]/.test(waitText), false, `Chinese leaked in EN WaitNotice: ${waitText}`)
 })
+
+test('batch3 #19: ruler total visible context and share percent include retainedEstimatedTokens without inflating selected tokens', async () => {
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [
+          { id: 'r1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', preview: 'q1', estimatedMainTokens: 400 },
+          { id: 'r2', kind: 'round', startTurn: 2, endTurn: 2, label: '第 2 轮', shortLabel: '2', preview: 'q2', estimatedMainTokens: 600 },
+        ],
+        totalClosedRounds: 2,
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        retainedEstimatedTokens: 1000,
+        fixedRetainedEstimatedTokens: 1200,
+        mainEstimatedTokens: 2200,
+        compressionDelayTurns: 0,
+        busy: false,
+      })
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-retained-19', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-retained-19' })
+  let ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  // Click "一键全选" to select rounds 1-2 (400 + 600 = 1000 tokens).
+  // Total visible = 400 + 600 + retained(1000) = 2000 tokens -> share = 50% (not 100%).
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const text = textOf(modal.tree)
+  assert.match(text, /当前可见上下文约\s+2,000\s+tokens/)
+  assert.match(text, /~1,000/)
+  const animated = collectNodes(modal.tree).filter(n => typeof n.tag === 'function' && typeof n.props?.value === 'number')
+  assert.ok(animated.some(n => n.props.value === 1000), `expected selected AnimatedNumber(1000), got ${animated.map(n => n.props.value)}`)
+  const shareNode = animated.find(n => typeof n.props.format === 'function')
+  assert.ok(shareNode, 'expected share percent AnimatedNumber')
+  assert.equal(shareNode.props.value, 50)
+  assert.equal(shareNode.props.format(shareNode.props.value), '50%')
+})

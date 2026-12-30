@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { captureEffective } from './effective.js'
 import {
   autoEligibleUnits,
+  buildSlimContextView,
+  buildSlimMessages,
   compactionDialogue,
   compactionDialogueBySeq,
   compactionDialogueForSeqs,
@@ -1347,6 +1349,28 @@ function publicRulerItem(item) {
   }
 }
 
+/**
+ * Fixed retained baseline vs compressible totals (batch 3, #19). Native
+ * system/developer/plugin messages and the stable header survive compression
+ * verbatim, so they count toward the main-request total and the fixed
+ * baseline — never toward a round's estimatedMainTokens or projected savings.
+ */
+function retainedBaselineTokens(ctl, view, state) {
+  const sessionId = ctl.session.id
+  const projected = buildSlimContextView({
+    view, state, sessionId, mode: ctl.config?.mode, estimateMessagesTokens,
+  })
+  const retainedEstimatedTokens = projected?.retained?.estimatedTokens ?? 0
+  return {
+    mainEstimatedTokens: estimateMessagesTokens(buildSlimMessages({
+      view, state, sessionId, mode: ctl.config?.mode,
+    })),
+    retainedEstimatedTokens,
+    headerEstimatedTokens: projected?.header?.estimatedTokens ?? 0,
+    fixedRetainedEstimatedTokens: retainedEstimatedTokens + (projected?.header?.estimatedTokens ?? 0),
+  }
+}
+
 export function inspectCompactionRuler(ctl) {
   if (!ctl || ctl.disposed) throw new Error('Essence 会话已关闭')
   const view = ctl.view()
@@ -1356,12 +1380,19 @@ export function inspectCompactionRuler(ctl) {
   const memoryEstimatedTokens = hasValidMemory
     ? estimateMessagesTokens([memoryMessage(state.memory, ctl.session.id, view.transcript.closedRounds)])
     : 0
+  const baseline = retainedBaselineTokens(ctl, view, state)
   return {
     items: items.map(publicRulerItem),
     totalClosedRounds: view.transcript.closedRounds.length,
     hasMemory: hasValidMemory,
     memoryThroughTurn: state.memory?.coversThroughTurn ?? null,
     memoryEstimatedTokens,
+    // Total main-request estimate (includes fixed retained messages that the
+    // per-round estimatedMainTokens deliberately exclude).
+    mainEstimatedTokens: baseline.mainEstimatedTokens,
+    retainedEstimatedTokens: baseline.retainedEstimatedTokens,
+    headerEstimatedTokens: baseline.headerEstimatedTokens,
+    fixedRetainedEstimatedTokens: baseline.fixedRetainedEstimatedTokens,
     compressionDelayTurns: ctl.state.compressionDelayTurns,
     busy: Boolean(ctl.compacting),
   }
@@ -1589,6 +1620,9 @@ function serializePreviewJob(job) {
     succeededCount,
     failedCount,
     errorMessage: job.errorMessage,
+    mainEstimatedTokens: job.mainEstimatedTokens ?? null,
+    retainedEstimatedTokens: job.retainedEstimatedTokens ?? null,
+    fixedRetainedEstimatedTokens: job.fixedRetainedEstimatedTokens ?? null,
     groups: job.groups.map(serializePreviewGroup),
   }
 }
@@ -1759,6 +1793,10 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
     finishedAt: null,
     errorMessage: null,
     groups: plannedGroups,
+    // Snapshot of total/fixed-retained accounting at preview creation.
+    // Per-group beforeTokens/savedTokens stay based on compressible rounds
+    // only; retained messages are never counted as savable.
+    ...retainedBaselineTokens(ctl, view, state),
     abortController,
     promise: null,
   }
@@ -2051,6 +2089,7 @@ function refreshPreviewJobAgainstLive(ctl, job) {
   const liveMemoryTokens = liveMemory
     ? estimateMessagesTokens([memoryMessage(liveMemory, ctl.session.id, liveTranscript.closedRounds)])
     : 0
+  Object.assign(job, retainedBaselineTokens(ctl, liveView, liveState))
 
   for (const group of job.groups) {
     if (group.status === 'cancelled') continue

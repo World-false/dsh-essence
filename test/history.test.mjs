@@ -295,7 +295,10 @@ test('list mode returns all short previews and handles attachments', async () =>
   }
   const { chat } = sessionHistoryTools(events)
   const all = await chat({ mode: 'list' })
-  assert.match(all.text, /第 1 轮｜\[无文本内容\]/)
+  // Batch 3 #20: a pure-image first message now shows its image placeholder
+  // instead of [无文本内容]. This fixture places attachmentId flat on the block
+  // rather than nested under attachment.attachmentId, so private-image is omitted.
+  assert.match(all.text, /第 1 轮｜\[图片引用/)
   assert.match(all.text, /第 2 轮｜问{59}…｜/)
   assert.doesNotMatch(all.text, /private-image|PRIVATE_TAIL/)
   assert.equal(all.totalTurns, 25)

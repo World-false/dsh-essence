@@ -244,7 +244,11 @@ export function compactionDialogue(view, afterSeq = -1, throughSeq = Infinity, e
 /**
  * Compute the exact messages that `buildSlimMessages` emits for a single closed
  * round when it is NOT compacted (used for accurate before-compaction token
- * estimation in the preview UI).
+ * estimation in the preview UI). Native system/developer/plugin messages are
+ * deliberately excluded here: they survive compression, so counting them in a
+ * round's compressible tokens would inflate the projected savings. They are
+ * accounted separately as fixed retained baseline (see `retained` in
+ * buildSlimContextView).
  */
 export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDeferred = false }) {
   const { entries } = view
@@ -263,6 +267,8 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDefer
     }
   })
   const out = []
+  const spillEntry = spillEntriesOf(state?.spill).find(item => item.turn === round.turn) ?? null
+  const spillOps = spillEntry ? operationsByResultSeq(round) : null
   entries.forEach((entry, i) => {
     if (entry.turn !== round.turn) return
     const { message } = entry
@@ -271,7 +277,8 @@ export function mainMessagesForRound({ view, state, round, mode = 'ptc', isDefer
     const realUser = isRealUserMessage(message)
     if (!keepStructured && !realUser && message.role !== 'assistant' && message.role !== 'tool') return
     if (effectiveDeferred && !roundInfo.overflow) {
-      out.push(message)
+      const projected = spilledProjection(message, entry.seq, round.turn, spillEntry, spillOps)
+      if (projected) out.push(projected)
     } else {
       appendDialogue(out, entry, round, roundInfo, 'main', mode)
     }
@@ -295,6 +302,102 @@ export function uncoveredRoundsInUnit(unit, state, closedRounds = unit.rounds) {
   return unitHasUncoveredRounds(unit, covered, compacted)
     ? unit.rounds.filter(round => round.endSeq > covered && !compacted.has(round.endSeq))
     : []
+}
+
+/**
+ * Normalized spill entries from either the current multi-turn shape
+ * (`{turns:[{turn,resultSeqs,reasoningSeqs}]}` plus a legacy mirror) or the
+ * legacy single-turn shape (`{turn,resultSeqs,reasoningSeqs}`) found in older
+ * persisted state files. Pure shape handling: seq validity against the event
+ * log is the caller's job (see normalizeState).
+ */
+export function spillEntriesOf(spill) {
+  if (!spill || typeof spill !== 'object') return []
+  const byTurn = new Map()
+  const add = (turn, resultSeqs, reasoningSeqs) => {
+    if (!Number.isInteger(turn) || turn < 0) return
+    const clean = seqs => [...new Set((Array.isArray(seqs) ? seqs : []).filter(seq => Number.isInteger(seq) && seq >= 0))].sort((a, b) => a - b)
+    const existing = byTurn.get(turn) ?? { turn, resultSeqs: [], reasoningSeqs: [] }
+    existing.resultSeqs = clean([...existing.resultSeqs, ...clean(resultSeqs)])
+    existing.reasoningSeqs = clean([...existing.reasoningSeqs, ...clean(reasoningSeqs)])
+    byTurn.set(turn, existing)
+  }
+  if (Array.isArray(spill.turns)) {
+    for (const entry of spill.turns) {
+      if (entry && typeof entry === 'object') add(entry.turn, entry.resultSeqs, entry.reasoningSeqs)
+    }
+  }
+  // Legacy single-turn field / mirror: union-merge so a mirror that is a
+  // subset of `turns` changes nothing and a legacy-only file loses nothing.
+  add(spill.turn, spill.resultSeqs, spill.reasoningSeqs)
+  return [...byTurn.values()]
+    .filter(entry => entry.resultSeqs.length > 0 || entry.reasoningSeqs.length > 0)
+    .sort((a, b) => a.turn - b.turn)
+}
+
+/** Canonical persisted spill: authoritative `turns` plus a legacy mirror of one entry. */
+export function buildSpill(entries, mirrorTurn = null) {
+  const clean = spillEntriesOf({ turns: entries })
+  if (clean.length === 0) return null
+  const mirror = clean.find(entry => entry.turn === mirrorTurn) ?? clean.at(-1)
+  return {
+    turn: mirror.turn,
+    resultSeqs: [...mirror.resultSeqs],
+    reasoningSeqs: [...mirror.reasoningSeqs],
+    turns: clean.map(entry => ({ turn: entry.turn, resultSeqs: [...entry.resultSeqs], reasoningSeqs: [...entry.reasoningSeqs] })),
+  }
+}
+
+/** Turns whose spill may still be live: the open turn plus every deferred (delayed/pending) turn. */
+export function spillWindowTurns(state, transcript) {
+  const turns = new Set()
+  if (transcript?.openRound) turns.add(transcript.openRound.turn)
+  if (transcript?.closedRounds?.length) {
+    const bySeq = new Map(transcript.closedRounds.map(round => [round.endSeq, round.turn]))
+    for (const seq of deferredRoundSeqs(transcript.closedRounds, state)) {
+      if (bySeq.has(seq)) turns.add(bySeq.get(seq))
+    }
+  }
+  return turns
+}
+
+/**
+ * Drop spill entries whose turn has left the open/deferred window (compressed,
+ * archived, covered by memory, or gone after a rewind). Returns the original
+ * object unchanged when nothing was pruned so state-identity checks stay cheap.
+ * Without a transcript the window is unknowable, so the spill is kept as-is.
+ */
+export function pruneSpillToWindow(spill, state, transcript) {
+  if (!spill) return null
+  if (!transcript?.byTurn && !transcript?.closedRounds) return spill
+  const entries = spillEntriesOf(spill)
+  if (entries.length === 0) return null
+  const window = spillWindowTurns(state, transcript)
+  const kept = entries.filter(entry => window.has(entry.turn))
+  if (kept.length === 0) return null
+  if (kept.length === entries.length && Array.isArray(spill.turns)) return spill
+  return buildSpill(kept, transcript?.openRound?.turn ?? null)
+}
+
+function spilledProjection(message, seq, turn, entry, recordForSeq) {
+  if (!entry) return message
+  if (message.role === 'tool' && entry.resultSeqs.includes(seq)) {
+    const op = recordForSeq?.get(seq)
+    return withContent(message, [{ type: 'text', text: '[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。需要时调用 read_tool_call({turn:' + turn + ', call:"' + (op?.displayId ?? '') + '"}) 查看有效结果。' }])
+  }
+  if (message.role === 'assistant' && entry.reasoningSeqs.includes(seq)) {
+    const content = message.content.filter(block => block.type !== 'reasoning')
+    return content.length > 0 ? withContent(message, content) : null
+  }
+  return message
+}
+
+function operationsByResultSeq(round) {
+  const map = new Map()
+  for (const op of round?.operations?.records ?? []) {
+    for (const seq of op.resultEventSeqs ?? []) map.set(seq, op)
+  }
+  return map
 }
 
 // Count completed units before excluding covered/compacted rounds. A manually
@@ -381,12 +484,18 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
     }
   }
 
-  const spill = openRound && state?.spill?.turn === openRound.turn ? state.spill : null
-  const spilledResults = new Set(spill?.resultSeqs)
-  const spilledReasoning = new Set(spill?.reasoningSeqs)
-  const operations = new Map()
-  if (spilledResults.size) for (const op of openRound.operations.records) {
-    for (const seq of op.resultEventSeqs) operations.set(seq, op)
+  // Spill entries live per turn: the open turn plus any deferred turns whose
+  // pressure spill was recorded while they were open (batch 3, #8).
+  const spillByTurn = new Map(spillEntriesOf(state?.spill).map(entry => [entry.turn, entry]))
+  const spillOpsByTurn = new Map()
+  const spillOpsFor = (turn) => {
+    if (!spillOpsByTurn.has(turn)) spillOpsByTurn.set(turn, operationsByResultSeq(byTurn.get(turn)))
+    return spillOpsByTurn.get(turn)
+  }
+  const projectSpilled = (message, seq, turn) => {
+    const entry = spillByTurn.get(turn)
+    if (!entry) return message
+    return spilledProjection(message, seq, turn, entry, spillOpsFor(turn))
   }
 
   const last = new Map()
@@ -419,6 +528,11 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
   }
 
   const systemMessages = []
+  // Native messages that survive compression verbatim (system updates,
+  // developer, skill-invocations, plugin context). Tracked separately for the
+  // preview so they count toward the fixed retained baseline, never toward
+  // per-round compressible/savable tokens (batch 3, #19).
+  const retainedMessages = collectContext ? [] : null
   const rules = []
   const catalogs = []
   const pendingTail = collectContext ? compressionUnits(closed).pending : null
@@ -551,6 +665,7 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
         emitMemoryBefore(memoryThrough !== null && Number.isInteger(pos) && pos > memoryThrough)
         if (collectContext && !(activeGroup && round && activeGroup.endSeq === round.endSeq)) flushGroup()
         history.push(message) // native system updates, developer messages, skill-invocations and plugin context
+        if (retainedMessages) retainedMessages.push(message)
       } else if (!round) {
         // A closed empty/cancelled turn is not a conversation.
       } else if (!roundInfo) {
@@ -610,8 +725,11 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
         }
       } else if (deferred.has(round.endSeq) && !roundInfo.overflow) {
         emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
-        history.push(message)
-        pushGroupMessage('deferred-round', round, roundInfo, message)
+        const projected = projectSpilled(message, seq, turn)
+        if (projected) {
+          history.push(projected)
+          pushGroupMessage('deferred-round', round, roundInfo, projected)
+        }
       } else {
         emitMemoryBefore(memoryThrough !== null && round.endSeq > memoryThrough)
         const beforeLen = history.length
@@ -639,18 +757,12 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
     // Open turn (and any trailing non-turn entries) in native order.
     if (turn === undefined || (!realUser && message.role !== 'assistant' && message.role !== 'tool')) {
       live.push(message)
+      if (retainedMessages) retainedMessages.push(message)
     } else if (!round) {
       // Closed empty/cancelled turn after boundary (defensive).
     } else if (!round.closed) {
-      const op = spilledResults.has(seq) && operations.get(seq)
-      if (message.role === 'tool' && op) {
-        live.push(withContent(message, [{ type: 'text', text: '[Slim 上下文保护] 这次工具调用的返回原文已暂时移出当前轮模型上下文，以腾出空间。需要时调用 read_tool_call({turn:' + turn + ', call:"' + op.displayId + '"}) 查看有效结果。' }]))
-      } else if (message.role === 'assistant' && spilledReasoning.has(seq)) {
-        const content = message.content.filter(b => b.type !== 'reasoning')
-        if (content.length) live.push(withContent(message, content))
-      } else {
-        live.push(message)
-      }
+      const projected = projectSpilled(message, seq, turn)
+      if (projected) live.push(projected)
     }
   }
 
@@ -684,6 +796,13 @@ function projectSlimMessages({ view, state, sessionId, mode = 'ptc', estimateMes
         runtimeChars,
         totalChars: systemChars + rulesChars + catalogsChars + runtimeChars,
         estimatedTokens: estimateMessagesTokens(headerMessages),
+      },
+      // Fixed retained baseline: native messages kept verbatim before/after
+      // compression. Included in total main size, excluded from savable tokens.
+      retained: {
+        count: retainedMessages.length,
+        chars: sumChars(retainedMessages),
+        estimatedTokens: estimateMessagesTokens(retainedMessages),
       },
       items: contextItems,
     },

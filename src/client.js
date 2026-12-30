@@ -738,6 +738,7 @@ window.__ModuleLoader__.load({
       'context.refreshAria': '刷新发送上下文',
       'context.delay': '延迟保留 {count} 轮',
       'context.headerSummary': '基础头部：规则 {rules} · 技能目录 {catalogs} · 环境 {runtime}（共 {chars} 字符）',
+      'context.retainedTotals': '插件/系统保留：{count} 条 · {chars} 字符 · 约 {tokens} tokens',
       'context.modifiedTotals': '插件修改/注入：{chars} 字符 · 约 {tokens} tokens',
       'context.historyTotals': '历史区合计：{chars} 字符 · 约 {tokens} tokens',
       'context.filterModified': '仅插件修改/注入',
@@ -1108,6 +1109,7 @@ window.__ModuleLoader__.load({
       'context.refreshAria': 'Refresh request context',
       'context.delay': 'Delay {count} turn(s)',
       'context.headerSummary': 'Header: rules {rules} · skills {catalogs} · runtime {runtime} ({chars} chars)',
+      'context.retainedTotals': 'Retained (plugin/system): {count} · {chars} chars · ~{tokens} tokens',
       'context.modifiedTotals': 'Plugin modified/injected: {chars} chars · ~{tokens} tokens',
       'context.historyTotals': 'History total: {chars} chars · ~{tokens} tokens',
       'context.filterModified': 'Modified/injected only',
@@ -2132,8 +2134,10 @@ window.__ModuleLoader__.load({
           info: describeTask(task),
         })).filter(entry => entry.info !== null)
 
+        const retainedTokens = ruler?.retainedEstimatedTokens ?? 0
         const totalVisibleContextTokens = items.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
           + (ruler?.hasMemory ? (ruler.memoryEstimatedTokens ?? 0) : 0)
+          + retainedTokens
         const totalSelectedTokens = describedTasks.reduce((sum, e) => sum + e.info.tokens, 0)
         const selectedSharePercent = totalVisibleContextTokens > 0
           ? Math.min(100, Math.round((totalSelectedTokens / totalVisibleContextTokens) * 100))
@@ -3819,6 +3823,10 @@ window.__ModuleLoader__.load({
           const counts = data.counts ?? {}
           const header = data.header ?? {}
           const totals = data.totals ?? {}
+          const retained = data.retained ?? {}
+          const retainedCount = retained.count ?? 0
+          const retainedChars = totals.retainedChars ?? retained.chars ?? 0
+          const retainedTokens = totals.retainedEstimatedTokens ?? retained.estimatedTokens ?? 0
 
           return h('div', null,
             ctxError ? h('div', { className: 'slim-cv-error', role: 'status', style: { marginBottom: 10 } }, ctxError) : null,
@@ -3853,6 +3861,16 @@ window.__ModuleLoader__.load({
                     chars: formatNumber(header.totalChars ?? 0),
                   })),
               ),
+              (retainedCount > 0 || retainedChars > 0 || retainedTokens > 0)
+                ? h('div', { className: 'slim-ctx-summary-row' },
+                    h('span', { className: 'slim-cv-meta-item' },
+                      t('context.retainedTotals', {
+                        count: formatNumber(retainedCount),
+                        chars: formatNumber(retainedChars),
+                        tokens: formatNumber(retainedTokens),
+                      })),
+                  )
+                : null,
             ),
             h('div', { className: 'slim-ctx-toolbar' },
               h('div', { className: 'slim-ctx-filter', role: 'group' },

@@ -630,6 +630,7 @@ export class SlimHistoryService {
         normalizedMode,
         compressionDelayTurns,
         projected.header,
+        projected.retained,
         projected.items.map(item => item.kind === 'deferred-round'
           ? [item.kind, item.turn, item.endSeq, item.reason, item.messageCount, item.toolCallCount, item.totalChars, item.estimatedTokens, item.preview]
           : [item.kind, item.segmentId ?? item.endSeq ?? item.coversThroughSeq ?? null, item.chars, item.estimatedTokens, summaryDigestFor(item.text)]),
@@ -647,9 +648,15 @@ export class SlimHistoryService {
           modifiedEstimatedTokens,
           deferredChars,
           deferredEstimatedTokens,
+          // Fixed retained baseline (native system/developer/plugin messages
+          // kept verbatim). Reported separately: not part of the slim-modified
+          // history totals above and never counted as compressible/savable.
+          retainedChars: projected.retained?.chars ?? 0,
+          retainedEstimatedTokens: projected.retained?.estimatedTokens ?? 0,
           historyChars: modifiedChars + deferredChars,
           historyEstimatedTokens: modifiedEstimatedTokens + deferredEstimatedTokens,
         },
+        retained: projected.retained ?? null,
         items: projected.items,
         revision,
       }

@@ -1,6 +1,7 @@
 import { captureEffective } from './effective.js'
 import { collapseDuplicatedSummary, MAX_RECOVERY_LEVELS } from './compression.js'
 import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
+import { buildSpill, pruneSpillToWindow, spillEntriesOf } from './context.js'
 import { computeRangeDigest, emptyState, effectiveDigests, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
 
 function isTurnEndFor(events, seq, turn) {
@@ -345,17 +346,31 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
     state.archive = { throughTurn: archive.throughTurn, throughSeq: archive.throughSeq, historyDigest: archive.historyDigest }
   }
 
-  const spill = raw.spill
-  if (openRound && spill && typeof spill === 'object' && spill.turn === openRound.turn) {
-    const resultSeqs = Array.isArray(spill.resultSeqs)
-      ? [...new Set(spill.resultSeqs.filter(seq => Number.isInteger(seq) && seq >= 0 && seq < events.length))].sort((a, b) => a - b)
-      : []
-    const reasoningSeqs = Array.isArray(spill.reasoningSeqs)
-      ? [...new Set(spill.reasoningSeqs.filter(seq => Number.isInteger(seq) && seq >= 0 && seq < events.length))].sort((a, b) => a - b)
-      : []
-    if (resultSeqs.length > 0 || reasoningSeqs.length > 0) {
-      state.spill = { turn: openRound.turn, resultSeqs, reasoningSeqs }
+  // Spill may span the open turn plus deferred turns. Legacy single-turn
+  // files migrate losslessly via spillEntriesOf. Range-validate every seq,
+  // then drop only provably dead entries: turns absent from the transcript
+  // (rewind/fork), or closed rounds already compacted/archived/covered.
+  // Delay-window membership itself is enforced live by pruneSpillToWindow in
+  // validState, because the configured delay may not be known at load time.
+  {
+    let entries = spillEntriesOf(raw.spill).map(entry => ({
+      turn: entry.turn,
+      resultSeqs: entry.resultSeqs.filter(seq => seq < events.length),
+      reasoningSeqs: entry.reasoningSeqs.filter(seq => seq < events.length),
+    })).filter(entry => entry.resultSeqs.length > 0 || entry.reasoningSeqs.length > 0)
+    if (transcript?.byTurn) {
+      const coveredSeq = Math.max(fullThrough, state.memory?.coversThroughSeq ?? -1)
+      const archiveThrough = state.archive?.throughSeq ?? -1
+      entries = entries.filter((entry) => {
+        const round = transcript.byTurn.get(entry.turn)
+        if (!round) return false
+        if (!round.closed) return true
+        return round.endSeq > coveredSeq && round.endSeq > archiveThrough && !isRoundCompacted(state, round.endSeq)
+      })
+    } else {
+      entries = openRound ? entries.filter(entry => entry.turn === openRound.turn) : []
     }
+    if (entries.length > 0) state.spill = buildSpill(entries, openRound?.turn ?? null)
   }
   state.compression = normalizeCompression(raw.compression, events, state, digests, transcript)
   return state
@@ -403,9 +418,15 @@ function validState(state, digests, view = null) {
     && (retryUncovered ?? !compactedSeqs.has(rawRetry.targetSeq))
     ? rawRetry
     : null
+  // Spill entries expire as soon as their turn leaves the open/deferred
+  // window (compressed, archived, covered, or delay window moved past it).
+  const spill = pruneSpillToWindow(state.spill, {
+    ...state, compactions: finalCompactions, compaction, memory, archive,
+  }, transcript)
   if (!compactionsChanged && compaction === state.compaction && memory === state.memory && archive === state.archive &&
+      spill === state.spill &&
       last === state.compression.last && retry === state.compression.retry) return state
-  return { ...state, compactions: finalCompactions, compaction, memory, archive, compression: { last, retry } }
+  return { ...state, compactions: finalCompactions, compaction, memory, archive, spill, compression: { last, retry } }
 }
 
 export function makeController({ agent, session, store, config, logger, state, rejectedMemorySeq }) {

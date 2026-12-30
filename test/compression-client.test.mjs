@@ -572,3 +572,43 @@ test('compression view loads compressionContext only on tab switch, supports fil
   assert.ok(emptyTitles.includes('会话未在运行，无法读取实时发送顺序'), `titles=${emptyTitles}`)
   assert.match(view.text(), /已保存并校验/)
 })
+
+test('compression context tab shows retained plugin/system baseline when present and hides it when empty', async () => {
+  let retained = { count: 2, chars: 4200, estimatedTokens: 1050 }
+  const dataset = () => ({
+    compressionOverview: { revision: 'rev-ret', summary: { total: 0 }, memory: null, current: null },
+    compressionRecords: { records: [], hasMore: false, nextCursor: null },
+    compressionCurrent: { current: null },
+  })
+  const view = mountCompressionView(async (method) => {
+    if (method === 'compressionContext') {
+      return ok({
+        live: true,
+        mode: 'ptc',
+        presetLabel: 'Essence-标准',
+        compressionDelayTurns: 0,
+        header: { rulesCount: 1, catalogsCount: 1, runtimeCount: 1, totalChars: 100 },
+        counts: { activeCompaction: 0, autoMemory: 0, slimRound: 1, archiveNotice: 0, deferredRound: 0 },
+        totals: {
+          modifiedChars: 100, modifiedEstimatedTokens: 25,
+          deferredChars: 0, deferredEstimatedTokens: 0,
+          retainedChars: retained.chars, retainedEstimatedTokens: retained.estimatedTokens,
+          historyChars: 100, historyEstimatedTokens: 25,
+        },
+        retained,
+        items: [{ kind: 'slim-round', turn: 1, endSeq: 1, messageCount: 1, toolCallCount: 0, chars: 100, estimatedTokens: 25, preview: 'q1', text: 'q1' }],
+        revision: 'ctx-ret-' + retained.count,
+      })
+    }
+    return ok(dataset()[method])
+  })
+  await view.settle()
+  const contextTab = view.nodes().find(node => node.props?.role === 'tab' && textOf(node) === '发送上下文')
+  contextTab.props.onClick()
+  await view.settle()
+  assert.match(view.text(), /插件\/系统保留：2 条 · 4,200 字符 · 约 1,050 tokens/)
+
+  retained = { count: 0, chars: 0, estimatedTokens: 0 }
+  await view.click('刷新发送上下文')
+  assert.doesNotMatch(view.text(), /插件\/系统保留/)
+})

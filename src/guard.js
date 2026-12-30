@@ -1,4 +1,4 @@
-import { buildSlimMessages } from './context.js'
+import { buildSlimMessages, buildSpill, spillEntriesOf, spillWindowTurns } from './context.js'
 import { compactedSeqSet, fullCompactionAnchor } from './controller.js'
 import { effectiveDigests } from './store.js'
 
@@ -112,11 +112,17 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
   const messagesForState = state => buildSlimMessages({ view: snapshot, state, sessionId: ctl.session.id, mode: ctl.config?.mode })
   const tokenCount = state => estimateMessagesTokens(messagesForState(state))
 
+  let knownTokens = null
   const result = await ctl.mutate((original) => {
+    const finish = (state, tokens) => { knownTokens = tokens; return state }
     const originalTokens = tokenCount(original)
-    if (originalTokens <= target && !minimalCut) return original
+    if (originalTokens <= target && !minimalCut) return finish(original, originalTokens)
     const open = transcript.openRound
-    const baseSpill = open && original.spill?.turn === open.turn ? original.spill : null
+    // Spill entries of other turns (open/deferred window) are preserved and
+    // pruned here; only the open turn's entry seeds new candidates.
+    const windowTurns = spillWindowTurns(original, transcript)
+    const baseEntries = spillEntriesOf(original.spill).filter(entry => windowTurns.has(entry.turn))
+    const baseSpill = open ? baseEntries.find(entry => entry.turn === open.turn) ?? null : null
 
     const resultCandidates = []
     if (open) {
@@ -147,54 +153,85 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
       for (const event of open.events) {
         if (event.type !== 'assistant/message' || !projected.has(event.seq) || existingReasoning.has(event.seq)) continue
         const message = projected.get(event.seq)
-        const savings = (message.content ?? [])
+        const reasoningSavings = (message.content ?? [])
           .filter(block => block?.type === 'reasoning')
           .reduce((sum, block) => sum + estimateTextTokens(block.text ?? ''), 0)
+        // Clearing every block drops the whole assistant message in the
+        // projection, so the true saving is the full message, not just text.
+        const dropsWholeMessage = !(message.content ?? []).some(block => block && block.type !== 'reasoning')
+        const savings = dropsWholeMessage && reasoningSavings > 0
+          ? estimateMessageTokens(message)
+          : reasoningSavings
         if (savings > 0) reasoningCandidates.push({ seq: event.seq, savings })
       }
       reasoningCandidates.sort((a, b) => (b.savings - a.savings) || (a.seq - b.seq))
     }
 
-    const applyTransient = (start, stopAtTarget, maxCandidates = Infinity) => {
+    // Incremental transient spill: pick candidates by estimated savings
+    // without rebuilding the whole message table per candidate, then verify
+    // with one full token count. If the estimate was off and the verified
+    // total is still over target, keep spilling from the verified deficit.
+    const orderedCandidates = [
+      ...resultCandidates.map(candidate => ({ ...candidate, kind: 'result' })),
+      ...reasoningCandidates.map(candidate => ({ ...candidate, kind: 'reasoning' })),
+    ]
+    const applyTransient = (start, { stopAtTarget = false, maxCandidates = Infinity, initialTokens = null } = {}) => {
       let next = start
-      let changed = false
-      let tokens = tokenCount(next)
+      let estimated = initialTokens ?? tokenCount(next)
       let applied = 0
-      const ensureSpill = () => {
-        if (open && next.spill?.turn === open.turn) return next.spill
-        return { turn: open?.turn ?? 0, resultSeqs: [], reasoningSeqs: [] }
+      let entries = open
+        ? spillEntriesOf(start.spill).filter(entry => windowTurns.has(entry.turn))
+        : []
+      const alreadySpilled = (candidate) => {
+        const entry = entries.find(item => item.turn === open.turn)
+        if (!entry) return false
+        return candidate.kind === 'result' ? entry.resultSeqs.includes(candidate.seq) : entry.reasoningSeqs.includes(candidate.seq)
       }
-      for (const candidate of resultCandidates) {
-        if (applied >= maxCandidates) break
-        if (!open || (stopAtTarget && tokens <= target)) break
-        const spill = ensureSpill()
-        if (spill.resultSeqs.includes(candidate.seq)) continue
-        next = {
-          ...next,
-          spill: { ...spill, resultSeqs: [...spill.resultSeqs, candidate.seq].sort((a, b) => a - b) },
-        }
-        changed = true
+      const spillOne = (candidate) => {
+        entries = entries.some(item => item.turn === open.turn)
+          ? entries.map(item => item.turn === open.turn
+            ? {
+              ...item,
+              resultSeqs: candidate.kind === 'result' ? [...item.resultSeqs, candidate.seq].sort((a, b) => a - b) : item.resultSeqs,
+              reasoningSeqs: candidate.kind === 'reasoning' ? [...item.reasoningSeqs, candidate.seq].sort((a, b) => a - b) : item.reasoningSeqs,
+            }
+            : item)
+          : [...entries, {
+            turn: open.turn,
+            resultSeqs: candidate.kind === 'result' ? [candidate.seq] : [],
+            reasoningSeqs: candidate.kind === 'reasoning' ? [candidate.seq] : [],
+          }].sort((a, b) => a.turn - b.turn)
+        next = { ...next, spill: buildSpill(entries, open.turn) }
+        estimated -= candidate.savings
         applied += 1
-        tokens = tokenCount(next)
       }
-      for (const candidate of reasoningCandidates) {
-        if (applied >= maxCandidates) break
-        if (!open || (stopAtTarget && tokens <= target)) break
-        const spill = ensureSpill()
-        if (spill.reasoningSeqs.includes(candidate.seq)) continue
-        next = {
-          ...next,
-          spill: { ...spill, reasoningSeqs: [...spill.reasoningSeqs, candidate.seq].sort((a, b) => a - b) },
+      let index = 0
+      const takeBatch = () => {
+        let took = false
+        while (open && index < orderedCandidates.length && applied < maxCandidates) {
+          if (stopAtTarget && estimated <= target) break
+          const candidate = orderedCandidates[index]
+          index += 1
+          if (alreadySpilled(candidate)) continue
+          spillOne(candidate)
+          took = true
         }
-        changed = true
-        applied += 1
-        tokens = tokenCount(next)
+        return took
       }
-      return changed ? next : start
+      if (!open || orderedCandidates.length === 0) return { state: start, tokens: estimated }
+      takeBatch()
+      if (next === start) return { state: start, tokens: estimated }
+      let verified = tokenCount(next)
+      while (stopAtTarget && verified > target && index < orderedCandidates.length && applied < maxCandidates) {
+        estimated = verified
+        if (!takeBatch()) break
+        verified = tokenCount(next)
+      }
+      return { state: next, tokens: verified }
     }
 
-    const transientOnly = applyTransient(original, false)
-    const transientSavings = Math.max(0, originalTokens - tokenCount(transientOnly))
+    const transientInfo = applyTransient(original)
+    const transientSavings = Math.max(0, originalTokens - transientInfo.tokens)
 
     // Evaluate archive prefixes over remaining uncompacted Q&A rounds.
     const hiddenThrough = Math.max(original.archive?.throughSeq ?? -1, fullCompactionAnchor(original))
@@ -202,39 +239,45 @@ export async function reducePromptPressure(ctl, { snapshot, targetSlimTokens, mi
     const remainingRounds = transcript.closedRounds.filter(
       round => round.endSeq > hiddenThrough && !compactedSeqs.has(round.endSeq),
     )
-    const variants = [{ state: original, tokens: originalTokens, k: 0 }]
-    for (let index = 0; index < remainingRounds.length; index += 1) {
-      const round = remainingRounds[index]
-      const state = {
-        ...original,
-        archive: { throughTurn: round.turn, throughSeq: round.endSeq, historyDigest: digests.get(round.endSeq) },
-      }
-      variants.push({ state, tokens: tokenCount(state), k: index + 1 })
-    }
+    const archivedState = (round) => ({
+      ...original,
+      archive: { throughTurn: round.turn, throughSeq: round.endSeq, historyDigest: digests.get(round.endSeq) },
+    })
 
     if (minimalCut && originalTokens <= target) {
-      const oneTransient = applyTransient(original, false, 1)
-      if (oneTransient !== original && tokenCount(oneTransient) < originalTokens) return oneTransient
-      const smallestBeneficialArchive = variants.find(variant => variant.k > 0 && variant.tokens < originalTokens)
-      if (smallestBeneficialArchive) {
-        const next = applyTransient(smallestBeneficialArchive.state, false)
-        return tokenCount(next) < originalTokens ? next : original
+      const oneTransient = applyTransient(original, { maxCandidates: 1 })
+      if (oneTransient.state !== original && oneTransient.tokens < originalTokens) {
+        return finish(oneTransient.state, oneTransient.tokens)
       }
-      return original
+      for (const round of remainingRounds) {
+        const state = archivedState(round)
+        if (tokenCount(state) >= originalTokens) continue
+        const nextInfo = applyTransient(state)
+        return nextInfo.tokens < originalTokens
+          ? finish(nextInfo.state, nextInfo.tokens)
+          : finish(original, originalTokens)
+      }
+      return finish(original, originalTokens)
     }
 
-    for (const candidate of variants) {
-      if (candidate.tokens - transientSavings > target) continue
-      const next = applyTransient(candidate.state, true)
-      if (tokenCount(next) <= target) return next
+    // Sequential build-and-test, first fit wins. No binary search: archiving
+    // one more round can add/change an archive notice or move memory, so the
+    // token curve is not monotonic (short/empty rounds can even grow it).
+    for (let index = -1; index < remainingRounds.length; index += 1) {
+      const state = index < 0 ? original : archivedState(remainingRounds[index])
+      const tokens = index < 0 ? originalTokens : tokenCount(state)
+      if (tokens - transientSavings > target) continue
+      const nextInfo = applyTransient(state, { stopAtTarget: true, initialTokens: tokens })
+      if (nextInfo.tokens <= target) return finish(nextInfo.state, nextInfo.tokens)
     }
 
-    if (minimalCut) return original
-    const next = transientOnly
-    return next !== original && tokenCount(next) < originalTokens ? next : original
+    if (minimalCut) return finish(original, originalTokens)
+    return transientInfo.tokens < originalTokens
+      ? finish(transientInfo.state, transientInfo.tokens)
+      : finish(original, originalTokens)
   })
 
-  const tokensAfter = tokenCount(result.state)
+  const tokensAfter = knownTokens ?? tokenCount(result.state)
   return {
     ...result,
     tokensAfter,
