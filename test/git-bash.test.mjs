@@ -6,8 +6,10 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import {
   buildGitBashEnv,
+  createGitBashDetector,
   createGitBashManager,
   detectGitBash,
+  detectGitBashAsync,
   isExcludedWslBashPath,
   parseExitStatus,
   readShellLimits,
@@ -371,7 +373,7 @@ test('status RPC getShellInfo is owner-only and client hides toggle on non-Windo
 
   // Client UI test for both non-Windows (hidden) and Windows (visible + detected/missing + toggle save)
   const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  async function mountSettings(shellInfo) {
+  async function mountSettings(shellInfo, onGetShellInfo) {
     let bundle, messages
     const registered = new Map()
     const currentSettings = { ...DEFAULT_SLIM_SETTINGS }
@@ -415,7 +417,7 @@ test('status RPC getShellInfo is owner-only and client hides toggle on non-Windo
         rpc: {
           async call(_ch, method, payload) {
             if (method === 'getSettings') return { ok: true, value: { ...currentSettings } }
-            if (method === 'getShellInfo') return { ok: true, value: shellInfo }
+            if (method === 'getShellInfo') return onGetShellInfo ? onGetShellInfo(payload) : { ok: true, value: shellInfo }
             if (method === 'updateSettings') { Object.assign(currentSettings, payload); return { ok: true, value: { ...currentSettings } } }
             return { ok: true, value: null }
           },
@@ -459,9 +461,152 @@ test('status RPC getShellInfo is owner-only and client hides toggle on non-Windo
   assert.equal(winOk.currentSettings.useGitBashInFullAccess, true)
   assert.equal(winOk.nodes(afterToggle).find(n => n.props?.['aria-label'] === '完全权限下改用 Git Bash').props['aria-checked'], 'true')
 
-  // Windows without Git Bash shows missing notice
-  const winMissing = await mountSettings({ platform: 'win32', isWindows: true, gitBash: { available: false, path: null, kind: null, reason: 'not-found' } })
+  // Windows without Git Bash shows missing notice and re-detect button sends refresh: true
+  const shellPayloads = []
+  let shellDetectedOnRefresh = false
+  const winMissing = await mountSettings(null, (payload) => {
+    shellPayloads.push(payload)
+    if (payload?.refresh === true) shellDetectedOnRefresh = true
+    return {
+      ok: true,
+      value: {
+        platform: 'win32',
+        isWindows: true,
+        gitBash: shellDetectedOnRefresh
+          ? { available: true, path: 'E:\\Git\\bin\\bash.exe', kind: 'bin', reason: 'detected' }
+          : { available: false, path: null, kind: null, reason: 'not-found' },
+      },
+    }
+  })
   assert.match(winMissing.text(winMissing.tree), /未检测到可用的 Git Bash/)
+  const refreshBtn = winMissing.nodes(winMissing.tree).find(n => n.tag === 'button' && winMissing.text(n).includes('重新检测'))
+  assert.ok(refreshBtn, 'missing Git Bash UI should render a re-detect button')
+  await refreshBtn.props.onClick()
+  const afterRefresh = await winMissing.settle()
+  assert.equal(shellPayloads.at(-1)?.refresh, true)
+  assert.match(winMissing.text(afterRefresh), /E:\\Git\\bin\\bash\.exe/)
+})
+
+test('detectGitBash and detectGitBashAsync stop registry lookup early on valid bin\\bash.exe and getShellInfo caches async results with short negative TTL and refresh', async (t) => {
+  // 1. Sync detectGitBash stops querying REGISTRY_KEYS after first valid bin\bash.exe hit
+  const syncKeys = []
+  const syncHit = detectGitBash({
+    platform: 'win32',
+    env: { PATH: '' },
+    isFile: makeFileSet(['D:\\FirstGit\\bin\\bash.exe']),
+    queryRegistry: (key) => {
+      syncKeys.push(key)
+      if (key === 'HKLM\\SOFTWARE\\GitForWindows') return 'D:\\FirstGit'
+      return 'D:\\SecondGit'
+    },
+  })
+  assert.equal(syncHit.available, true)
+  assert.equal(syncHit.path, 'D:\\FirstGit\\bin\\bash.exe')
+  assert.deepEqual(syncKeys, ['HKLM\\SOFTWARE\\GitForWindows'])
+
+  // 2. Async detectGitBashAsync stops querying REGISTRY_KEYS after first valid bin\bash.exe hit and uses execFile (not execFileSync)
+  const asyncKeys = []
+  let execFileCalls = 0
+  let execFileSyncCalls = 0
+  const asyncHit = await detectGitBashAsync({
+    platform: 'win32',
+    env: { PATH: '' },
+    isFile: makeFileSet(['D:\\AsyncGit\\bin\\bash.exe']),
+    execFileSync() {
+      execFileSyncCalls += 1
+      throw new Error('sync registry query must not be called')
+    },
+    execFile(_cmd, args, _opts, cb) {
+      execFileCalls += 1
+      asyncKeys.push(args[1])
+      setImmediate(() => {
+        cb(null, '    InstallPath    REG_SZ    D:\\AsyncGit\r\n', '')
+      })
+    },
+  })
+  assert.equal(asyncHit.available, true)
+  assert.equal(asyncHit.path, 'D:\\AsyncGit\\bin\\bash.exe')
+  assert.equal(execFileSyncCalls, 0)
+  assert.equal(execFileCalls, 1)
+  assert.deepEqual(asyncKeys, ['HKLM\\SOFTWARE\\GitForWindows'])
+
+  // 3. Cached detector: repeated calls hit cache; negative result expires after short TTL; refresh bypasses cache
+  let nowMs = 1_000
+  let probeCount = 0
+  let installed = false
+  const detector = createGitBashDetector({
+    platform: 'win32',
+    now: () => nowMs,
+    positiveTtlMs: 600_000,
+    negativeTtlMs: 20_000,
+    detect: async () => {
+      probeCount += 1
+      return installed
+        ? { available: true, path: 'E:\\NewGit\\bin\\bash.exe', kind: 'bin', rootDir: 'E:\\NewGit', reason: 'detected' }
+        : { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+    },
+  })
+
+  const dir = tempDir(t, 'dsh-slim-shellinfo-cache-')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: { handle(channel, handler) { if (channel === '/dsh-slim') rpcHandler = handler } },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin, { shellDetector: detector })
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const signal = new AbortController().signal
+
+  const first = await rpcHandler('getShellInfo', {}, signal, ownerPeer)
+  const second = await rpcHandler('getShellInfo', {}, signal, ownerPeer)
+  assert.equal(first.value.gitBash.available, false)
+  assert.equal(second.value.gitBash.available, false)
+  assert.equal(probeCount, 1, 'repeated getShellInfo calls should hit cache')
+
+  // Explicit refresh bypasses negative cache immediately and picks up newly installed Git Bash
+  installed = true
+  const refreshed = await rpcHandler('getShellInfo', { refresh: true }, signal, ownerPeer)
+  assert.equal(refreshed.value.gitBash.available, true)
+  assert.equal(refreshed.value.gitBash.path, 'E:\\NewGit\\bin\\bash.exe')
+  assert.equal(probeCount, 2)
+
+  // Positive result stays cached beyond negative TTL
+  nowMs += 30_000
+  const cachedPositive = await rpcHandler('getShellInfo', {}, signal, ownerPeer)
+  assert.equal(cachedPositive.value.gitBash.available, true)
+  assert.equal(probeCount, 2)
+
+  // Negative TTL expiration triggers re-probe automatically
+  let negNow = 5_000
+  let negProbes = 0
+  let negInstalled = false
+  const negDetector = createGitBashDetector({
+    platform: 'win32',
+    now: () => negNow,
+    negativeTtlMs: 20_000,
+    detect: async () => {
+      negProbes += 1
+      return negInstalled
+        ? { available: true, path: 'F:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'F:\\Git', reason: 'detected' }
+        : { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+    },
+  })
+  assert.equal((await negDetector.detectInfo()).available, false)
+  assert.equal(negProbes, 1)
+  negInstalled = true
+  negNow += 10_000
+  assert.equal((await negDetector.detectInfo()).available, false)
+  assert.equal(negProbes, 1, 'still inside negative TTL')
+  negNow += 11_000
+  const afterExpiry = await negDetector.detectInfo()
+  assert.equal(afterExpiry.available, true)
+  assert.equal(afterExpiry.path, 'F:\\Git\\bin\\bash.exe')
+  assert.equal(negProbes, 2, 're-probed after negative TTL expired')
+
+  await ctx.fiber.dispose()
 })
 
 test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashManager retries negative detection', () => {

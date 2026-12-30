@@ -1412,3 +1412,132 @@ test('two-turn delay slides over full tool records and compresses only the oldes
     await host.dispose()
   }
 })
+
+test('updateSettings rejects hiding all presets (direct, sequential/concurrent last-2, legacy toggles) and remoteExportList falls back when all hidden on disk', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-preset-guard-')
+  const settingsPath = join(dir, 'storages', 'dsh-slim', 'settings.json')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: {
+      handle(channel, handler) {
+        if (channel === '/dsh-slim') rpcHandler = handler
+      },
+    },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin)
+
+  let rawPresets = [
+    { id: 'slim', name: 'Essence-PTC', isDefault: false },
+    { id: 'slim-standard', name: 'Essence-标准', isDefault: true },
+    { id: 'standard', name: 'Standard', isDefault: false },
+  ]
+  const presetsService = {
+    async remoteExportList() {
+      return { presets: rawPresets.map(item => ({ ...item })) }
+    },
+  }
+  await ctx.plugin({
+    name: 'mock-presets',
+    apply(inner) { inner.provide('agentPresets', presetsService) },
+  })
+  await nextTick()
+
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const signal = new AbortController().signal
+
+  // 1. Direct updateSettings hiding all presets is rejected without mutating disk or memory.
+  const hideAll = await rpcHandler('updateSettings', {
+    hiddenPresetIds: ['slim', 'slim-standard', 'standard'],
+  }, signal, ownerPeer)
+  assert.equal(hideAll.ok, false)
+  assert.equal(hideAll.error.code, 'invalid-request')
+  assert.match(hideAll.error.message, /至少需要保留一个可见预设/)
+  assert.deepEqual((await rpcHandler('getSettings', {}, signal, ownerPeer)).value.hiddenPresetIds, [])
+
+  // 2. With 2 visible presets remaining, concurrent hide of the last 2 rejects the second one.
+  const hideStandard = await rpcHandler('updateSettings', { hiddenPresetIds: ['standard'] }, signal, ownerPeer)
+  assert.equal(hideStandard.ok, true)
+  const [resA, resB] = await Promise.all([
+    rpcHandler('updateSettings', { enableSlimPtc: false }, signal, ownerPeer),
+    rpcHandler('updateSettings', { enableSlimStandard: false }, signal, ownerPeer),
+  ])
+  const results = [resA, resB]
+  assert.equal(results.filter(r => r.ok).length, 1, 'exactly one concurrent hide should succeed')
+  const rejected = results.find(r => !r.ok)
+  assert.equal(rejected.error.code, 'invalid-request')
+  const afterConcurrent = (await rpcHandler('getSettings', {}, signal, ownerPeer)).value
+  const visibleAfterConcurrent = rawPresets.filter(p => !afterConcurrent.hiddenPresetIds.includes(p.id))
+  assert.equal(visibleAfterConcurrent.length, 1)
+
+  // Sequential attempt to hide the sole remaining preset via boolean toggle is also rejected.
+  const togglePayload = afterConcurrent.enableSlimPtc ? { enableSlimPtc: false } : { enableSlimStandard: false }
+  const seqReject = await rpcHandler('updateSettings', togglePayload, signal, ownerPeer)
+  assert.equal(seqReject.ok, false)
+  assert.equal(seqReject.error.code, 'invalid-request')
+  assert.deepEqual((await rpcHandler('getSettings', {}, signal, ownerPeer)).value.hiddenPresetIds, afterConcurrent.hiddenPresetIds)
+
+  // 3. Disabling both enableSlimPtc and enableSlimStandard when only those 2 remain is rejected.
+  rawPresets = [
+    { id: 'slim', name: 'Essence-PTC', isDefault: false },
+    { id: 'slim-standard', name: 'Essence-标准', isDefault: true },
+  ]
+  const bothOff = await rpcHandler('updateSettings', {
+    hiddenPresetIds: [],
+    enableSlimPtc: false,
+    enableSlimStandard: false,
+  }, signal, ownerPeer)
+  assert.equal(bothOff.ok, false)
+  assert.equal(bothOff.error.code, 'invalid-request')
+
+  // 4. Manually corrupted settings.json hiding every preset: remoteExportList still falls back to at least 1 preset.
+  mkdirSync(join(dir, 'storages', 'dsh-slim'), { recursive: true })
+  writeFileSync(settingsPath, JSON.stringify({
+    hiddenPresetIds: ['slim', 'slim-standard', 'standard'],
+    enableSlimPtc: false,
+    enableSlimStandard: false,
+    compressionDelayTurns: 0,
+    compressionMode: 'tools',
+    compressionReasoningEffort: 'default',
+    useGitBashInFullAccess: false,
+  }), 'utf8')
+  ctx.slimSettings.reload()
+  const fallbackExport = await presetsService.remoteExportList()
+  assert.equal(fallbackExport.presets.length, 1)
+  assert.equal(fallbackExport.presets[0].id, 'slim-standard', 'fallback prefers default preset')
+
+  // Non-preset updates remain unblocked even if settings on disk currently hide all presets.
+  const delayOnly = await rpcHandler('updateSettings', { compressionDelayTurns: 2 }, signal, ownerPeer)
+  assert.equal(delayOnly.ok, true)
+  assert.equal(delayOnly.value.compressionDelayTurns, 2)
+
+  await ctx.fiber.dispose()
+})
+
+test('updateSettings keeps non-preset and preset updates working when agentPresets is unavailable', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-preset-guard-noreg-')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: {
+      handle(channel, handler) {
+        if (channel === '/dsh-slim') rpcHandler = handler
+      },
+    },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin)
+
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const signal = new AbortController().signal
+  const updated = await rpcHandler('updateSettings', { compressionDelayTurns: 3 }, signal, ownerPeer)
+  assert.equal(updated.ok, true)
+  assert.equal(updated.value.compressionDelayTurns, 3)
+
+  await ctx.fiber.dispose()
+})

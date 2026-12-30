@@ -232,6 +232,9 @@ const REGISTRY_KEYS = [
   'HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows',
 ]
 
+const DEFAULT_DETECT_CACHE_TTL_MS = 10 * 60 * 1000
+const DEFAULT_DETECT_NEGATIVE_TTL_MS = 20 * 1000
+
 function normalizeWinPath(value) {
   return String(value ?? '').trim().replace(/\//g, '\\').replace(/\\+$/, '')
 }
@@ -287,6 +290,11 @@ function defaultRealpath(target) {
   }
 }
 
+function parseRegistryInstallPath(stdout) {
+  const match = /^\s*InstallPath\s+REG_\w+\s+(.+?)\s*$/mi.exec(String(stdout ?? ''))
+  return match?.[1]?.trim() || null
+}
+
 function defaultQueryRegistryInstallPath(key, execFileSync = nodeExecFileSync) {
   try {
     const out = execFileSync('reg.exe', ['query', key, '/v', 'InstallPath'], {
@@ -295,11 +303,30 @@ function defaultQueryRegistryInstallPath(key, execFileSync = nodeExecFileSync) {
       timeout: 2000,
       windowsHide: true,
     })
-    const match = /^\s*InstallPath\s+REG_\w+\s+(.+?)\s*$/mi.exec(out)
-    return match?.[1]?.trim() || null
+    return parseRegistryInstallPath(out)
   } catch {
     return null
   }
+}
+
+function defaultQueryRegistryInstallPathAsync(key, execFile = nodeExecFile) {
+  return new Promise(resolvePromise => {
+    try {
+      execFile('reg.exe', ['query', key, '/v', 'InstallPath'], {
+        encoding: 'utf8',
+        timeout: 2000,
+        windowsHide: true,
+      }, (error, stdout) => {
+        if (error) {
+          resolvePromise(null)
+          return
+        }
+        resolvePromise(parseRegistryInstallPath(stdout))
+      })
+    } catch {
+      resolvePromise(null)
+    }
+  })
 }
 
 function classifyBashCandidate(candidatePath) {
@@ -333,22 +360,7 @@ function deriveRootFromGitExe(gitExePath) {
   return null
 }
 
-/**
- * Locate Git for Windows `bash.exe`, preferring `bin\bash.exe` over `usr\bin\bash.exe`
- * and strictly excluding WSL launcher paths (`System32`, `SysWOW64`, `Sysnative`, `WindowsApps`).
- */
-export function detectGitBash(options = {}) {
-  const platform = options.platform ?? process.platform
-  if (platform !== 'win32') {
-    return { available: false, path: null, kind: null, rootDir: null, reason: 'non-windows' }
-  }
-  const env = options.env ?? process.env
-  const isFile = options.isFile ?? defaultIsFile
-  const realpath = options.realpath ?? defaultRealpath
-  const queryRegistry = options.queryRegistry ?? (
-    key => defaultQueryRegistryInstallPath(key, options.execFileSync ?? nodeExecFileSync)
-  )
-
+function createCandidateCollector({ env, isFile, realpath }) {
   const seen = new Set()
   const binCandidates = []
   const usrBinCandidates = []
@@ -417,20 +429,134 @@ export function detectGitBash(options = {}) {
     return null
   }
 
+  return { binCandidates, usrBinCandidates, addRoot, findValid }
+}
+
+/**
+ * Locate Git for Windows `bash.exe`, preferring `bin\bash.exe` over `usr\bin\bash.exe`
+ * and strictly excluding WSL launcher paths (`System32`, `SysWOW64`, `Sysnative`, `WindowsApps`).
+ */
+export function detectGitBash(options = {}) {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32') {
+    return { available: false, path: null, kind: null, rootDir: null, reason: 'non-windows' }
+  }
+  const env = options.env ?? process.env
+  const isFile = options.isFile ?? defaultIsFile
+  const realpath = options.realpath ?? defaultRealpath
+  const queryRegistry = options.queryRegistry ?? (
+    key => defaultQueryRegistryInstallPath(key, options.execFileSync ?? nodeExecFileSync)
+  )
+
+  const { binCandidates, usrBinCandidates, addRoot, findValid } = createCandidateCollector({ env, isFile, realpath })
+
   // Prefer bin\bash.exe across standard locations & PATH before spawning reg.exe.
   const firstBin = findValid(binCandidates)
   if (firstBin) return firstBin
 
-  // 3. Windows Registry fallback (skip only if caller passed false).
+  // 3. Windows Registry fallback (skip only if caller passed true), stopping early on valid bin\bash.exe.
   if (options.skipRegistry !== true) {
     for (const regKey of REGISTRY_KEYS) {
       const installPath = queryRegistry(regKey)
-      if (installPath) addRoot(installPath)
+      if (installPath) {
+        const prevLen = binCandidates.length
+        addRoot(installPath)
+        const hit = findValid(binCandidates.slice(prevLen))
+        if (hit) return hit
+      }
     }
   }
 
-  const ordered = [...binCandidates, ...usrBinCandidates]
-  return findValid(ordered) ?? { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+  return findValid(usrBinCandidates) ?? { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+}
+
+/**
+ * Asynchronous variant of `detectGitBash` that avoids blocking the main thread
+ * on `reg.exe` queries while still stopping early once a valid `bin\bash.exe` is found.
+ */
+export async function detectGitBashAsync(options = {}) {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32') {
+    return { available: false, path: null, kind: null, rootDir: null, reason: 'non-windows' }
+  }
+  const env = options.env ?? process.env
+  const isFile = options.isFile ?? defaultIsFile
+  const realpath = options.realpath ?? defaultRealpath
+  const queryRegistry = options.queryRegistryAsync ?? options.queryRegistry ?? (
+    key => defaultQueryRegistryInstallPathAsync(key, options.execFile ?? nodeExecFile)
+  )
+
+  const { binCandidates, usrBinCandidates, addRoot, findValid } = createCandidateCollector({ env, isFile, realpath })
+
+  // Prefer bin\bash.exe across standard locations & PATH before spawning reg.exe.
+  const firstBin = findValid(binCandidates)
+  if (firstBin) return firstBin
+
+  // 3. Async Windows Registry fallback, stopping early on valid bin\bash.exe.
+  if (options.skipRegistry !== true) {
+    for (const regKey of REGISTRY_KEYS) {
+      const installPath = await queryRegistry(regKey)
+      if (installPath) {
+        const prevLen = binCandidates.length
+        addRoot(installPath)
+        const hit = findValid(binCandidates.slice(prevLen))
+        if (hit) return hit
+      }
+    }
+  }
+
+  return findValid(usrBinCandidates) ?? { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+}
+
+/**
+ * Cached async Git Bash detector with separate TTLs for positive and negative results.
+ * Negative results expire quickly so newly installed Git Bash is picked up automatically
+ * or immediately when `refresh: true` is passed.
+ */
+export function createGitBashDetector(options = {}) {
+  const platform = options.platform ?? process.platform
+  const detect = options.detect ?? (opts => detectGitBashAsync(opts))
+  const now = options.now ?? (() => Date.now())
+  const positiveTtlMs = options.positiveTtlMs ?? DEFAULT_DETECT_CACHE_TTL_MS
+  const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_DETECT_NEGATIVE_TTL_MS
+
+  let cached = null
+  let inflight = null
+  let generation = 0
+
+  return {
+    async detectInfo({ refresh = false } = {}) {
+      if (platform !== 'win32') {
+        return { available: false, path: null, kind: null, rootDir: null, reason: 'non-windows' }
+      }
+      if (!refresh && cached && now() < cached.expiresAt) {
+        return { ...cached.value }
+      }
+      if (!refresh && inflight) {
+        return inflight
+      }
+      const runGen = ++generation
+      const task = Promise.resolve()
+        .then(() => detect({ platform }))
+        .then((result) => {
+          const normalized = result && typeof result === 'object'
+            ? result
+            : { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+          if (runGen === generation) {
+            cached = {
+              value: { ...normalized },
+              expiresAt: now() + (normalized.available ? positiveTtlMs : negativeTtlMs),
+            }
+          }
+          return { ...normalized }
+        })
+        .finally(() => {
+          if (inflight === task) inflight = null
+        })
+      inflight = task
+      return task
+    },
+  }
 }
 
 function readPositiveNumber(value, fallback) {

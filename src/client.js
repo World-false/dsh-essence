@@ -568,6 +568,8 @@ window.__ModuleLoader__.load({
       'settings.gitBashNote': '即时保存并同步到当前已挂载的 Essence 会话，无需重启。会话中途切换权限时，工具清单会随之切换，导致下一步提示词前缀缓存重新计算一次。',
       'settings.gitBashDetected': '当前检测到 Git Bash：{path}',
       'settings.gitBashNotFound': '未检测到可用的 Git Bash（已排除 WSL 的 System32\\bash.exe），当前仍自动使用 pwsh。',
+      'settings.gitBashRefresh': '重新检测',
+      'settings.gitBashRefreshing': '检测中…',
       'settings.gitBashBadgeDetected': '已检测',
       'settings.gitBashBadgeMissing': '未检测到',
       'settings.gitBashBadgeUsrBin': 'usr\\bin 回退',
@@ -939,6 +941,8 @@ window.__ModuleLoader__.load({
       'settings.gitBashNote': 'Saved and synced immediately to active Essence sessions without restarting. Switching permission mode mid-session changes the tool list, triggering one prompt prefix-cache rebuild on the next step.',
       'settings.gitBashDetected': 'Detected Git Bash: {path}',
       'settings.gitBashNotFound': 'No usable Git Bash detected (WSL System32\\bash.exe is excluded); sessions continue using pwsh.',
+      'settings.gitBashRefresh': 'Re-detect',
+      'settings.gitBashRefreshing': 'Checking…',
       'settings.gitBashBadgeDetected': 'Detected',
       'settings.gitBashBadgeMissing': 'Not found',
       'settings.gitBashBadgeUsrBin': 'usr\\bin fallback',
@@ -4196,15 +4200,25 @@ window.__ModuleLoader__.load({
         })
         const [presets, setPresets] = React.useState(FALLBACK_PRESETS)
         const [shellInfo, setShellInfo] = React.useState(null)
+        const [shellRefreshing, setShellRefreshing] = React.useState(false)
         const [loading, setLoading] = React.useState(true)
         const [loadFailed, setLoadFailed] = React.useState(false)
         const [reloadNonce, setReloadNonce] = React.useState(0)
         const [savingKey, setSavingKey] = React.useState(null)
         const [error, setError] = React.useState(null)
+        const refreshShellOnReloadRef = React.useRef(false)
+        const mountedRef = React.useRef(true)
+
+        React.useEffect(() => {
+          mountedRef.current = true
+          return () => { mountedRef.current = false }
+        }, [])
 
         React.useEffect(() => {
           const controller = new AbortController()
           let active = true
+          const refreshShell = refreshShellOnReloadRef.current
+          refreshShellOnReloadRef.current = false
           setLoading(true)
           setLoadFailed(false)
           async function load() {
@@ -4213,7 +4227,7 @@ window.__ModuleLoader__.load({
               .then(() => ctx.connection.rpc.call('/dsh-slim', 'listPresets', {}, controller.signal))
               .catch(() => null)
             const shellInfoPromise = Promise.resolve()
-              .then(() => ctx.connection.rpc.call('/dsh-slim', 'getShellInfo', {}, controller.signal))
+              .then(() => ctx.connection.rpc.call('/dsh-slim', 'getShellInfo', refreshShell ? { refresh: true } : {}, controller.signal))
               .catch(() => null)
             try {
               const [result, presetsResult, shellResult] = await Promise.all([settingsPromise, presetsPromise, shellInfoPromise])
@@ -4244,6 +4258,21 @@ window.__ModuleLoader__.load({
             controller.abort()
           }
         }, [reloadNonce])
+
+        async function refreshShellInfo() {
+          if (loading || shellRefreshing) return
+          setShellRefreshing(true)
+          try {
+            const shellResult = await ctx.connection.rpc.call('/dsh-slim', 'getShellInfo', { refresh: true })
+            if (mountedRef.current && shellResult?.ok && shellResult.value && typeof shellResult.value === 'object') {
+              setShellInfo(shellResult.value)
+            }
+          } catch {
+            // Keep existing shellInfo snapshot when manual re-detection fails.
+          } finally {
+            if (mountedRef.current) setShellRefreshing(false)
+          }
+        }
 
         const [delayDraft, setDelayDraft] = React.useState(null)
         function commitDelay(step = 0) {
@@ -4312,7 +4341,10 @@ window.__ModuleLoader__.load({
               ? h('button', {
                   type: 'button',
                   className: 'slim-cv-button',
-                  onClick: () => setReloadNonce(n => n + 1),
+                  onClick: () => {
+                    refreshShellOnReloadRef.current = true
+                    setReloadNonce(n => n + 1)
+                  },
                 }, t('settings.retry'))
               : null,
           ) : null,
@@ -4451,10 +4483,20 @@ window.__ModuleLoader__.load({
                           : null,
                       ),
                       h('div', { className: 'slim-settings-row-desc' }, t('settings.gitBashDesc')),
-                      h('div', { className: 'slim-settings-row-note' },
-                        shellInfo.gitBash?.available && shellInfo.gitBash?.path
-                          ? t('settings.gitBashDetected', { path: shellInfo.gitBash.path })
-                          : t('settings.gitBashNotFound'),
+                      h('div', { className: 'slim-settings-row-note', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                        h('span', null,
+                          shellInfo.gitBash?.available && shellInfo.gitBash?.path
+                            ? t('settings.gitBashDetected', { path: shellInfo.gitBash.path })
+                            : t('settings.gitBashNotFound'),
+                        ),
+                        !shellInfo.gitBash?.available
+                          ? h('button', {
+                              type: 'button',
+                              className: 'slim-cv-button',
+                              disabled: shellRefreshing,
+                              onClick: () => void refreshShellInfo(),
+                            }, t(shellRefreshing ? 'settings.gitBashRefreshing' : 'settings.gitBashRefresh'))
+                          : null,
                       ),
                       h('div', { className: 'slim-settings-row-note' }, t('settings.gitBashNote')),
                     ),

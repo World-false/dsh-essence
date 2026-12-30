@@ -4,10 +4,10 @@ import { SlimHistoryService } from './compression-history.js'
 import { resolveStorageDir } from './storage-dir.js'
 import { captureEffective, hasNativeSource } from './effective.js'
 import { effectiveDigests } from './store.js'
-import { resolveSettingsPath, SlimSettingsStore } from './settings.js'
-import { detectGitBash } from './git-bash.js'
+import { hasPresetVisibilityPatch, resolveSettingsPath, SlimSettingsStore } from './settings.js'
+import { createGitBashDetector } from './git-bash.js'
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   const waiting = new Map()
   ctx.provide('slimWaitStatus', {
     begin(sessionId, turn) {
@@ -36,6 +36,8 @@ export function apply(ctx) {
   ctx.provide('slimSettings', settings)
   ctx.on('session/created', session => { settings.captureSession(session) }, { global: true })
 
+  const shellDetector = config?.shellDetector ?? createGitBashDetector()
+
   let readRawPresets = null
   // Filter hidden presets from the new-session preset picker without
   // unregistering them from agentPresets.definitions, so existing sessions
@@ -49,10 +51,9 @@ export function apply(ctx) {
     const wrapped = async function (...args) {
       const result = await original.apply(this, args)
       const hidden = new Set(settings.get().hiddenPresetIds)
-      const isPresetVisible = item => typeof item?.id !== 'string' || !item.id || !hidden.has(item.id)
-      if (Array.isArray(result)) return result.filter(isPresetVisible)
+      if (Array.isArray(result)) return filterVisiblePresets(result, hidden)
       if (result && Array.isArray(result.presets)) {
-        return { ...result, presets: result.presets.filter(isPresetVisible) }
+        return { ...result, presets: filterVisiblePresets(result.presets, hidden) }
       }
       return result
     }
@@ -108,7 +109,7 @@ export function apply(ctx) {
       }
       if (method === 'getShellInfo') {
         const isWindows = process.platform === 'win32'
-        const gitBash = detectGitBash()
+        const gitBash = await shellDetector.detectInfo({ refresh: payload?.refresh === true })
         return {
           ok: true,
           value: {
@@ -127,9 +128,7 @@ export function apply(ctx) {
         if (!readRawPresets) return { ok: true, value: { presets: [] } }
         try {
           const result = await readRawPresets()
-          const rows = Array.isArray(result)
-            ? result
-            : (result && Array.isArray(result.presets) ? result.presets : [])
+          const rows = extractPresetRows(result)
           return { ok: true, value: { presets: rows.map(normalizePresetEntry).filter(Boolean) } }
         } catch (error) {
           ctx.logger?.warn?.(`dsh-slim: could not list presets: ${String(error)}`)
@@ -140,10 +139,31 @@ export function apply(ctx) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
           return failure('invalid-request', '设置参数格式无效')
         }
+        let presetRows = null
+        if (hasPresetVisibilityPatch(payload) && readRawPresets) {
+          try {
+            const rows = extractPresetRows(await readRawPresets())
+            if (rows.length > 0) presetRows = rows
+          } catch (error) {
+            ctx.logger?.warn?.(`dsh-slim: could not inspect presets before updating settings: ${String(error)}`)
+          }
+        }
         try {
-          const result = settings.update(payload)
+          // Keep reading latest settings, validating visibility, and writing synchronous with no await gap.
+          const result = settings.update(payload, presetRows ? {
+            validate(next) {
+              if (countVisiblePresets(presetRows, next.hiddenPresetIds) === 0) {
+                const err = new Error('至少需要保留一个可见预设，无法隐藏全部预设')
+                err.code = 'invalid-request'
+                throw err
+              }
+            },
+          } : undefined)
           return { ok: true, value: result.settings }
         } catch (error) {
+          if (error?.code === 'invalid-request') {
+            return failure('invalid-request', error.message)
+          }
           ctx.logger?.warn?.(`dsh-slim: could not save settings: ${String(error)}`)
           return failure('internal', '保存 Essence 设置失败')
         }
@@ -242,6 +262,30 @@ export function apply(ctx) {
       }
     })
   })
+}
+
+function extractPresetRows(result) {
+  if (Array.isArray(result)) return result
+  if (result && Array.isArray(result.presets)) return result.presets
+  return []
+}
+
+function isPresetVisible(item, hiddenSet) {
+  return typeof item?.id !== 'string' || !item.id || !hiddenSet.has(item.id)
+}
+
+function countVisiblePresets(rows, hiddenPresetIds) {
+  const hidden = new Set(hiddenPresetIds)
+  return rows.filter(item => isPresetVisible(item, hidden)).length
+}
+
+function filterVisiblePresets(rows, hiddenSet) {
+  const visible = rows.filter(item => isPresetVisible(item, hiddenSet))
+  if (rows.length > 0 && visible.length === 0) {
+    const fallback = rows.find(item => item?.isDefault === true) ?? rows[0]
+    return [fallback]
+  }
+  return visible
 }
 
 function normalizePresetEntry(item) {

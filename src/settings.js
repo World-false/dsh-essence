@@ -33,6 +33,13 @@ function cloneSettings(settings) {
   }
 }
 
+export function hasPresetVisibilityPatch(patch) {
+  if (!patch || typeof patch !== 'object') return false
+  return Array.isArray(patch.hiddenPresetIds)
+    || typeof patch.enableSlimPtc === 'boolean'
+    || typeof patch.enableSlimStandard === 'boolean'
+}
+
 export function normalizeHiddenPresetIds(value) {
   if (!Array.isArray(value)) return []
   const seen = new Set()
@@ -208,7 +215,7 @@ export class SlimSettingsStore {
     return this.get()
   }
 
-  update(patch = {}) {
+  update(patch = {}, options = {}) {
     if (!patch || typeof patch !== 'object') {
       return { changed: false, settings: this.get() }
     }
@@ -244,6 +251,9 @@ export class SlimSettingsStore {
     if (typeof patch.useGitBashInFullAccess === 'boolean' && patch.useGitBashInFullAccess !== next.useGitBashInFullAccess) {
       next.useGitBashInFullAccess = patch.useGitBashInFullAccess
       changed = true
+    }
+    if (typeof options?.validate === 'function') {
+      options.validate(cloneSettings(next), cloneSettings(this.current))
     }
     if (!changed) return { changed: false, settings: this.get() }
     this.#writeToDisk(next)
