@@ -15,6 +15,7 @@
 - [记忆有效性与跨实例写入](.agents/memory/memory-provenance.md) — 调查子代理或分叉继承、旧记忆回退、重启恢复、迟到写入、详情缺失或摘要整份重复时读。
 - [桌面端挂载、设置与压缩页](.agents/memory/desktop-runtime.md) — 核对 Essence 改名、安装或重载、隐藏预设仍被默认选中、双预设切换、普通与分叉子代理的预设、压缩页发送上下文视图、重复接管或压缩入口消失时读。
 - [本机 SDK 验证与版本边界](.agents/memory/sdk-verification.md) — 运行隔离回归、复核云端结论、排查 DSH_HOME 隔离、Windows 测试目录或 DSH 升级兼容性时读。
+- [OpenCode 版 Essence 定位与宿主陷阱](.agents/memory/opencode-essence.md) — 改动 opencode-essence、处理免费网关形态、多目录重复压缩、回退、子代理回送、工具/图片超窗、fork 继承或排查 OpenCode 会话时读。
 <!-- memory-index:end -->
 
 <!-- memory-rules:start -->

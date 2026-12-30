@@ -3,7 +3,7 @@ name: session-analysis-log
 description: "用户要求分析某个 DSH 会话时读。按会话追加评估结果；每条都是单次样本，不能外推成规律。"
 metadata:
   type: project
-  updated: 2026-12-27
+  updated: 2026-12-28
 ---
 
 # 会话分析案例记录
@@ -32,6 +32,8 @@ metadata:
 | 2026-12-26 | `session-4a22c022-9bc9-4a49-aee2-b07d10e16a62` | 新版伪文件 `tools` 自动压缩实测质量与效果 | 3 次自动压缩 + 1 次主动 `/compact` 零失败、事实核对全准、会主动瘦身；第 2 轮大改时疑似大块 `edit` 比 `write` 多输出约 31%，主动预览记录 `durationMs=0` 且缺 token（随后已修） | 见下 |
 | 2026-12-26 | `session-846ae6db-bfd0-48de-ba5f-84263238d190` | 审查插件 bug 为何子代理跑到 365K–495K 上下文且迟迟未完 | 非插件故障；三因素叠加：① 全部 6 个 `ddd/deepseek-v4.1-flash-1214` 实例出现严重“拼写/乱码幻觉”（把正常英文 API/CSS/变量名当错别字，反复做字节/hex 核对与“是否注入 bug 基准测试”内耗）；② 严重雷霆大思考（单步最高 14.16 万字/3.5 万输出 token）且单轮内思考全文保留；③ 无范围约束的过度深挖（5 个 `standard` 子代理共读代码、挖宿主 `app.asar` 与历史日志，主会话自身又重读一遍） | 见下 |
 | 2026-12-27 | `session-b81ec458-c362-4aac-a578-b2ec9fa7063d` | 不看具体需求，只评判 AI 智商是否正常、是否满血、有无异常 | **正常**（`fenghe / deepseek-flash`，9 轮 135 步）：零拼写幻觉、零 `X vs X` 鬼打墙、推理克制（均 1.5K 字、最大 12.6K 字）、缓存命中 94.96%、逻辑自纠与证据意识强；仅在已知 `Harness→Runtime` 路径改写坑上多绕了几步，并有 1 次跨调用 `$env` 丢失的小失误；单次对话不能绝对证明权重满血 | 见下 |
+| 2026-12-28 | `session-97bcfd28-3506-41de-9bbd-c774861ac095` | 复测 `ddd` 同款 5 词拆写是否恢复正常 | **本次单轮测试正常**（`ddd / deepseek-v4.1-flash-1214`，`low`）：第 1 轮 403 余额不足；第 2 轮仅 707 输出 token / 1,504 字思考，5 词全对、零拼写幻觉；较前一日 `session-1ad7ce3d`（3,039 tok / 9,250 字）显著恢复，但单次短测不能保证长任务稳定 | 见下 |
+| 2026-12-28 | `session-8e64f37c-bd65-4c9d-9dd3-fca6601c7be1` | 约 20 分钟后再次复测 `ddd` 同款 5 词拆写 | **严重复发**（`ddd / deepseek-v4.1-flash-1214`，`low`）：同样 5 词竟输出 **12,510 token / 39,647 字思考**（比 `97bcfd28` 高 18 倍，比 `fenghe high` 高 33 倍），对 `Number.isFinite`、`enableSlimPtc`、`configured` 再次全线鬼打墙；证明 `97bcfd28` 只是偶发正常 | 见下 |
 
 ## 2026-12-21 · session-c2854387-aef0-4ba4-ac0b-ed7707e8bd5e
 
@@ -171,3 +173,19 @@ metadata:
   2. `T4S2` 出现 1 次普通的无状态 shell 疏忽（以为上一次 `pwsh` 调用设置的 `$env:DSH_REAL` 能跨调用保留，结果为 `undefined`）。
   3. 仅有的 1 次异常耗时在第 4 轮自动压缩（158.9 秒，其余 5 次均 3–10 秒），属后台压缩侧单次波动。**2026-12-27 补查**：`compression` 记录显示 `attempts: 2`、`errorCode: TRANSPORT`、`terminated: other side closed (UND_ERR_SOCKET)`，`durationMs: 158,853ms` 与墙钟差 `501ms`（对应默认 `500ms` 重试间隔），`totalInputChars: 83,818`（约单次 4.2 万字符×2）、`totalOutputChars: 4,569` / `outputTokens: 1,232`（3.71 字符/token，与第 6 轮单次 3.76 一致，表明第 1 次断连前几乎无输出），`inputTokens: 144` / `cacheReadTokens: 15,232`（第 2 次命中缓存），导致第 7 轮首步等待约 45.8 秒后才发出，最终 `1003.json` 哈希校验一致。同日 `fenghe / deepseek-flash` 主对话也出现两次零内容块干等后报 `other side closed (UND_ERR_SOCKET)`（`session-67f8ae44` `1:30` 为 67.4s，`session-1ad7ce3d` `3:1` 为 396.9s），高度吻合同一类上游挂死（未拆记分次耗时、未抓包，不能完全排除宿主底层重试或第 2 次偏慢）。
 - **未验证项**：单次会话无法从权重/指纹层面 100% 证明“绝对无损满血”；亦未抓 `fenghe` 出入站原始 HTTP 包，无法确认 `Harness → Runtime` 改写具体发生在链路哪一跳。
+
+## 2026-12-28 · session-97bcfd28-3506-41de-9bbd-c774861ac095
+
+**单次样本，有偶然性，不能外推。** 用户复测 `ddd` 同款 5 词拆写与拼写检查。预设 `slim-standard`，路由 `ddd / deepseek-v4.1-flash-1214`（`reasoningEffort: low`）。第 1 轮报 `403 insufficient balance`（余额不足），第 2 轮正常完成。
+
+- **结果**：第 2 轮首步 `17,392` token，仅输出 **707 token（思考 1,504 字符，正文 482 字符）**。5 个词全部拆对，判断准确（前三个为标准 JS 接口、`configured` 拼写正确、`enableSlimPtc` 由 `enable + Slim + Ptc` 组成且按字面无明显拼写错误），**零拼写幻觉、零重复打转**。
+- **对比**：相比前一日同模型同提示同 `low` 的 `session-1ad7ce3d`（3,039 输出 token / 9,250 字符思考、4 词鬼打墙）及 12-26 `session-64fef634`（4,659 输出 token、判 `Slim` 不存在），本次恢复正常（较 `session-41c74787` 的 `fenghe high` 377 token 仍略多，属正常波动范围）。
+- **未验证项**：仅测了单轮短问答（`low` 思考），未在 `high` 思考、多步工具调用或长代码审查下复验；亦不能据此断定 `ddd` 此前故障的根因或是否已永久修复。
+
+## 2026-12-28 · session-8e64f37c-bd65-4c9d-9dd3-fca6601c7be1
+
+**单次样本，与 `97bcfd28` 构成同日对照。** 在 `97bcfd28` 之后约 20 分钟，以完全相同的提示词、`slim-standard`、`ddd / deepseek-v4.1-flash-1214`（`reasoningEffort: low`）重测。
+
+- **结果（严重复发，历史最夸张）**：首步 `17,405` token，单轮 `low` 思考竟然吐出 **12,510 输出 token / 39,647 字符思考**（正文仅 317 字）。思考中再次自述 `I'm having a brain glitch`，对 `Number.isFinite`、`enableSlimPtc`（甚至怀疑 `"Slim" missing "l"`）、`configured` 全线鬼打墙。
+- **对比**：四次同题 `ddd` 样本为 `4,659`（high）→ `3,039`（low）→ `707`（low，偶发正常）→ **`12,510`**（low，暴走）；同期 `fenghe high`（`41c74787`）仅 `377` token。说明 `ddd` **并未修复**，呈现严重不稳定的间歇性发作（可能系后端混部或服务端故障）。
+- **未验证项**：未抓 `ddd` 出入站原始 HTTP 包，无法区分是按请求概率触发、还是后端多节点混有故障节点。
