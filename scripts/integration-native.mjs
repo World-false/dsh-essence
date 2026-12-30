@@ -17,8 +17,30 @@ const install = resolve(process.env.DSH_INSTALL_DIR || dirname(require.resolve('
 const node = process.env.DSH_NODE_EXECUTABLE || process.execPath
 const cli = join(install, 'lib', 'bin.js')
 const pkg = p => JSON.parse(readFileSync(p,'utf8'))
+if (!existsSync(join(install,'package.json')))
+  throw new Error('DSH install not found: ' + join(install,'package.json') + '. Set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory (an install inside app.asar must be run via Electron-as-Node).')
+if (!existsSync(node))
+  throw new Error('Node/Electron executable not found: ' + node + '. Set DSH_NODE_EXECUTABLE to a valid Node/Electron executable path.')
 const version = pkg(join(install,'package.json')).version
-assert.match(version, /^0\.4\.0-rc\.1$/, 'these tests target the installed 0.4.0-rc.1 SDK (got ' + version + ')')
+// Validate against engines.dsh in package.json (currently ^0.4.0-rc.1): accept
+// 0.4.0-rc.x and later 0.4.x, reject older or incompatible major/minor versions.
+const range = pkg(join(repo,'package.json')).engines?.dsh ?? ''
+const parseVer = v => { const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v).trim()); return m ? { major:+m[1], minor:+m[2], patch:+m[3], pre: m[4] ? m[4].split('.') : null } : null }
+const cmpPre = (a,b) => {
+  if (!a || !b) return a === b ? 0 : a ? -1 : 1 // a release sorts after its prereleases
+  for (let i = 0; i < Math.max(a.length,b.length); i++) {
+    if (i >= a.length) return -1; if (i >= b.length) return 1
+    const x = /^\d+$/.test(a[i]) ? +a[i] : a[i], y = /^\d+$/.test(b[i]) ? +b[i] : b[i]
+    if (x !== y) return x < y ? -1 : 1
+  } return 0
+}
+const cmpVer = (a,b) => (a.major-b.major) || (a.minor-b.minor) || (a.patch-b.patch) || cmpPre(a.pre,b.pre)
+const base = parseVer(range.replace(/^\D+/, ''))
+const got = parseVer(version)
+const inRange = !!base && !!got && (range.trim().startsWith('^')
+  ? cmpVer(got,base) >= 0 && got.major === base.major && (base.major > 0 || got.minor === base.minor)
+  : cmpVer(got,base) >= 0)
+assert.ok(inRange, 'these tests target DSH ' + range + ' (got ' + version + ')')
 const sdkResolve = createRequire(join(install,'package.json'))
 const root = realpathSync.native(mkdtempSync(join(process.env.DSH_TEST_TMPDIR || repo,'.native-sdk-')))
 const file = join(root,'capture.jsonl'), work = join(root,'work'), home = join(root,'dsh-home')

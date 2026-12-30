@@ -24,6 +24,12 @@ const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ELECTRON = process.env.DSH_NODE_EXECUTABLE || 'I:\\DeepSeek Harness Desktop\\DeepSeek Harness.exe'
 const INSTALL_PACKAGE = process.env.DSH_INSTALL_DIR || 'I:\\DeepSeek Harness Desktop\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh'
 const DSH_BIN = join(INSTALL_PACKAGE, 'lib', 'bin.js')
+if (!existsSync(ELECTRON)) {
+  throw new Error(`DSH executable not found: ${ELECTRON}\nSet DSH_NODE_EXECUTABLE to a valid Node/Electron executable path.`)
+}
+if (!existsSync(join(INSTALL_PACKAGE, 'package.json')) || !existsSync(DSH_BIN)) {
+  throw new Error(`DSH install not found: ${INSTALL_PACKAGE} (expected package.json and lib/bin.js)\nSet DSH_INSTALL_DIR to the installed @deepseek-ai/dsh package directory (an install inside app.asar must be run via Electron-as-Node).`)
+}
 const FAKE_NAME = 'dsh-slim-test-fake'
 
 const fakeIndex = [

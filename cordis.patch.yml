@@ -5,6 +5,9 @@
 #   - slim-standard (Essence-标准): based on shipped Standard, keeping
 #     tool-cordis, replacing compaction with Essence and intentionally omitting
 #     time-context (matching Essence-PTC).
+# Both preset-slim and preset-slim-standard also intentionally omit
+# progress-updates (in addition to time-context): @deepseek-ai/dsh-progress-updates
+# is not needed by either preset. Do not re-add it as a presumed copy omission.
 # DSH discovers the web client only on a bare package row. Keep both runtimes
 # scoped to their own presetId inside their respective preset declarations.
 - insert:

@@ -12,11 +12,17 @@ const PKG_DIRS = installDir.replaceAll('\\', '/').endsWith('/@deepseek-ai/dsh')
   : [join(installDir, 'node_modules', '@deepseek-ai')]
 
 export async function loadPackage(name) {
+  const tried = []
   for (const dir of PKG_DIRS) {
     const entry = join(dir, name, 'lib', 'index.js')
+    tried.push(entry)
     if (existsSync(entry)) return import(pathToFileURL(entry).href)
   }
-  return import(pathToFileURL(join(PKG_DIRS[0], name, 'lib', 'index.js')).href)
+  throw new Error(
+    `DSH package "${name}" not found under DSH_INSTALL_DIR: ${installDir}\n`
+    + `Tried:\n${tried.map(p => `  ${p}`).join('\n')}\n`
+    + 'Set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory (or its parent with node_modules/@deepseek-ai).',
+  )
 }
 
 const tempDirectories = []
