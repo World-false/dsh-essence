@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
     const isSlimPreset = preset => preset === 'slim-standard' || preset === 'slim'
     const PAGE_SIZE = 20
     const ACTIVE_STATUSES = new Set(['waiting', 'compressing', 'retrying'])
+    let compactStateApi = null
 
     const GROUP_COLORS = [
       { accent: 'var(--dsw-alias-brand-primary, #2563eb)', tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 14%, transparent)' },
@@ -181,6 +182,11 @@ window.__ModuleLoader__.load({
       '.slim-settings-badge[data-tone="broken"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 32%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }',
       '.slim-settings-warning { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 35%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 9%, transparent); color: var(--dsw-alias-state-warn-primary, #b45309); font: var(--dsw-font-xxs-12); line-height: 1.55; }',
       '.slim-settings-hint { margin: 0; padding: 0 2px; font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); line-height: 1.6; }',
+      '.slim-cv-button { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; min-height: 26px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: var(--dsw-font-xxs-12); transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, transform 120ms ease; }',
+      '.slim-cv-button:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }',
+      '.slim-cv-button:focus-visible { outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }',
+      '.slim-cv-button:active { background: var(--dsw-alias-bg-layer-2); transform: scale(0.97); }',
+      '.slim-cv-button:disabled { opacity: 0.45; cursor: default; }',
       '.slim-settings-error { box-sizing: border-box; padding: 8px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xxs-12); }',
       '.slim-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-border-l3, var(--dsw-alias-bg-layer-3, color-mix(in srgb, var(--dsw-alias-label-tertiary, #888) 28%, transparent))); cursor: pointer; transition: background-color 200ms var(--slim-ease-out), border-color 200ms var(--slim-ease-out); }',
       '.slim-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, transparent); }',
@@ -255,6 +261,8 @@ window.__ModuleLoader__.load({
       '.slim-cm-ruler-track { position: relative; display: flex; align-items: flex-end; min-width: 100%; width: max-content; height: 94px; padding: 0 8px; box-sizing: border-box; }',
       '.slim-cm-ruler-baseline { position: absolute; left: 0; right: 0; bottom: 26px; height: 1.5px; border-radius: 1px; background: var(--dsw-alias-border-l2, rgba(128,128,128,0.34)); pointer-events: none; }',
       '.slim-cm-tick-cell { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 94px; cursor: pointer; touch-action: none; }',
+      '.slim-cm-tick-cell:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2563eb)); outline-offset: -2px; border-radius: 6px; }',
+      '.slim-cm-tick-cell[data-keyboard-cursor="true"] .slim-cm-tick-notch { background: var(--dsw-alias-brand-primary, #2563eb); height: 3px; }',
       // Calendar-style continuous range selection bands
       '.slim-cm-tick-band { position: absolute; bottom: 27px; top: 8px; left: 3px; right: 3px; border-radius: 7px; pointer-events: none; box-sizing: border-box; border: 1px solid transparent; transition: background-color 130ms var(--slim-ease-out), border-color 130ms var(--slim-ease-out); }',
       '.slim-cm-tick-band[data-pos="single"] { left: 3px; right: 3px; border-radius: 7px; background: color-mix(in srgb, var(--slim-group-accent, #2563eb) 16%, transparent); border-color: color-mix(in srgb, var(--slim-group-accent, #2563eb) 46%, transparent); }',
@@ -1304,6 +1312,7 @@ window.__ModuleLoader__.load({
 
     const POLL_MAX_RETRIES = 3
     const POLL_RETRY_BASE_MS = 600
+    const WAIT_MAX_CONSECUTIVE_FAILURES = 5
 
     const DRAG_MOVE_THRESHOLD_PX = 6
 
@@ -1314,8 +1323,28 @@ window.__ModuleLoader__.load({
       return Math.abs(clientX - dragState.anchorClientX) >= DRAG_MOVE_THRESHOLD_PX
     }
 
-    function advanceDragOnPointerEnter(dragState, idx, clientX) {
+    // Only the finger that started a drag may drive it. Events without a
+    // pointerId (synthetic/test events) keep the legacy single-pointer behavior.
+    function dragPointerMatches(dragState, pointerId) {
+      if (!dragState) return false
+      const activeId = dragState.pointerId
+      if (activeId == null || pointerId == null) return true
+      return activeId === pointerId
+    }
+
+    function getModalFocusableElements(root) {
+      if (!root || typeof root.querySelectorAll !== 'function') return []
+      try {
+        const nodes = root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+        return [...nodes].filter(el => el && !el.disabled)
+      } catch {
+        return []
+      }
+    }
+
+    function advanceDragOnPointerEnter(dragState, idx, clientX, pointerId) {
       if (!dragState) return null
+      if (!dragPointerMatches(dragState, pointerId)) return dragState
       if (dragState.hasDragged) {
         return dragState.currentIdx === idx ? dragState : { ...dragState, currentIdx: idx }
       }
@@ -1628,6 +1657,7 @@ window.__ModuleLoader__.load({
       const sessionPresets = new Map()
       const compactSessionStates = new Map()
       const compactStateListeners = new Map()
+      let compactSeqFloor = 0
 
       function createEmptyCompactState(launchSeq = 0) {
         return {
@@ -1635,6 +1665,7 @@ window.__ModuleLoader__.load({
           minimized: false,
           phase: 'select', // 'select' | 'generating' | 'preview'
           launchSeq,
+          focusNonce: 0,
           commitStatus: 'idle', // 'idle' | 'processing' | 'done'
           tasks: [],
           previewId: null,
@@ -1651,20 +1682,41 @@ window.__ModuleLoader__.load({
       }
 
       function getCompactState(sessionId) {
-        if (!sessionId) return createEmptyCompactState()
-        let state = compactSessionStates.get(sessionId)
-        if (!state) {
-          state = createEmptyCompactState()
-          compactSessionStates.set(sessionId, state)
+        if (!sessionId) return createEmptyCompactState(compactSeqFloor)
+        // A miss returns a throwaway default without allocating a table entry,
+        // so merely reading many sessions cannot grow compactSessionStates.
+        // Only setCompactState with a non-idle result stores an entry.
+        return compactSessionStates.get(sessionId) ?? createEmptyCompactState(compactSeqFloor)
+      }
+
+      function isIdleEmptyCompactState(state) {
+        return Boolean(state)
+          && !state.open
+          && !state.minimized
+          && state.phase === 'select'
+          && !state.previewId
+          && !state.preview
+          && (!state.tasks || state.tasks.length === 0)
+      }
+
+      function dropCompactStateIfIdle(sessionId, state) {
+        if (!isIdleEmptyCompactState(state)) return false
+        // launchSeq stays monotonic across deletion (via the floor) so a late
+        // response from a discarded run can never collide with a later run.
+        if (typeof state.launchSeq === 'number' && state.launchSeq > compactSeqFloor) {
+          compactSeqFloor = state.launchSeq
         }
-        return state
+        compactSessionStates.delete(sessionId)
+        return true
       }
 
       function setCompactState(sessionId, updater) {
         if (!sessionId) return
         const prev = getCompactState(sessionId)
         const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
-        compactSessionStates.set(sessionId, next)
+        if (!dropCompactStateIfIdle(sessionId, next)) {
+          compactSessionStates.set(sessionId, next)
+        }
         const listeners = compactStateListeners.get(sessionId)
         if (listeners) {
           for (const fn of listeners) fn(next)
@@ -1681,8 +1733,20 @@ window.__ModuleLoader__.load({
         set.add(fn)
         return () => {
           set.delete(fn)
-          if (set.size === 0) compactStateListeners.delete(sessionId)
+          if (set.size === 0) {
+            compactStateListeners.delete(sessionId)
+            // Last subscriber gone: drop the entry too if the session is idle.
+            // Generating / minimized-preview sessions are retained for restore.
+            const current = compactSessionStates.get(sessionId)
+            if (current) dropCompactStateIfIdle(sessionId, current)
+          }
         }
+      }
+
+      compactStateApi = {
+        size: () => compactSessionStates.size,
+        has: id => compactSessionStates.has(id),
+        getState: id => getCompactState(id),
       }
 
       function syncCheckedFromPreview(prevChecked, userToggledIds, previewSnapshot) {
@@ -1712,15 +1776,38 @@ window.__ModuleLoader__.load({
         return next
       }
 
+      function canRestoreMinimizedCompactState(prev) {
+        return Boolean(prev?.minimized) && (
+          prev.phase === 'generating'
+          || (prev.phase === 'preview' && Boolean(prev.previewId))
+          || (prev.phase === 'select' && Boolean(prev.error))
+        )
+      }
+
       function openCompactDialog(sessionId) {
         if (!sessionId) return
+        const snapshot = getCompactState(sessionId)
+        if (snapshot.open) {
+          // Already open (e.g. /compact typed again): keep the in-flight
+          // generation, preview and selection untouched; only pull focus back.
+          setCompactState(sessionId, prev => (prev.open
+            ? { ...prev, focusNonce: (prev.focusNonce || 0) + 1 }
+            : prev))
+          return
+        }
+        if (!canRestoreMinimizedCompactState(snapshot) && snapshot.previewId) {
+          // This launch resets state below; cancel/discard any backend preview
+          // first so no orphan generation keeps blocking later runs.
+          if (snapshot.phase === 'generating') {
+            void ctx.connection.rpc.call('/dsh-slim', 'compactCancel', { sessionId, previewId: snapshot.previewId }).catch(() => {})
+          }
+          void ctx.connection.rpc.call('/dsh-slim', 'compactDiscard', { sessionId, previewId: snapshot.previewId }).catch(() => {})
+        }
         setCompactState(sessionId, prev => {
-          const canRestore = prev.minimized && (
-            prev.phase === 'generating'
-            || (prev.phase === 'preview' && prev.previewId)
-            || (prev.phase === 'select' && Boolean(prev.error))
-          )
-          if (canRestore) {
+          if (prev.open) {
+            return { ...prev, focusNonce: (prev.focusNonce || 0) + 1 }
+          }
+          if (canRestoreMinimizedCompactState(prev)) {
             return {
               ...prev,
               open: true,
@@ -1786,7 +1873,7 @@ window.__ModuleLoader__.load({
       function CompactDialogModal({ sessionId, compactState }) {
         const {
           open, phase, commitStatus, tasks, previewId, preview,
-          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, pollError, commitError,
+          checkedIds, userToggledIds, expandedIds, refreshingPreview, error, pollError, commitError, focusNonce,
         } = compactState
         const [loading, setLoading] = React.useState(() => Boolean(open && sessionId && phase === 'select'))
         const [inspectNonce, setInspectNonce] = React.useState(0)
@@ -1810,6 +1897,23 @@ window.__ModuleLoader__.load({
           dragStateRef.current = next
           setDragState(next)
         }, [])
+        const dialogRef = React.useRef(null)
+        const tickRefsRef = React.useRef(new Map())
+        const [keyboardIdx, setKeyboardIdx] = React.useState(0)
+        const keyboardIdxRef = React.useRef(0)
+        const keyboardAnchorRef = React.useRef(null)
+        const backdropPressRef = React.useRef(false)
+        const backdropReleaseRef = React.useRef(false)
+        const dragJustEndedRef = React.useRef(false)
+        const returnFocusRef = React.useRef(undefined)
+
+        function focusFirstModalElement() {
+          const root = dialogRef.current
+          if (!root) return
+          const focusable = getModalFocusableElements(root)
+          const target = focusable[0] ?? root
+          if (target && typeof target.focus === 'function') target.focus()
+        }
 
         const mountedRef = React.useRef(true)
         React.useEffect(() => {
@@ -1827,6 +1931,27 @@ window.__ModuleLoader__.load({
             }
           }
         }, [sessionId])
+
+        // This component only mounts while the dialog is open, so mount ==
+        // opened: remember the trigger element, move focus inside, and give
+        // focus back on unmount (close / minimize).
+        React.useEffect(() => {
+          returnFocusRef.current = typeof document !== 'undefined' ? (document.activeElement ?? null) : null
+          focusFirstModalElement()
+          return () => {
+            const el = returnFocusRef.current
+            returnFocusRef.current = undefined
+            if (!el || typeof el.focus !== 'function') return
+            const doc = typeof document !== 'undefined' ? document : null
+            if (!doc || typeof doc.contains !== 'function' || doc.contains(el)) el.focus()
+          }
+        }, [])
+
+        // Re-invoking /compact while already open bumps focusNonce: pull focus back inside.
+        React.useEffect(() => {
+          if (!focusNonce) return
+          focusFirstModalElement()
+        }, [focusNonce])
 
         const setTasks = React.useCallback((updater) => {
           setCompactState(sessionId, prev => ({
@@ -1945,8 +2070,11 @@ window.__ModuleLoader__.load({
           }
         }, [open, sessionId, phase, previewId, commitPhase, refreshNonce])
 
-        // Global pointerup + edge auto-scroll during active ruler drag
-        const isDraggingActive = Boolean(dragState)
+        // Global pointermove/pointerup + edge auto-scroll only for a real
+        // pointer drag. A keyboard Shift+arrow preview reuses dragState for
+        // rendering but must not mount global pointer listeners (mouse motion
+        // would otherwise hijack the keyboard selection).
+        const isDraggingActive = Boolean(dragState && !dragState.keyboard)
         React.useEffect(() => {
           if (!isDraggingActive) return undefined
           let rafId = null
@@ -1979,7 +2107,7 @@ window.__ModuleLoader__.load({
             const ds = dragStateRef.current
             const scroller = rulerScrollRef.current
             const px = dragPointerXRef.current
-            if (ds && ds.hasDragged && scroller && px != null && scroller.scrollWidth > scroller.clientWidth) {
+            if (ds && !ds.keyboard && ds.hasDragged && scroller && px != null && scroller.scrollWidth > scroller.clientWidth) {
               const rect = scroller.getBoundingClientRect()
               const hotZone = Math.min(48, Math.max(24, rect.width * 0.12))
               let delta = 0
@@ -2010,9 +2138,10 @@ window.__ModuleLoader__.load({
           }
 
           function onPointerMove(e) {
-            dragPointerXRef.current = e.clientX
             const ds = dragStateRef.current
-            if (!ds) return
+            if (!ds || ds.keyboard) return
+            if (!dragPointerMatches(ds, e?.pointerId)) return
+            dragPointerXRef.current = e.clientX
             const wasDragging = ds.hasDragged
             const nowDragging = hasCrossedDragThreshold(ds, e.clientX)
             if (!nowDragging) return
@@ -2029,17 +2158,28 @@ window.__ModuleLoader__.load({
             }
           }
 
-          function finishDrag() {
+          function finishDrag(e) {
             const ds = dragStateRef.current
+            // Keyboard preview: a stray pointerup (e.g. clicking the backdrop
+            // or a button) neither commits the preview nor marks a drag end.
+            if (ds && ds.keyboard) return
+            if (ds && !dragPointerMatches(ds, e?.pointerId)) return
             dragPointerXRef.current = null
             if (ds) {
+              // The click that follows this pointerup lands on the backdrop
+              // (common ancestor); mark it so the backdrop ignores it.
+              dragJustEndedRef.current = true
               setTasks(() => commitDragInteraction(ds.baseTasks, ds, ruler?.items ?? null))
             }
             updateDragState(null)
           }
 
-          function cancelDrag() {
+          function cancelDrag(e) {
+            const ds = dragStateRef.current
+            if (ds && ds.keyboard) return
+            if (ds && !dragPointerMatches(ds, e?.pointerId)) return
             dragPointerXRef.current = null
+            dragJustEndedRef.current = true
             updateDragState(null)
           }
 
@@ -2074,10 +2214,34 @@ window.__ModuleLoader__.load({
               e.preventDefault()
               if (dragStateRef.current) {
                 dragPointerXRef.current = null
+                keyboardAnchorRef.current = null
                 updateDragState(null)
                 return
               }
               handleMinimizeOrClose()
+              return
+            }
+            if (e.key === 'Tab') {
+              const root = dialogRef.current
+              if (!root) return
+              const focusable = getModalFocusableElements(root)
+              if (focusable.length === 0) {
+                e.preventDefault()
+                if (typeof root.focus === 'function') root.focus()
+                return
+              }
+              const active = typeof document !== 'undefined' ? document.activeElement : null
+              const first = focusable[0]
+              const last = focusable[focusable.length - 1]
+              if (e.shiftKey) {
+                if (active === first || !focusable.includes(active)) {
+                  e.preventDefault()
+                  last.focus()
+                }
+              } else if (active === last || !focusable.includes(active)) {
+                e.preventDefault()
+                first.focus()
+              }
             }
           }
           window.addEventListener('keydown', onKeyDown)
@@ -2087,6 +2251,9 @@ window.__ModuleLoader__.load({
         if (!open) return null
 
         const items = ruler?.items ?? []
+        const effectiveKeyboardIdx = items.length > 0
+          ? Math.min(Math.max(0, keyboardIdx ?? 0), items.length - 1)
+          : 0
 
         const isLiveDragRange = Boolean(dragState && dragState.hasDragged && dragState.currentIdx !== dragState.anchorIdx)
         const displayTasks = previewDragTasks(dragState ? dragState.baseTasks : tasks, dragState, items)
@@ -2303,6 +2470,55 @@ window.__ModuleLoader__.load({
           }
         }
 
+        function handleTickKeyDown(e, idx) {
+          const key = e.key
+          const isConfirm = key === 'Enter' || key === ' ' || key === 'Spacebar'
+          const isMove = key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End'
+          if (!isConfirm && !isMove) return
+          if (items.length === 0) return
+          e.preventDefault()
+          const lastIdx = items.length - 1
+          const cursor = Math.min(Math.max(0, keyboardIdxRef.current ?? idx), lastIdx)
+          if (isConfirm) {
+            const ds = dragStateRef.current
+            if (ds && ds.keyboard) {
+              if (ds.anchorIdx !== ds.currentIdx) {
+                setTasks(() => commitDragInteraction(ds.baseTasks, ds, items))
+              }
+              updateDragState(null)
+              keyboardAnchorRef.current = null
+            } else {
+              setTasks(prevTasks => toggleSingleTick(prevTasks, cursor, items))
+            }
+            return
+          }
+          let next = cursor
+          if (key === 'ArrowRight') next = Math.min(lastIdx, cursor + 1)
+          else if (key === 'ArrowLeft') next = Math.max(0, cursor - 1)
+          else if (key === 'Home') next = 0
+          else if (key === 'End') next = lastIdx
+          keyboardIdxRef.current = next
+          setKeyboardIdx(next)
+          setHoveredIdx(next)
+          if (e.shiftKey) {
+            const anchor = keyboardAnchorRef.current ?? cursor
+            if (next === anchor) {
+              // Range collapsed back to a single tick: leave preview mode so
+              // Enter/Space naturally toggles that single tick.
+              keyboardAnchorRef.current = null
+              if (dragStateRef.current?.keyboard) updateDragState(null)
+            } else {
+              keyboardAnchorRef.current = anchor
+              updateDragState({ anchorIdx: anchor, currentIdx: next, hasDragged: true, baseTasks: tasks, pointerId: null, keyboard: true })
+            }
+          } else {
+            keyboardAnchorRef.current = null
+            if (dragStateRef.current?.keyboard) updateDragState(null)
+          }
+          const el = tickRefsRef.current.get(next)
+          if (el && typeof el.focus === 'function') el.focus()
+        }
+
         function shouldShowTickLabel(idx, item, isSelected) {
           if (items.length <= 16) return true
           if (idx === 0 || idx === items.length - 1) return true
@@ -2344,7 +2560,24 @@ window.__ModuleLoader__.load({
           className: 'slim-cm-backdrop',
           'data-closing': closing ? 'true' : 'false',
           role: 'presentation',
-          onClick: e => { if (e.target === e.currentTarget) handleMinimizeOrClose() },
+          onPointerDown: e => {
+            backdropPressRef.current = e.target === e.currentTarget
+            backdropReleaseRef.current = false
+            dragJustEndedRef.current = false
+          },
+          onPointerUp: e => {
+            backdropReleaseRef.current = e.target === e.currentTarget
+          },
+          onClick: e => {
+            const wasDrag = dragJustEndedRef.current
+            dragJustEndedRef.current = false
+            if (wasDrag) return
+            if (e.target !== e.currentTarget) return
+            if (!backdropPressRef.current || !backdropReleaseRef.current) return
+            backdropPressRef.current = false
+            backdropReleaseRef.current = false
+            handleMinimizeOrClose()
+          },
         },
         h('style', null, COMPACT_MODAL_STYLES),
         h('div', {
@@ -2352,6 +2585,8 @@ window.__ModuleLoader__.load({
           role: 'dialog',
           'aria-modal': 'true',
           'aria-label': headerTitle,
+          ref: dialogRef,
+          tabIndex: -1,
         },
         h('div', { className: 'slim-cm-header' },
           h('div', { className: 'slim-cm-header-text' },
@@ -2477,23 +2712,46 @@ window.__ModuleLoader__.load({
                         className: 'slim-cm-tick-cell',
                         style: cellStyle,
                         role: 'option',
+                        tabIndex: idx === effectiveKeyboardIdx ? 0 : -1,
                         'aria-selected': isSelected ? 'true' : 'false',
                         'aria-label': item.label + (item.kind === 'summary' ? t('compact.optionSummarySuffix') : ''),
                         'data-kind': item.kind,
                         'data-selected': isSelected ? 'true' : 'false',
                         'data-dragging': isDragging ? 'true' : 'false',
+                        'data-keyboard-cursor': idx === effectiveKeyboardIdx ? 'true' : 'false',
                         'data-index': idx,
+                        ref: el => {
+                          if (el) tickRefsRef.current.set(idx, el)
+                          else tickRefsRef.current.delete(idx)
+                        },
+                        onFocus: () => {
+                          keyboardIdxRef.current = idx
+                          setKeyboardIdx(idx)
+                          setHoveredIdx(idx)
+                        },
+                        onKeyDown: e => handleTickKeyDown(e, idx),
                         onMouseEnter: () => setHoveredIdx(idx),
                         onMouseLeave: () => setHoveredIdx(cur => cur === idx ? null : cur),
                         onPointerDown: e => {
                           if (e.button !== 0) return
+                          const activeDrag = dragStateRef.current
+                          if (activeDrag && !dragPointerMatches(activeDrag, e.pointerId)) return
                           e.preventDefault()
+                          // A real pointer press takes over from any keyboard
+                          // preview: forget the old keyboard anchor.
+                          keyboardAnchorRef.current = null
+                          keyboardIdxRef.current = idx
+                          setKeyboardIdx(idx)
                           dragPointerXRef.current = e.clientX
-                          updateDragState({ anchorIdx: idx, currentIdx: idx, anchorClientX: e.clientX, anchorClientY: e.clientY, hasDragged: false, baseTasks: tasks })
+                          updateDragState({ anchorIdx: idx, currentIdx: idx, anchorClientX: e.clientX, anchorClientY: e.clientY, hasDragged: false, baseTasks: tasks, pointerId: e.pointerId ?? null })
                         },
                         onPointerEnter: e => {
+                          const activeDrag = dragStateRef.current
+                          if (activeDrag && !dragPointerMatches(activeDrag, e?.pointerId)) return
                           setHoveredIdx(idx)
-                          updateDragState(prev => advanceDragOnPointerEnter(prev, idx, e.clientX))
+                          // Never let pointer motion rewrite a keyboard preview.
+                          if (activeDrag?.keyboard) return
+                          updateDragState(prev => advanceDragOnPointerEnter(prev, idx, e.clientX, e?.pointerId))
                         },
                       },
                       bandPos
@@ -3111,15 +3369,22 @@ window.__ModuleLoader__.load({
           const { signal } = controller
           let timer
           let checks = 0
+          let consecutiveFailures = 0
           async function check() {
             try {
               const result = await ctx.connection.rpc.call('/dsh-slim', 'waiting', { sessionId, turn }, signal)
               if (signal.aborted) return
+              consecutiveFailures = 0
               const waiting = result.ok && result.value === true
               setVisible(waiting ? { sessionId, turn } : null)
               if (waiting || ++checks < 3) timer = setTimeout(check, 600)
             } catch {
-              if (!signal.aborted) setVisible(null)
+              if (signal.aborted) return
+              setVisible(null)
+              // A transient RPC failure must not kill this turn's polling:
+              // keep retrying, but stop after a bounded number of failures.
+              consecutiveFailures += 1
+              if (consecutiveFailures < WAIT_MAX_CONSECUTIVE_FAILURES) timer = setTimeout(check, 600)
             }
           }
           timer = setTimeout(check, 350)
@@ -4538,8 +4803,12 @@ window.__ModuleLoader__.load({
         previewDragTasks,
         commitDragInteraction,
         advanceDragOnPointerEnter,
+        dragPointerMatches,
         remapTasksToItems,
         isPreviewGone,
+        compactSessionStateSize: () => compactStateApi?.size() ?? 0,
+        hasCompactSessionState: id => compactStateApi?.has(id) ?? false,
+        getCompactState: id => compactStateApi?.getState(id) ?? null,
       },
     }
   },
