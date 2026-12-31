@@ -8,6 +8,7 @@ import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
 import { estimateMessagesTokens, estimateTextTokens } from './guard.js'
 import { isEmptyMemory } from './prompts.js'
 import { matchesDigest, matchesRangeDigest, renameAtomicSync, SlimStore } from './store.js'
+import { bucketsFromRecord, summarizeCompressionUsage, totalUsageTokens } from './usage.js'
 
 export const HISTORY_STATUSES = new Set([
   'waiting', 'compressing', 'retrying', 'success', 'failed', 'cancelled', 'interrupted',
@@ -188,6 +189,7 @@ function normalizeRecord(raw) {
     inputTokens: optionalInteger(raw.inputTokens),
     outputTokens: optionalInteger(raw.outputTokens),
     cacheReadTokens: optionalInteger(raw.cacheReadTokens),
+    cacheWriteTokens: optionalInteger(raw.cacheWriteTokens),
     chunkCount: optionalInteger(raw.chunkCount),
     maxTokens: optionalInteger(raw.maxTokens),
     reasoningEffort: optionalReasoningEffort(raw.reasoningEffort),
@@ -205,8 +207,22 @@ function normalizeRecord(raw) {
   }
 }
 
+// Usage-ledger events capture billed compression calls that never become a
+// history record (discarded or unselected /compact preview generations), so
+// the session compression-usage total covers every consumed call. Missing,
+// invalid, or all-zero events are dropped; legacy indexes without the field
+// simply have none.
+const MAX_USAGE_EVENTS = 5000
+
+function normalizeUsageEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const buckets = bucketsFromRecord(raw)
+  if (totalUsageTokens(buckets) <= 0) return null
+  return { at: optionalTime(raw.at) ?? 0, ...buckets }
+}
+
 export function emptyHistory(sessionId) {
-  return { schema: 1, sessionId, revision: 0, records: [] }
+  return { schema: 1, sessionId, revision: 0, records: [], usageEvents: [] }
 }
 
 export function normalizeHistory(raw, sessionId) {
@@ -223,9 +239,13 @@ export function normalizeHistory(raw, sessionId) {
     records.push(record)
   }
   records.sort(compareRecords)
+  const usageEvents = (Array.isArray(raw.usageEvents) ? raw.usageEvents : [])
+    .map(normalizeUsageEvent)
+    .filter(Boolean)
+    .slice(-MAX_USAGE_EVENTS)
   let revision = nonNegativeInteger(raw.revision)
   for (const record of records) revision = Math.max(revision, record.revision)
-  return { schema: 1, sessionId, revision, records }
+  return { schema: 1, sessionId, revision, records, usageEvents }
 }
 
 export function summaryDigestFor(summary) {
@@ -554,6 +574,22 @@ export class SlimHistoryService {
       currentRevision: currentRevision(memory, compaction, compactions, memoryHistoryRow(history, memory)),
       active: history.records.some(record => TRANSIENT_STATUSES.has(record.status)),
       live,
+    }
+  }
+
+  /**
+   * Session-wide billed compression usage (auto + manual /compact, including
+   * failed attempts that consumed tokens), summed over persisted history
+   * records plus the usage ledger. Buckets use the host口径: uncached input,
+   * cache read, cache write, and output are disjoint.
+   */
+  compressionUsage(sessionId) {
+    const { history } = this._read(sessionId)
+    const usageEvents = Array.isArray(history.usageEvents) ? history.usageEvents : []
+    const totals = summarizeCompressionUsage(history.records, usageEvents)
+    return {
+      ...totals,
+      revision: `${recordsRevision(history)}:${usageEvents.length}`,
     }
   }
 
@@ -1185,6 +1221,7 @@ export class CompressionHistoryRecorder {
       inputTokens: optionalInteger(details.inputTokens),
       outputTokens: optionalInteger(details.outputTokens),
       cacheReadTokens: optionalInteger(details.cacheReadTokens),
+      cacheWriteTokens: optionalInteger(details.cacheWriteTokens),
       chunkCount: 1,
       maxTokens: optionalInteger(details.maxTokens),
       reasoningEffort: optionalReasoningEffort(details.reasoningEffort),
@@ -1231,7 +1268,7 @@ export class CompressionHistoryRecorder {
           finishedAt: null, durationMs: 0, activeStartedAt: null, attempts: 0,
           inputChars: null, outputChars: null,
           totalInputChars: null, totalOutputChars: null,
-          inputTokens: null, outputTokens: null, cacheReadTokens: null,
+          inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null,
           chunkCount: null, maxTokens: null, reasoningEffort: null,
           errorCode: null, errorMessage: null, coversThroughTurn: null, coversThroughSeq: null,
           memoryChars: null, revision,
@@ -1272,6 +1309,7 @@ export class CompressionHistoryRecorder {
           inputTokens: optionalInteger(details.inputTokens) ?? (existing.status === 'success' ? null : (existing.inputTokens ?? null)),
           outputTokens: optionalInteger(details.outputTokens) ?? (existing.status === 'success' ? null : (existing.outputTokens ?? null)),
           cacheReadTokens: optionalInteger(details.cacheReadTokens) ?? (existing.status === 'success' ? null : (existing.cacheReadTokens ?? null)),
+          cacheWriteTokens: optionalInteger(details.cacheWriteTokens) ?? (existing.status === 'success' ? null : (existing.cacheWriteTokens ?? null)),
           outputChars: existing.status === 'success' ? null : existing.outputChars,
           memoryChars: existing.status === 'success' ? null : existing.memoryChars,
           coversThroughTurn: existing.status === 'success' ? null : existing.coversThroughTurn,
@@ -1292,6 +1330,7 @@ export class CompressionHistoryRecorder {
           inputTokens: optionalInteger(details.inputTokens),
           outputTokens: optionalInteger(details.outputTokens),
           cacheReadTokens: optionalInteger(details.cacheReadTokens),
+          cacheWriteTokens: optionalInteger(details.cacheWriteTokens),
           chunkCount: optionalInteger(details.chunkCount), maxTokens: optionalInteger(details.maxTokens),
           reasoningEffort: optionalReasoningEffort(details.reasoningEffort),
           errorCode: null, errorMessage: null, previousFailure: null, coversThroughTurn: null, coversThroughSeq: null,
@@ -1326,6 +1365,7 @@ export class CompressionHistoryRecorder {
       ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
       ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
       ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
       errorCode, errorMessage, ...(final ? { previousFailure: null } : {}), revision,
     }
     this._write([
@@ -1375,6 +1415,7 @@ export class CompressionHistoryRecorder {
       ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
       ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
       ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
       previousFailure: null,
       revision,
     }
@@ -1425,7 +1466,26 @@ export class CompressionHistoryRecorder {
     return true
   }
 
-  cancel(turn, seq, message = '压缩已取消', now = Date.now(), kind = 'auto') {
+  /**
+   * Append one billed-usage-only ledger event for a compression call that
+   * produced no history record (discarded/unselected /compact preview). The
+   * buckets are merged into the record-shaped fields so summarization reads
+   * records and ledger events through the same code path. Returns whether an
+   * event was recorded; all-zero or invalid details record nothing.
+   */
+  addUsageEvent(details = {}, now = Date.now()) {
+    if (this.disposed || !details || typeof details !== 'object') return false
+    const buckets = bucketsFromRecord(details)
+    if (totalUsageTokens(buckets) <= 0) return false
+    const revision = this.history.revision + 1
+    const usageEvents = [...(Array.isArray(this.history.usageEvents) ? this.history.usageEvents : []),
+      { at: now, ...buckets }].slice(-MAX_USAGE_EVENTS)
+    this.history = { ...this.history, revision, usageEvents }
+    this._enqueueSave(this.history)
+    return true
+  }
+
+  cancel(turn, seq, message = '压缩已取消', now = Date.now(), kind = 'auto', details = {}) {
     if (this.disposed || !Number.isSafeInteger(seq)) return
     const normalizedKind = recordKindOf(kind)
     const existing = this._record(seq, normalizedKind)
@@ -1437,6 +1497,12 @@ export class CompressionHistoryRecorder {
       ...existing, status: 'cancelled', updatedAt: now, activeStartedAt: null,
       durationMs, finishedAt: now, errorCode: 'CANCELLED',
       errorMessage: optionalText(message) ?? '压缩已取消', revision,
+      // Preserve tokens already billed by a cancelled attempt when the
+      // caller observed them; otherwise keep whatever the record had.
+      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
     }
     this._write([
       ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),

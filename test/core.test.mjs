@@ -86,9 +86,9 @@ test('plain multi-round chat: verbatim Q&A, one memory, one compression per norm
   }
   assert.match(textOf(compressionCalls[0].messages[1]), /Turn 1/)
   assert.doesNotMatch(textOf(compressionCalls[1].messages[1]), /<previous-memory>/)
-  assert.match(textOf(compressionCalls[1].messages[3]), /## 记忆[\s\S]*MEMORY-1/)
-  assert.match(textOf(compressionCalls[2].messages[3]), /MEMORY-2/)
-  assert.match(textOf(compressionCalls[3].messages[3]), /MEMORY-3/)
+  assert.match(textOf(compressionCalls[1].messages[1]), /## 记忆[\s\S]*MEMORY-1/)
+  assert.match(textOf(compressionCalls[2].messages[1]), /MEMORY-2/)
+  assert.match(textOf(compressionCalls[3].messages[1]), /MEMORY-3/)
   for (const [i, call] of compressionCalls.entries()) {
     const prompt = textOf(call.messages[1])
     const history = prompt.split('<conversation-history>\n')[1].split('\n</conversation-history>')[0]

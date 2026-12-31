@@ -155,8 +155,11 @@ export function runMemoryEditTool(name, rawArgs, state) {
 }
 
 /**
- * Collect one stream into { text, toolCalls, inputTokens, outputTokens, cacheReadTokens }.
+ * Collect one stream into { text, toolCalls, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }.
  * Finish reason 'tool-calls' is valid when tool calls exist.
+ * Usage follows the host口径: one stream contributes only its last `usage`
+ * chunk (hosts take lastAssistantStreamChunk, never a sum), and the disjoint
+ * cache buckets are reported separately from uncached input.
  */
 export async function collectMemoryStream(stream, signal, usageOut = null) {
   const partials = new Map()
@@ -165,6 +168,7 @@ export async function collectMemoryStream(stream, signal, usageOut = null) {
   let inputTokens
   let outputTokens
   let cacheReadTokens
+  let cacheWriteTokens
   let rawReplayState
   const ensure = (index, type = 'text') => {
     let entry = partials.get(index)
@@ -236,16 +240,20 @@ export async function collectMemoryStream(stream, signal, usageOut = null) {
         case 'usage': {
           const u = chunk.usage ?? {}
           if (Number.isFinite(u.inputTokens)) {
-            inputTokens = (inputTokens ?? 0) + u.inputTokens
-            if (usageOut) usageOut.inputTokens = (usageOut.inputTokens ?? 0) + u.inputTokens
+            inputTokens = u.inputTokens
+            if (usageOut) usageOut.inputTokens = u.inputTokens
           }
           if (Number.isFinite(u.outputTokens)) {
-            outputTokens = (outputTokens ?? 0) + u.outputTokens
-            if (usageOut) usageOut.outputTokens = (usageOut.outputTokens ?? 0) + u.outputTokens
+            outputTokens = u.outputTokens
+            if (usageOut) usageOut.outputTokens = u.outputTokens
           }
           if (Number.isFinite(u.cacheReadTokens)) {
-            cacheReadTokens = (cacheReadTokens ?? 0) + u.cacheReadTokens
-            if (usageOut) usageOut.cacheReadTokens = (usageOut.cacheReadTokens ?? 0) + u.cacheReadTokens
+            cacheReadTokens = u.cacheReadTokens
+            if (usageOut) usageOut.cacheReadTokens = u.cacheReadTokens
+          }
+          if (Number.isFinite(u.cacheWriteTokens)) {
+            cacheWriteTokens = u.cacheWriteTokens
+            if (usageOut) usageOut.cacheWriteTokens = u.cacheWriteTokens
           }
           break
         }
@@ -302,16 +310,19 @@ export async function collectMemoryStream(stream, signal, usageOut = null) {
     } else if (entry.type === 'reasoning') {
       const text = entry.final ?? entry.text ?? ''
       outputChars += text.length
-      if (text.trim()) orderedBlocks.push({ type: 'reasoning', text })
+      orderedBlocks.push({ type: 'reasoning', text })
     } else {
       const text = entry.final ?? entry.text ?? ''
       outputChars += text.length
       if (text) textParts.push(text)
-      if (text) orderedBlocks.push({ type: 'text', text })
+      orderedBlocks.push({ type: 'text', text })
     }
   }
-  // Host BlockAssembler rule: replayState.blocks is valid only when its length
-  // matches the emitted blocks (orderedBlocks includes non-whitespace text/reasoning/tool-calls).
+  // Every streamed block is preserved 1:1 in orderedBlocks (including
+  // whitespace-only reasoning and empty text) so the host BlockAssembler
+  // rule holds: replayState.blocks is valid when its length matches the
+  // emitted blocks. Dropping a whitespace reasoning block would lose both
+  // the block and replayState and break thinking-mode replay upstream.
   const replayState = rawReplayState?.blocks
     ? (rawReplayState.blocks.length === order.length && orderedBlocks.length === order.length
         ? rawReplayState
@@ -326,6 +337,7 @@ export async function collectMemoryStream(stream, signal, usageOut = null) {
     inputTokens,
     outputTokens,
     cacheReadTokens,
+    cacheWriteTokens,
     finishKind: finish?.kind ?? 'stop',
   }
 }

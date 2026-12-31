@@ -774,7 +774,7 @@ test('a large group is batched as one unit: every batch carries the range, worki
     if (/\[New records · Turn 1 ·/.test(prompt)) return { kind: 'text', text: '## Memory\nTURN1-MEMORY' }
     groupCalls += 1
     groupPrompts.push(prompt)
-    groupPriorReads.push(textOf(options.messages[3]))
+    groupPriorReads.push(textOf(options.messages[1]))
     return { kind: 'text', text: `## Memory\nGROUP-BATCH-${groupCalls}` }
   }
   const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })

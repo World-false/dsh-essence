@@ -447,7 +447,7 @@ test('status RPC getShellInfo is owner-only and client hides toggle on non-Windo
   // Non-Windows hides the Git Bash setting
   const posix = await mountSettings({ platform: 'darwin', isWindows: false, gitBash: { available: false, path: null, kind: null, reason: 'non-windows' } })
   assert.doesNotMatch(posix.text(posix.tree), /完全权限下改用 Git Bash/)
-  assert.equal(posix.nodes(posix.tree).filter(n => n.props?.role === 'switch').length, 2)
+  assert.equal(posix.nodes(posix.tree).filter(n => n.props?.role === 'switch').length, 3)
 
   // Windows with Git Bash detected shows path, default off switch, and saves on toggle
   const winOk = await mountSettings({ platform: 'win32', isWindows: true, gitBash: { available: true, path: 'D:\\Program Files\\Git\\bin\\bash.exe', kind: 'bin', reason: 'detected' } })

@@ -112,7 +112,7 @@ test('failed state publication releases its queue without an unhandled rejection
   assert.deepEqual(store.load(state.sessionId), state)
 })
 
-test('an empty memory checkpoint counts as covered without injecting placeholder text in either request', async () => {
+test('an empty memory checkpoint counts as covered; placeholder stays out of the main-model render', async () => {
   const events = turns('你好','开始工作')
   const session = appendOnlySession(events)
   const empty = '## 记忆\n\n暂无需要保留的信息。'
@@ -125,7 +125,7 @@ test('an empty memory checkpoint counts as covered without injecting placeholder
   assert.equal(inputs.length,2)
   assert.equal(ctl.state.memory.coversThroughTurn,2)
   assert.equal(ctl.state.memory.summary,empty)
-  assert.doesNotMatch(inputs[1],/暂无需要保留/)
+  assert.match(inputs[1],/<current-memory>\n1 ## 记忆\n2 \n3 暂无需要保留的信息。/)
   const render = summary => buildSlimMessages({view:captureEffective(session),sessionId:session.id,
     state:{memory:{...ctl.state.memory,summary}}}).some(m=>m.source?.kind==='slim-memory')
   assert.equal(render(empty),false)
@@ -159,7 +159,7 @@ test('context rejection drops optional dialogue on retry and preserves both memo
   const session = appendOnlySession(turns('PRIOR_INPUT','TARGET_INPUT'))
   const inputs = []
   const ctl = harness(session, {save:async()=>{}}, opts => {
-    const prior = (opts.messages[3]?.content ?? []).map(b => b.text ?? '').join('')
+    const prior = (opts.messages[1]?.content ?? []).map(b => b.text ?? '').join('')
     inputs.push(opts.messages[1].content[0].text + '\n' + prior)
     if (inputs.length === 2) throw Object.assign(Error('overflow'),{code:'CONTEXT_WINDOW_EXCEEDED'})
     return '## 记忆\nverified fact'
@@ -280,7 +280,7 @@ test('official Session: edit round 2 only recompresses 2 onward, last-round with
   host.adapter.compressionHandler = async opts => {
     const input = opts.messages[1].content[0].text
     const turn = Number(input.match(/^## Turn (\d+)$/m)?.[1])
-    const prior = (opts.messages[3]?.content ?? []).map(b => b.text ?? '').join('')
+    const prior = (opts.messages[1]?.content ?? []).map(b => b.text ?? '').join('')
     inputs.push(input + '\n' + prior); rounds.push(turn)
     return {kind:'text',text:'## memory\nverified-' + turn + '/' + inputs.length}
   }

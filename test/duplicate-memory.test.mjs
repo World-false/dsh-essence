@@ -197,7 +197,7 @@ test('a duplicated whole-summary model output is collapsed before commit and doe
   await handle.agent.whenIdle()
   await waitFor(() => compressions.length === 2)
   await waitFor(() => store.load('dup-commit')?.memory?.summary?.includes('SECOND-MEMORY-BODY'))
-  const secondInput = textOf(compressions[1].messages[3])
+  const secondInput = textOf(compressions[1].messages[1])
   assert.ok(!textOf(compressions[1].messages[1]).includes('<previous-memory>'))
   assert.equal((secondInput.match(/FIRST-MEMORY-BODY/g) ?? []).length, 1, 'the next compression reads the committed single copy only')
   assert.match(secondInput, /## 记忆[\s\S]*FIRST-MEMORY-BODY/)

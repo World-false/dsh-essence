@@ -54,7 +54,7 @@ test('a huge completed round is sent to the compression model in sequential batc
     assert.equal(options.purpose, 'compaction')
     const user = textOf(options.messages[1])
     assert.match(user, new RegExp(`Batch ${index + 1}/${compressions.length}`))
-    const priorRead = textOf(options.messages[3])
+    const priorRead = textOf(options.messages[1])
     assert.ok(!user.includes('<previous-memory>'))
     if (previousIsEmpty) {
       assert.match(priorRead, /empty file, 0 lines/)

@@ -415,9 +415,11 @@ test('bugfix #5: auto-compression retries accumulate chars and tokens across att
     }
     return {
       kind: 'chunks',
+      // Host adapters emit one usage chunk per stream and hosts count only
+      // the last one, so the explicit usage sample must come last here.
       chunks: [
-        { type: 'usage', usage: { inputTokens: 130, outputTokens: 60, cacheReadTokens: 30 } },
         ...toolCallChunks([{ id: 'w1', name: 'write', args: { content: '## Memory\nRETRIED-OK' } }]),
+        { type: 'usage', usage: { inputTokens: 130, outputTokens: 60, cacheReadTokens: 30 } },
       ],
     }
   }

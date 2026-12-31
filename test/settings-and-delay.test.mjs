@@ -54,6 +54,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     compressionMode: 'tools',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
+    includeCompactionInUsage: true,
   })
   assert.equal(store.captureSession(blank), 0)
 
@@ -74,6 +75,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     compressionMode: 'tools',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
+    includeCompactionInUsage: true,
   })
 
   // Bidirectional sync, dedupe/trim, and preserving unloaded plugin IDs
@@ -234,6 +236,7 @@ test('status RPC serves getSettings/updateSettings to owner only and persists ch
     compressionMode: 'tools',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
+    includeCompactionInUsage: true,
   })
 
   const reread = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
@@ -826,9 +829,10 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   const SettingsComp = registered.get('settings.section:dsh-slim').component
   let tree = await harness.settle(() => SettingsComp())
   const switches = () => nodes(tree).filter(n => n.props?.role === 'switch')
-  assert.equal(switches().length, 2)
+  assert.equal(switches().length, 3)
   assert.equal(switches()[0].props['aria-checked'], 'true')
   assert.equal(switches()[1].props['aria-checked'], 'true')
+  assert.equal(switches()[2].props['aria-checked'], 'true', 'includeCompactionInUsage defaults on')
   const input = () => nodes(tree).find(n => n.tag === 'input')
   assert.equal(input().props.value, '0')
   assert.match(textContent(tree), /Essence 设置/)
@@ -1080,7 +1084,7 @@ test('client settings panel renders dynamic preset groups, localizes built-ins, 
   ]) {
     const fb = await mountSettings({ lang: 'zh', presetListResponse: badResp })
     const fbSwitches = nodes(fb.tree).filter(n => n.props?.role === 'switch')
-    assert.equal(fbSwitches.length, 2)
+    assert.equal(fbSwitches.length, 3)
     assert.equal(fbSwitches.every(sw => sw.props.disabled === false), true, 'listPresets failure must not lock controls')
     assert.equal(nodes(fb.tree).some(n => n.tag === 'button' && textContent(n) === '重试'), false)
   }

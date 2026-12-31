@@ -56,7 +56,7 @@ Nothing to retain.`
     : `## Memory editing and output
 ${DATA_LANGUAGE_RULES}
 Edit the virtual file /memory.md with the provided tools (read, write, edit, finish_memory). Organize it to suit the content, starting with "## Memory".
-- Immediately after your task message below, a completed read call and its tool result are already provided: that tool result is the complete current content of /memory.md with line numbers (or an empty-file notice when memory is empty). Call read anytime to get the latest full content after your own edits.
+- The user message below already contains the complete current content of /memory.md in its [Current /memory.md] section (with line numbers, or an empty-file notice when memory is empty). You do not need to call read before editing; call read anytime to get the latest full content after your own edits.
 - edit replaces old_string with new_string (by default old_string must match uniquely; pass replace_all: true to replace every occurrence; pass new_string: "" to delete). Line numbers in read output are for locating only — never copy them into old_string. For targeted updates, use edit with a small, minimal unique anchor — do not put whole sections or most of the existing file into old_string. Use write only for an empty file or when roughly more than half the content needs reordering or rewriting.
 - Make all needed edits in one batch and call finish_memory. If any tool call fails (for example old_string not found or not unique), your successful edits in that batch are kept and you will get an extra round with the error details — fix only the failed calls and call finish_memory.
 - If /memory.md already accurately reflects all valid current facts — including when it already holds the two-line empty memory below and nothing new needs recording — call finish_memory directly without editing or rewriting it.
@@ -145,7 +145,7 @@ Return only the summary starting with "## Historical Summary". Organize headings
 // Keep embedded copies of our own delimiters from ending a material section.
 export function escapeMaterial(text) {
   return String(text ?? '').replace(
-    /<(\/?(?:conversation-history|previous-memory|new-records|history-summary|previous-history-summary|uncovered-records|selected-history-summary|selected-dialogue|selected-work-records|dialogue|reference-memory))>/gi,
+    /<(\/?(?:conversation-history|previous-memory|current-memory|new-records|history-summary|previous-history-summary|uncovered-records|selected-history-summary|selected-dialogue|selected-work-records|dialogue|reference-memory))>/gi,
     '&lt;$1&gt;',
   )
 }
@@ -163,6 +163,7 @@ export function buildCompressionUserPrompt({
   historySummaries = null,
   history = '',
   previousMemory,
+  currentMemoryRead,
   records,
   turn,
   startTurn,
@@ -172,6 +173,7 @@ export function buildCompressionUserPrompt({
   mode = 'tools',
 }) {
   const isTextMode = mode === 'text'
+  const embeddedMemory = !isTextMode && typeof currentMemoryRead === 'string' && currentMemoryRead.length > 0
   const rangeStart = Number.isInteger(startTurn) ? startTurn : turn
   const rangeEnd = Number.isInteger(endTurn) ? endTurn : turn
   const range = formatRangeText(rangeStart, rangeEnd)
@@ -215,6 +217,12 @@ export function buildCompressionUserPrompt({
       isEmptyMemory(previousMemory) ? '' : escapeMaterial(previousMemory?.trim() || '(No previous memory.)'),
       '</previous-memory>',
       '',
+    ] : embeddedMemory ? [
+      '[Current /memory.md]',
+      '<current-memory>',
+      escapeMaterial(currentMemoryRead),
+      '</current-memory>',
+      '',
     ] : []),
     `[New records · ${range} · Batch ${batchIndex}/${batchCount}]`,
     '<new-records>',
@@ -230,7 +238,9 @@ export function buildCompressionUserPrompt({
           ? 'This is the last batch of this group. Return the complete memory ready to save.'
           : 'This is the last batch of this turn. Return the complete memory ready to save.',
     ] : [
-      'Use the background and dialogue to interpret the new records. The current /memory.md content is already shown in the read tool result immediately following this message. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write only when empty or roughly more than half needs reordering or rewriting), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.',
+      embeddedMemory
+        ? 'Use the background and dialogue to interpret the new records. The complete current /memory.md content is already provided in this message (see [Current /memory.md] above, with line numbers for locating only); you do not need to call read before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write only when empty or roughly more than half needs reordering or rewriting), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.'
+        : 'Use the background and dialogue to interpret the new records. Call read to get the complete current /memory.md content (with line numbers) before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write only when empty or roughly more than half needs reordering or rewriting), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.',
       batchIndex < batchCount
         ? 'More batches follow. Defer uncertain conclusions until later evidence arrives. Call finish_memory after updating for this batch.'
         : multiTurn

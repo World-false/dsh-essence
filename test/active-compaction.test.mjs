@@ -106,7 +106,7 @@ test('active /compact: first compaction, continuing turns with read-only backgro
   assert.match(autoCalls[2].sys, /state what changed and which version applies/)
   assert.match(autoCalls[2].user, /<history-summary>\n## 历史摘要\nACTIVE-SUMMARY-1/)
   assert.ok(!autoCalls[2].user.includes('<previous-memory>'))
-  assert.match(textOf(autoCalls[2].options.messages[3]), /empty file, 0 lines/)
+  assert.match(textOf(autoCalls[2].options.messages[1]), /empty file, 0 lines/)
   // Fixed historical summary was NOT modified by auto-compression
   assert.equal(store.load(sessionId).compaction.summary, '## 历史摘要\nACTIVE-SUMMARY-1')
   assert.equal(store.load(sessionId).memory.coversThroughTurn, 3)

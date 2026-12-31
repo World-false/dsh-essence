@@ -224,9 +224,11 @@ export async function collectStreamText(stream, signal, usageOut = null) {
           const u = chunk.usage ?? {}
           outputTokens = u.outputTokens ?? outputTokens
           if (usageOut) {
-            if (Number.isFinite(u.inputTokens)) usageOut.inputTokens = (usageOut.inputTokens ?? 0) + u.inputTokens
-            if (Number.isFinite(u.outputTokens)) usageOut.outputTokens = (usageOut.outputTokens ?? 0) + u.outputTokens
-            if (Number.isFinite(u.cacheReadTokens)) usageOut.cacheReadTokens = (usageOut.cacheReadTokens ?? 0) + u.cacheReadTokens
+            // Host rule: one stream contributes only its last usage chunk.
+            if (Number.isFinite(u.inputTokens)) usageOut.inputTokens = u.inputTokens
+            if (Number.isFinite(u.outputTokens)) usageOut.outputTokens = u.outputTokens
+            if (Number.isFinite(u.cacheReadTokens)) usageOut.cacheReadTokens = u.cacheReadTokens
+            if (Number.isFinite(u.cacheWriteTokens)) usageOut.cacheWriteTokens = u.cacheWriteTokens
           }
           break
         }
@@ -331,9 +333,9 @@ export function collapseDuplicatedSummary(raw) {
   }
 }
 
-function compressorMessages({ systemPrompt, historySummary, historySummaries, history, workingMemory, records, startTurn, endTurn, batchIndex, batchCount, route, readCallId }) {
-  const userText = buildCompressionUserPrompt({ historySummary, historySummaries, history, records, startTurn, endTurn, batchIndex, batchCount, mode: 'tools' })
-  const readResult = runMemoryEditTool('read', '{}', { text: workingMemory })
+function compressorMessages({ systemPrompt, historySummary, historySummaries, history, workingMemory, records, startTurn, endTurn, batchIndex, batchCount }) {
+  const currentMemoryRead = runMemoryEditTool('read', '{}', { text: workingMemory }).content
+  const userText = buildCompressionUserPrompt({ historySummary, historySummaries, history, currentMemoryRead, records, startTurn, endTurn, batchIndex, batchCount, mode: 'tools' })
   return [
     {
       role: 'system',
@@ -350,10 +352,6 @@ function compressorMessages({ systemPrompt, historySummary, historySummaries, hi
         text: userText,
       }],
     },
-    memoryEditAssistantMessage('', [{
-      type: 'tool-call', id: readCallId, name: 'read', arguments: '{}',
-    }], route),
-    memoryToolResultMessage({ id: readCallId }, readResult),
   ]
 }
 
@@ -690,7 +688,7 @@ async function compressOnce(ctl, task, signal) {
   const materialInputChars = fragments.reduce((sum, fragment) => sum + fragment.length, 0)
   const attempts = retry?.exhausted ? 1 : config.compressionRetries + 1
   let plan = retry?.plan ?? { level: 1, maxTokens: initial ?? null, chunkBudget: null, omitHistory: false }
-  const usageTotals = { inputChars: 0, maxInputChars: 0, outputChars: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, hasTokens: false }
+  const usageTotals = { inputChars: 0, maxInputChars: 0, outputChars: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasTokens: false }
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     assertCurrent()
@@ -784,11 +782,12 @@ async function compressOnce(ctl, task, signal) {
           try {
             rawText = await collectStreamText(stream, signal, textUsage)
           } finally {
-            if (Number.isFinite(textUsage.inputTokens) || Number.isFinite(textUsage.outputTokens) || Number.isFinite(textUsage.cacheReadTokens)) {
+            if (Number.isFinite(textUsage.inputTokens) || Number.isFinite(textUsage.outputTokens) || Number.isFinite(textUsage.cacheReadTokens) || Number.isFinite(textUsage.cacheWriteTokens)) {
               usageTotals.hasTokens = true
               usageTotals.inputTokens += textUsage.inputTokens ?? 0
               usageTotals.outputTokens += textUsage.outputTokens ?? 0
               usageTotals.cacheReadTokens += textUsage.cacheReadTokens ?? 0
+              usageTotals.cacheWriteTokens += textUsage.cacheWriteTokens ?? 0
             }
             if (rawText === undefined && Number.isFinite(textUsage.outputChars)) {
               usageTotals.outputChars += textUsage.outputChars
@@ -802,7 +801,6 @@ async function compressOnce(ctl, task, signal) {
           }
           continue
         }
-        const readCallId = `slim-prefill-read-${targetSeq}-${attempt}-${batchIndex}`
         const initialMessages = compressorMessages({
           systemPrompt,
           historySummary,
@@ -814,8 +812,6 @@ async function compressOnce(ctl, task, signal) {
           records,
           batchIndex,
           batchCount,
-          route,
-          readCallId,
         })
         const editorState = { text: normalizeMemoryNewlines(workingMemory) }
         let loopMessages = initialMessages
@@ -846,11 +842,12 @@ async function compressOnce(ctl, task, signal) {
           try {
             result = await collectMemoryStream(stream, signal, callUsage)
           } finally {
-            if (Number.isFinite(callUsage.inputTokens) || Number.isFinite(callUsage.outputTokens) || Number.isFinite(callUsage.cacheReadTokens)) {
+            if (Number.isFinite(callUsage.inputTokens) || Number.isFinite(callUsage.outputTokens) || Number.isFinite(callUsage.cacheReadTokens) || Number.isFinite(callUsage.cacheWriteTokens)) {
               usageTotals.hasTokens = true
               usageTotals.inputTokens += callUsage.inputTokens ?? 0
               usageTotals.outputTokens += callUsage.outputTokens ?? 0
               usageTotals.cacheReadTokens += callUsage.cacheReadTokens ?? 0
+              usageTotals.cacheWriteTokens += callUsage.cacheWriteTokens ?? 0
             }
             if (result === undefined && Number.isFinite(callUsage.outputChars)) {
               usageTotals.outputChars += callUsage.outputChars
@@ -986,7 +983,7 @@ async function compressOnce(ctl, task, signal) {
         totalOutputChars: usageTotals.outputChars,
         ...(usageTotals.hasTokens ? {
           inputTokens: usageTotals.inputTokens, outputTokens: usageTotals.outputTokens,
-          cacheReadTokens: usageTotals.cacheReadTokens,
+          cacheReadTokens: usageTotals.cacheReadTokens, cacheWriteTokens: usageTotals.cacheWriteTokens,
         } : {}),
       }
       Object.assign(diagnostic, totalCharsDetails)
@@ -1105,6 +1102,7 @@ async function compressOnce(ctl, task, signal) {
           inputTokens: usageTotals.inputTokens,
           outputTokens: usageTotals.outputTokens,
           cacheReadTokens: usageTotals.cacheReadTokens,
+          cacheWriteTokens: usageTotals.cacheWriteTokens,
         } : {}),
         maxTokens, chunkCount: diagnostic.chunkCount,
         reasoningEffort: reasoningEffort ?? null,
@@ -1627,10 +1625,39 @@ function serializePreviewJob(job) {
   }
 }
 
+function groupUsageDetails(group) {
+  if (!group) return null
+  if (group.inputTokens == null && group.outputTokens == null
+    && group.cacheReadTokens == null && group.cacheWriteTokens == null) return null
+  return {
+    inputTokens: group.inputTokens ?? 0,
+    outputTokens: group.outputTokens ?? 0,
+    cacheReadTokens: group.cacheReadTokens ?? 0,
+    cacheWriteTokens: group.cacheWriteTokens ?? 0,
+  }
+}
+
+// Preview generation spend becomes a history record only when its group is
+// committed. Every other terminal path (discard, cancel, prune, unselected
+// groups at commit) ledgers the billed buckets once so the session
+// compression-usage total still covers those calls.
+function ledgerPreviewUsage(ctl, job, excludeGroupIds = null) {
+  if (!job || job._usageLedgerDone || !ctl?.history?.addUsageEvent) return
+  job._usageLedgerDone = true
+  for (const group of job.groups ?? []) {
+    if (excludeGroupIds?.has(group.id)) continue
+    const details = groupUsageDetails(group)
+    if (details) {
+      try { ctl.history.addUsageEvent(details) } catch {}
+    }
+  }
+}
+
 function pruneOldPreviews(ctl) {
   if (!ctl.pendingPreviews || ctl.pendingPreviews.size <= 8) return
   for (const [id, job] of ctl.pendingPreviews) {
     if (job.status !== 'running' && ctl.pendingPreviews.size > 8) {
+      ledgerPreviewUsage(ctl, job)
       ctl.pendingPreviews.delete(id)
     }
   }
@@ -1765,6 +1792,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
       inputTokens: null,
       outputTokens: null,
       cacheReadTokens: null,
+      cacheWriteTokens: null,
       startedAt: null,
       durationMs: 0,
       attempts: 0,
@@ -1849,7 +1877,8 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
         group.inputTokens = null
         group.outputTokens = null
         group.cacheReadTokens = null
-        const usageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, hasTokens: false }
+        group.cacheWriteTokens = null
+        const usageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasTokens: false }
         try {
           const liveView = ctl.view()
           const liveState = ctl.refresh(liveView)
@@ -1930,11 +1959,12 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
                 summary = cleanSummary(rawSummary)
                 group.totalOutputChars += summary.length
               } finally {
-                if (Number.isFinite(attemptUsage.inputTokens) || Number.isFinite(attemptUsage.outputTokens) || Number.isFinite(attemptUsage.cacheReadTokens)) {
+                if (Number.isFinite(attemptUsage.inputTokens) || Number.isFinite(attemptUsage.outputTokens) || Number.isFinite(attemptUsage.cacheReadTokens) || Number.isFinite(attemptUsage.cacheWriteTokens)) {
                   usageTotals.hasTokens = true
                   usageTotals.inputTokens += attemptUsage.inputTokens ?? 0
                   usageTotals.outputTokens += attemptUsage.outputTokens ?? 0
                   usageTotals.cacheReadTokens += attemptUsage.cacheReadTokens ?? 0
+                  usageTotals.cacheWriteTokens += attemptUsage.cacheWriteTokens ?? 0
                 }
               }
               break
@@ -2023,6 +2053,7 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
             group.inputTokens = usageTotals.inputTokens
             group.outputTokens = usageTotals.outputTokens
             group.cacheReadTokens = usageTotals.cacheReadTokens
+            group.cacheWriteTokens = usageTotals.cacheWriteTokens
           }
         }
       }
@@ -2051,6 +2082,11 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
     }
   })().finally(() => {
       job.finishedAt = Date.now()
+      // Only a discarded job ledgers here: a merely cancelled job can still
+      // commit its already-successful groups, and those groups must count
+      // through their records, not the ledger. Discard-after-cancel and
+      // prune ledger the remainder exactly once.
+      if (job._discarded) ledgerPreviewUsage(ctl, job)
       if (ctl.compacting === run) ctl.compacting = null
       if (ctl.activeAbort === abortController) ctl.activeAbort = null
       if (!ctl.disposed) {
@@ -2177,7 +2213,10 @@ export function discardCompactionPreview(ctl, previewId) {
   const job = ctl?.pendingPreviews?.get(previewId)
   if (!job) return { ok: true, found: false }
   if (job.status === 'running') {
+    job._discarded = true
     job.abortController?.abort(Object.assign(new Error('主动压缩已放弃'), { code: 'CANCELLED' }))
+  } else {
+    ledgerPreviewUsage(ctl, job)
   }
   ctl.pendingPreviews.delete(previewId)
   return { ok: true, found: true }
@@ -2487,12 +2526,14 @@ export async function commitCompactionPreview(ctl, { previewId, selectedGroupIds
       inputTokens: group.inputTokens,
       outputTokens: group.outputTokens,
       cacheReadTokens: group.cacheReadTokens,
+      cacheWriteTokens: group.cacheWriteTokens,
       maxTokens: group.maxTokens,
       reasoningEffort: group.reasoningEffort ?? null,
       generator: seg.generator,
     }, now)
   }
 
+  ledgerPreviewUsage(ctl, job, new Set(selectedGroups.map(g => g.id)))
   ctl.pendingPreviews.delete(previewId)
   const totalSavedTokens = selectedGroups.reduce((sum, g) => sum + (g.savedTokens ?? 0), 0)
   ctl.logger?.info?.(`dsh-slim: interactive active compaction committed ${selectedGroups.length} segment(s) totalSavedTokens=${totalSavedTokens}`)
@@ -2680,11 +2721,12 @@ export async function runActiveCompaction(ctl, signal) {
           })
           const summary = cleanSummary(await collectStreamText(stream, combinedSignal, activeUsage))
           totalOutputChars = summary.length
-          const tokenDetails = (Number.isFinite(activeUsage.inputTokens) || Number.isFinite(activeUsage.outputTokens) || Number.isFinite(activeUsage.cacheReadTokens))
+          const tokenDetails = (Number.isFinite(activeUsage.inputTokens) || Number.isFinite(activeUsage.outputTokens) || Number.isFinite(activeUsage.cacheReadTokens) || Number.isFinite(activeUsage.cacheWriteTokens))
             ? {
                 inputTokens: activeUsage.inputTokens ?? 0,
                 outputTokens: activeUsage.outputTokens ?? 0,
                 cacheReadTokens: activeUsage.cacheReadTokens ?? 0,
+                cacheWriteTokens: activeUsage.cacheWriteTokens ?? 0,
               }
             : {}
           if (summary.length === 0) throw new Error('主动压缩模型没有返回历史摘要')
@@ -2785,17 +2827,18 @@ export async function runActiveCompaction(ctl, signal) {
             outputChars: summary.length,
           }
         } catch (error) {
-          if (combinedSignal.aborted || ctl.disposed) {
-            ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active')
-            throw activeCancelledError(combinedSignal)
-          }
-          const failTokenDetails = (Number.isFinite(activeUsage.inputTokens) || Number.isFinite(activeUsage.outputTokens) || Number.isFinite(activeUsage.cacheReadTokens))
+          const failTokenDetails = (Number.isFinite(activeUsage.inputTokens) || Number.isFinite(activeUsage.outputTokens) || Number.isFinite(activeUsage.cacheReadTokens) || Number.isFinite(activeUsage.cacheWriteTokens))
             ? {
                 inputTokens: activeUsage.inputTokens ?? 0,
                 outputTokens: activeUsage.outputTokens ?? 0,
                 cacheReadTokens: activeUsage.cacheReadTokens ?? 0,
+                cacheWriteTokens: activeUsage.cacheWriteTokens ?? 0,
               }
             : {}
+          if (combinedSignal.aborted || ctl.disposed) {
+            ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active', failTokenDetails)
+            throw activeCancelledError(combinedSignal)
+          }
           ctl.history?.failAttempt(targetTurn, targetSeq, error, true, {
             kind: 'active',
             inputChars,

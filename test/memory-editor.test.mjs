@@ -79,7 +79,7 @@ test('write and edit follow native semantics with explicit error feedback', () =
   assert.equal(fin.mutated, false)
 })
 
-test('auto compression: fake prior read in initial messages, clean edit commits in 1 request and records totals', async t => {
+test('auto compression: current memory embedded in initial user message, clean edit commits in 1 request and records totals', async t => {
   const dir = tempDir(t, 'dsh-slim-mem-editor-clean-')
   const sessionId = 'session-mem-clean'
   const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionDelayTurns: 0 } })
@@ -110,16 +110,12 @@ test('auto compression: fake prior read in initial messages, clean edit commits 
   assert.equal(seen.length, 2, 'exactly 1 model request per clean batch')
   const second = seen[1]
   assert.deepEqual(second.tools.map(t => t.name), ['read', 'write', 'edit', 'finish_memory'])
-  assert.deepEqual(second.messages.map(m => m.role), ['system', 'user', 'assistant', 'tool'])
-  assert.equal(second.messages[2].source.kind, 'model')
-  const prefillCall = second.messages[2].content.find(b => b.type === 'tool-call')
-  assert.equal(prefillCall.name, 'read')
-  assert.equal(prefillCall.arguments, '{}')
-  assert.equal(second.messages[3].toolCallId, prefillCall.id)
-  const prefillText = textOf(second.messages[3])
-  assert.ok(prefillText.startsWith('1 ## Memory\n'))
-  assert.match(prefillText, /ALPHA is active\. STATIC-NOTES\./)
-  assert.doesNotMatch(textOf(second.messages[1]), /<previous-memory>/)
+  assert.deepEqual(second.messages.map(m => m.role), ['system', 'user'])
+  const embeddedText = textOf(second.messages[1])
+  assert.match(embeddedText, /<current-memory>\n1 ## Memory\n/)
+  assert.match(embeddedText, /ALPHA is active\. STATIC-NOTES\./)
+  assert.doesNotMatch(embeddedText, /<previous-memory>/)
+  assert.ok(!second.messages.some(m => (m.content ?? []).some(b => b.type === 'tool-call')), 'no synthetic assistant tool-call prefill')
   const sysPrompt = textOf(second.messages[0])
   for (const oldName of ['view_memory', 'write_memory', 'str_replace', 'append_memory']) assert.ok(!sysPrompt.includes(oldName))
   assert.ok(sysPrompt.endsWith('## Memory\nNothing to retain.'))
@@ -228,7 +224,7 @@ test('auto compression: read-only does not end batch early; real read sees lates
   assert.match(textOf(realReadResult), /FACT-1/)
 })
 
-test('auto compression safeguards: repeated plain text or stalled errors preserve previous memory; multi-batch prefill gets updated memory', async t => {
+test('auto compression safeguards: repeated plain text or stalled errors preserve previous memory; multi-batch embedded memory gets updated memory', async t => {
   // (A) plain text fallback removed: model replies raw text 3 times -> failure keeps T1 memory.
   {
     const dir = tempDir(t, 'dsh-slim-mem-plain-')
@@ -288,7 +284,7 @@ test('auto compression safeguards: repeated plain text or stalled errors preserv
     assert.equal(current.summary, '## Memory\nSTALL-SAFE')
   }
 
-  // (B) multi-batch: batch 2's synthetic read shows batch 1's edits.
+  // (B) multi-batch: batch 2's embedded current memory shows batch 1's edits.
   {
     const dir = tempDir(t, 'dsh-slim-mem-multibatch-')
     const sessionId = 'session-mem-mb'
@@ -301,7 +297,7 @@ test('auto compression safeguards: repeated plain text or stalled errors preserv
     const batchReads = []
     host.adapter.compressionHandler = async options => {
       compressCalls += 1
-      batchReads.push(textOf(options.messages[3]))
+      batchReads.push(textOf(options.messages[1]))
       return { kind: 'chunks', chunks: toolCallChunks([
         { id: `w-${compressCalls}`, name: 'write', args: { content: `## Memory\nBATCH-${compressCalls}-MARK\n` } },
       ]) }
@@ -315,7 +311,7 @@ test('auto compression safeguards: repeated plain text or stalled errors preserv
     await handle.agent.whenIdle()
     await host.waitMemory(sessionId, m => (m?.endTurn ?? m?.coversThroughTurn) >= 1)
     assert.ok(compressCalls >= 2, `expected multi-batch compression, got ${compressCalls}`)
-    assert.match(batchReads[1], /BATCH-1-MARK/, 'batch 2 fake read carries batch 1 updated memory')
+    assert.match(batchReads[1], /BATCH-1-MARK/, 'batch 2 embedded memory carries batch 1 updated memory')
   }
 })
 
@@ -379,7 +375,7 @@ test('settings compressionMode: defaults to tools, switches live to legacy text 
 
   assert.equal(seen.length, 3, 'one request per turn in both modes')
   assert.deepEqual(seen[2].tools.map(tool => tool.name), ['read', 'write', 'edit', 'finish_memory'])
-  assert.match(textOf(seen[2].messages[3]), /TEXT-MODE-MEMORY replaces prior text/)
+  assert.match(textOf(seen[2].messages[1]), /TEXT-MODE-MEMORY replaces prior text/)
 
   const records = await waitForRecords(dir, sessionId, 3)
   const textRecord = records.find(r => r.coversThroughTurn === 2) ?? records[1]
@@ -558,7 +554,7 @@ test('empty /memory.md finish_memory gets in-loop error recovery, and consecutiv
   await waitForRecords(dir, sessionId, 2)
 
   assert.equal(seen.length, 3, 'turn 2 finished in 1 request without forcing a rewrite')
-  assert.match(textOf(seen[2].messages[3]), /1 ## Memory\n2 Nothing to retain\./)
+  assert.match(textOf(seen[2].messages[1]), /1 ## Memory\n2 Nothing to retain\./)
   assert.equal(new SlimStore(dir).load(sessionId).memory.coversThroughTurn, 2)
   assert.equal(new SlimStore(dir).load(sessionId).memory.summary, '## Memory\nNothing to retain.')
 
@@ -636,4 +632,75 @@ test('reasoning-only empty replies never append empty assistant content blocks, 
       )
     }
   }
+})
+
+test('tools multi-round preserves whitespace reasoning blocks and replayState for thinking-mode replay', async t => {
+  // Unit: a whitespace-only reasoning block plus a tool call keeps both the
+  // block and replayState (previously the block was filtered out and
+  // replayState discarded on count mismatch).
+  async function* chunks(list) { for (const c of list) yield c }
+  const replayState = { blocks: [{ type: 'reasoning' }, { type: 'tool-call' }] }
+  const collected = await collectMemoryStream(chunks([
+    { type: 'block-start', index: 0, blockType: 'reasoning' },
+    { type: 'reasoning-delta', index: 0, text: '  ' },
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: '  ' } },
+    { type: 'block-start', index: 1, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index: 1, id: 'ws-edit', name: 'edit', argumentsDelta: '{"old_string":"NOPE","new_string":"x"}' },
+    { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'ws-edit', name: 'edit', arguments: '{"old_string":"NOPE","new_string":"x"}' } },
+    { type: 'finish', reason: { kind: 'tool-calls' }, replayState },
+  ]))
+  assert.equal(collected.orderedBlocks.length, 2)
+  assert.deepEqual(collected.orderedBlocks[0], { type: 'reasoning', text: '  ' })
+  assert.equal(collected.toolCalls[0].id, 'ws-edit')
+  assert.equal(collected.replayState, replayState)
+
+  // Integration: round 1 returns whitespace reasoning + a failing edit, so
+  // round 2 must replay the reasoning block and replayState verbatim.
+  // The initial batch request itself stays a clean [system, user] pair.
+  const dir = tempDir(t, 'dsh-slim-thinking-replay-')
+  const sessionId = 'session-thinking-replay'
+  const host = await createHost({ slimConfig: { storageDir: dir, compressionRetries: 0, compressionDelayTurns: 0 } })
+  t.after(() => host.dispose())
+  let phase = 1
+  let batch2Calls = 0
+  const batch2Seen = []
+  host.adapter.compressionHandler = async options => {
+    if (phase === 1) {
+      return { kind: 'chunks', chunks: toolCallChunks([{ id: 'w1', name: 'write', args: { content: '## Memory\nTHINK-SEED\n' } }]) }
+    }
+    batch2Calls += 1
+    batch2Seen.push(options)
+    if (batch2Calls === 1) {
+      return { kind: 'chunks', chunks: [
+        { type: 'block-start', index: 0, blockType: 'reasoning' },
+        { type: 'reasoning-delta', index: 0, text: '  ' },
+        { type: 'block-end', index: 0, block: { type: 'reasoning', text: '  ' } },
+        { type: 'block-start', index: 1, blockType: 'tool-call' },
+        { type: 'tool-call-delta', index: 1, id: 'ws-bad', name: 'edit', argumentsDelta: '{"old_string":"MISSING","new_string":"x"}' },
+        { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'ws-bad', name: 'edit', arguments: '{"old_string":"MISSING","new_string":"x"}' } },
+        { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { blocks: [{ type: 'reasoning' }, { type: 'tool-call' }] } },
+      ] }
+    }
+    return { kind: 'chunks', chunks: toolCallChunks([
+      { id: 'ws-fix', name: 'edit', args: { old_string: 'THINK-SEED', new_string: 'THINK-UPDATED' } },
+    ]) }
+  }
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+  host.adapter.pending.push({ kind: 'text', text: 'A1' })
+  host.followup(handle.agent, 'Q1')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, m => m?.summary?.includes('THINK-SEED'))
+  phase = 2
+  host.adapter.pending.push({ kind: 'text', text: 'A2' })
+  host.followup(handle.agent, 'Q2')
+  await handle.agent.whenIdle()
+  await host.waitMemory(sessionId, m => m?.summary?.includes('THINK-UPDATED'))
+
+  assert.equal(batch2Calls, 2)
+  assert.deepEqual(batch2Seen[0].messages.map(m => m.role), ['system', 'user'])
+  const replayed = batch2Seen[1].messages.find(m => m.role === 'assistant' && (m.content ?? []).some(b => b.type === 'tool-call' && b.id === 'ws-bad'))
+  assert.ok(replayed, 'round-1 assistant message replayed in round 2')
+  assert.ok((replayed.content ?? []).some(b => b.type === 'reasoning' && b.text === '  '), 'whitespace reasoning block preserved')
+  assert.deepEqual(replayed.source.replayState, { blocks: [{ type: 'reasoning' }, { type: 'tool-call' }] })
 })

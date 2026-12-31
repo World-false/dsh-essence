@@ -19,6 +19,7 @@ export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   compressionMode: 'tools',
   compressionReasoningEffort: 'default',
   useGitBashInFullAccess: false,
+  includeCompactionInUsage: true,
 })
 
 function cloneSettings(settings) {
@@ -30,6 +31,7 @@ function cloneSettings(settings) {
     compressionMode: settings.compressionMode,
     compressionReasoningEffort: settings.compressionReasoningEffort,
     useGitBashInFullAccess: settings.useGitBashInFullAccess === true,
+    includeCompactionInUsage: settings.includeCompactionInUsage !== false,
   }
 }
 
@@ -101,6 +103,9 @@ export function normalizeSlimSettings(input = {}) {
     useGitBashInFullAccess: typeof raw.useGitBashInFullAccess === 'boolean'
       ? raw.useGitBashInFullAccess
       : DEFAULT_SLIM_SETTINGS.useGitBashInFullAccess,
+    includeCompactionInUsage: typeof raw.includeCompactionInUsage === 'boolean'
+      ? raw.includeCompactionInUsage
+      : DEFAULT_SLIM_SETTINGS.includeCompactionInUsage,
   }
 }
 
@@ -250,6 +255,10 @@ export class SlimSettingsStore {
     }
     if (typeof patch.useGitBashInFullAccess === 'boolean' && patch.useGitBashInFullAccess !== next.useGitBashInFullAccess) {
       next.useGitBashInFullAccess = patch.useGitBashInFullAccess
+      changed = true
+    }
+    if (typeof patch.includeCompactionInUsage === 'boolean' && patch.includeCompactionInUsage !== next.includeCompactionInUsage) {
+      next.includeCompactionInUsage = patch.includeCompactionInUsage
       changed = true
     }
     if (typeof options?.validate === 'function') {

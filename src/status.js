@@ -181,6 +181,8 @@ export function apply(ctx, config = {}) {
             return { ok: true, value: history.context(sessionId) }
           case 'compressionRecords':
             return { ok: true, value: history.records(sessionId) }
+          case 'compressionUsage':
+            return { ok: true, value: history.compressionUsage(sessionId) }
           case 'compressionSummary': {
             if (!Number.isSafeInteger(payload?.seq) || payload.seq < 0) {
               return failure('invalid-request', 'seq 必须是非负整数')

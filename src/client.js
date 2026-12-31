@@ -148,6 +148,32 @@ window.__ModuleLoader__.load({
       '@media (prefers-reduced-motion: reduce) { .slim-wait-bar::after, .slim-wait-spinner { animation: none; } .slim-wait-bar::after { opacity: 0; } }',
     ].join('\n')
 
+    const USAGE_PILL_STYLES = [
+      '.slim-usage-anchor { display: inline-flex; min-width: 0; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px)); }',
+      '.slim-usage-pill { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 1px 8px; border: none; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums; line-height: inherit; white-space: nowrap; }',
+      '.slim-usage-pill svg { width: 14px; height: 14px; flex: none; }',
+      'button.slim-usage-pill { cursor: pointer; }',
+      'button.slim-usage-pill[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }',
+      '@media (hover: hover) { button.slim-usage-pill:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); } }',
+      '.slim-usage-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }',
+      '.slim-usage-sep { color: var(--dsw-alias-separator-primary); margin: 0 6px; }',
+      '.slim-usage-panel { position: fixed; z-index: 1100; box-sizing: border-box; width: max-content; min-width: min(300px, calc(100vw - 24px)); max-width: min(440px, calc(100vw - 24px)); padding: 16px; border: 0; border-radius: var(--dsw-radius-lg); background: var(--dsw-specific-menu); backdrop-filter: var(--dsw-menu-backdrop-filter); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1); box-shadow: var(--dsw-elevation-prominent); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); cursor: default; max-height: calc(100dvh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px))); overflow-x: hidden; overflow-y: auto; --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2); --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2); position-area: none; top: max(12px, var(--dsh-frame-overlay-top, 12px)); bottom: calc(anchor(top) + 8px); left: anchor(left); right: 12px; position-try-fallbacks: --dsh-slim-stat-window, --dsh-slim-stat-opposite, --dsh-slim-stat-wide-opposite, --dsh-slim-stat-tall, --dsh-slim-stat-viewport; align-self: end; justify-self: start; height: fit-content; min-height: 0; margin: 0; }',
+      '.slim-usage-title { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 8px; color: var(--dsw-alias-label-primary); font-weight: 500; }',
+      '.slim-usage-title-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }',
+      '.slim-usage-title-label svg { width: 14px; height: 14px; flex: none; }',
+      '.slim-usage-title-value { font-variant-numeric: tabular-nums; }',
+      '.slim-usage-title-rule { margin-bottom: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); }',
+      '.slim-usage-details { display: grid; grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 6px 16px; margin: 0; color: var(--dsw-alias-label-tertiary); }',
+      '.slim-usage-details dt, .slim-usage-details dd { min-width: 0; margin: 0; }',
+      '.slim-usage-details dd { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; text-align: right; }',
+      '.slim-usage-subtotal { margin-top: 10px; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }',
+      '@position-try --dsh-slim-stat-window { position-area: none; top: max(12px, var(--dsh-frame-overlay-top, 12px)); bottom: calc(anchor(top) + 8px); left: 12px; right: 12px; margin: 0; align-self: safe end; justify-self: safe end; }',
+      '@position-try --dsh-slim-stat-opposite { top: calc(anchor(bottom) + 8px); bottom: 12px; align-self: start; }',
+      '@position-try --dsh-slim-stat-wide-opposite { top: calc(anchor(bottom) + 8px); bottom: 12px; left: 12px; right: 12px; align-self: start; justify-self: safe end; }',
+      '@position-try --dsh-slim-stat-tall { position-area: none; top: max(12px, var(--dsh-frame-overlay-top, 12px)); bottom: 12px; left: anchor(left); right: 12px; margin: 0; align-self: safe start; justify-self: start; }',
+      '@position-try --dsh-slim-stat-viewport { position-area: none; inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px; margin: 0; align-self: safe start; justify-self: safe end; }',
+    ].join('\n')
+
     const SETTINGS_STYLES = [
       '.slim-settings { --slim-ease-out: cubic-bezier(0.23, 1, 0.32, 1); display: flex; flex-direction: column; gap: 20px; color: var(--dsw-alias-label-primary); max-width: 680px; }',
       '.slim-settings-header { margin: 0; }',
@@ -491,6 +517,7 @@ window.__ModuleLoader__.load({
       'record.inputTokensLabel': '输入 token',
       'record.outputTokensLabel': '输出 token',
       'record.cacheReadTokensLabel': '缓存读取 token',
+      'record.cacheWriteTokensLabel': '缓存写入 token',
       'record.reasoningEffortLabel': '思考努力程度',
       'record.updatedLabel': '最近更新',
       'record.finishedLabel': '完成时间',
@@ -570,6 +597,9 @@ window.__ModuleLoader__.load({
       'settings.delayError': '请输入有效的非负整数。',
       'settings.delayMinus': '减少一轮',
       'settings.delayPlus': '增加一轮',
+      'settings.includeCompactionUsageLabel': 'Token 用量统计包含压缩调用',
+      'settings.includeCompactionUsageDesc': '输入框底栏的「Token 用量」将合并主对话与本会话全部压缩调用（自动压缩与手动 /compact）的用量和缓存命中率，并在弹窗底部注明其中压缩用量；关闭后仅显示主对话原生用量。',
+      'settings.includeCompactionUsageNote': '全局即时生效，切换后无需重启。',
       'settings.shellTitle': '命令执行环境',
       'settings.gitBashLabel': '完全权限下改用 Git Bash',
       'settings.gitBashDesc': '仅在 Windows 生效。开启后，处于「完全权限（danger-full-access）」的 Essence 会话自动改用 Git Bash 执行命令（模型只看到 bash，隐藏 pwsh）；非完全权限或未检测到 Git Bash 时自动回退为 pwsh。',
@@ -690,6 +720,15 @@ window.__ModuleLoader__.load({
       'compact.err.MAX_TOKENS': '压缩模型输出达到长度上限，未提交不完整摘要',
       'compact.err.invalid-request': '请求参数无效，请刷新后重试',
       'compact.err.internal': '服务内部错误，请稍后重试',
+      'usage.label': 'Token 用量',
+      'usage.cacheHitPill': '缓存命中 {percent}%',
+      'usage.cacheHit': '缓存命中',
+      'usage.input': '未缓存输入',
+      'usage.cacheRead': '缓存读取',
+      'usage.cacheWrite': '缓存写入',
+      'usage.output': '输出',
+      'usage.count': '{count} tok',
+      'usage.compressionPart': '其中压缩用量 {count} tok',
       'wait.label': '正在压缩上一轮记忆，完成后自动继续',
       'compact.staleReasonFallback': '历史已变化，无法替换',
       'compact.failedReasonFallback': '压缩失败',
@@ -864,6 +903,7 @@ window.__ModuleLoader__.load({
       'record.inputTokensLabel': 'Input tokens',
       'record.outputTokensLabel': 'Output tokens',
       'record.cacheReadTokensLabel': 'Cache read tokens',
+      'record.cacheWriteTokensLabel': 'Cache write tokens',
       'record.reasoningEffortLabel': 'Reasoning effort',
       'record.updatedLabel': 'Last updated',
       'record.finishedLabel': 'Finished',
@@ -943,6 +983,9 @@ window.__ModuleLoader__.load({
       'settings.delayError': 'Enter a valid non-negative integer.',
       'settings.delayMinus': 'Decrease by one turn',
       'settings.delayPlus': 'Increase by one turn',
+      'settings.includeCompactionUsageLabel': 'Include compaction in token usage',
+      'settings.includeCompactionUsageDesc': 'The Token usage pill in the composer merges main-conversation usage with all compression calls in this session (automatic compression and manual /compact), including the cache-hit rate, and notes the compaction-only subtotal at the bottom of the dialog. When off, only native main-conversation usage is shown.',
+      'settings.includeCompactionUsageNote': 'Applies immediately without a restart.',
       'settings.shellTitle': 'Command shell',
       'settings.gitBashLabel': 'Use Git Bash in full-access mode',
       'settings.gitBashDesc': 'Windows only. When enabled, Essence sessions in full-access mode (danger-full-access) automatically switch to Git Bash (exposing bash and hiding pwsh). Other permission modes or hosts without Git Bash fall back to pwsh.',
@@ -1063,6 +1106,15 @@ window.__ModuleLoader__.load({
       'compact.err.MAX_TOKENS': 'The compaction model reached its output limit; no incomplete summary was saved.',
       'compact.err.invalid-request': 'Invalid request. Please refresh and try again.',
       'compact.err.internal': 'Internal error. Please try again later.',
+      'usage.label': 'Token usage',
+      'usage.cacheHitPill': 'Cache hit {percent}%',
+      'usage.cacheHit': 'Cache hit',
+      'usage.input': 'Uncached input',
+      'usage.cacheRead': 'Cached input',
+      'usage.cacheWrite': 'Cache write',
+      'usage.output': 'Output',
+      'usage.count': '{count} tok',
+      'usage.compressionPart': 'Including compaction {count} tok',
       'wait.label': 'Compressing previous turn memory; continuing automatically when done.',
       'compact.staleReasonFallback': 'History changed; cannot replace',
       'compact.failedReasonFallback': 'Compaction failed',
@@ -1647,6 +1699,101 @@ window.__ModuleLoader__.load({
         // Ignore storage restrictions.
       }
     }
+
+    // --- Token usage pill -------------------------------------------------
+    // Replaces the native UsagePill (same dock id 'usage', lower priority
+    // wins the cell). Buckets follow the host口径: inputTokens is uncached
+    // input alone, cache read/write are disjoint prompt buckets, and the
+    // cache-hit percent uses the host's exact rounding (never a false 100).
+    const slimZeroBuckets = () => ({ uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 })
+    function slimSafeCount(value) {
+      return Number.isSafeInteger(value) && value >= 0 ? value : 0
+    }
+    function slimUsageBuckets(usage) {
+      if (!usage || typeof usage !== 'object') return slimZeroBuckets()
+      return {
+        uncachedInputTokens: slimSafeCount(usage.uncachedInputTokens ?? usage.inputTokens),
+        cacheReadTokens: slimSafeCount(usage.cacheReadTokens),
+        cacheWriteTokens: slimSafeCount(usage.cacheWriteTokens),
+        outputTokens: slimSafeCount(usage.outputTokens),
+      }
+    }
+    function slimBilledInput(buckets) {
+      const b = slimUsageBuckets(buckets)
+      return b.uncachedInputTokens + b.cacheReadTokens + b.cacheWriteTokens
+    }
+    function slimTotalTokens(buckets) {
+      return slimBilledInput(buckets) + slimSafeCount(buckets?.outputTokens)
+    }
+    function mergeSlimUsage(mainUsage, compressionUsage) {
+      const a = slimUsageBuckets(mainUsage)
+      const b = slimUsageBuckets(compressionUsage)
+      return {
+        uncachedInputTokens: a.uncachedInputTokens + b.uncachedInputTokens,
+        cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+        cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+        outputTokens: a.outputTokens + b.outputTokens,
+      }
+    }
+    function slimRoundedPercentUnits(cacheReadTokens, denominator) {
+      const scale = 100
+      const doubledScale = scale * 2
+      const denominatorQuotient = Math.floor(denominator / doubledScale)
+      const denominatorRemainder = denominator % doubledScale
+      let lower = 0
+      let upper = scale
+      while (lower < upper) {
+        const candidate = Math.floor((lower + upper + 1) / 2)
+        const factor = candidate * 2 - 1
+        const threshold = factor * denominatorQuotient
+          + Math.ceil(factor * denominatorRemainder / doubledScale)
+        if (cacheReadTokens >= threshold) lower = candidate
+        else upper = candidate - 1
+      }
+      return lower
+    }
+    function slimCacheHitPercent(buckets) {
+      const b = slimUsageBuckets(buckets)
+      const denominator = b.uncachedInputTokens + b.cacheReadTokens + b.cacheWriteTokens
+      if (denominator === 0) return null
+      const missed = denominator - b.cacheReadTokens
+      if (missed === 0) return '100'
+      const rounded = slimRoundedPercentUnits(b.cacheReadTokens, denominator)
+      if (rounded < 100) return String(rounded)
+      let distinguishingPlaces = 1
+      let scaledDoubleGap = missed * 200
+      const denominatorTens = Math.floor(denominator / 10)
+      while (scaledDoubleGap <= denominatorTens) {
+        scaledDoubleGap *= 10
+        distinguishingPlaces += 1
+      }
+      const denominatorOnes = denominator % 10
+      let roundedLoss = 5
+      for (let loss = 1; loss < 5; loss += 1) {
+        const factor = loss * 2 + 1
+        const threshold = factor * denominatorTens + Math.floor(factor * denominatorOnes / 10)
+        if (scaledDoubleGap <= threshold) {
+          roundedLoss = loss
+          break
+        }
+      }
+      return `99.${'9'.repeat(distinguishingPlaces - 1)}${10 - roundedLoss}`
+    }
+    function formatSlimTokens(value) {
+      const scaled = candidate => (candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10))
+      if (value < 1000) return String(value)
+      if (value < 1000000) return `${scaled(value / 1000)}K`
+      return `${scaled(value / 1000000)}M`
+    }
+    function formatSlimExactTokens(value) {
+      const digits = String(slimSafeCount(value))
+      const groups = []
+      for (let end = digits.length; end > 0; end -= 3) {
+        groups.unshift(digits.slice(Math.max(0, end - 3), end))
+      }
+      return groups.join(',')
+    }
+
 
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'dsh-slim: compression view locale')
@@ -3356,6 +3503,213 @@ window.__ModuleLoader__.load({
         )
       }
 
+      // Performance-usage detail mode (native compact vs detailed) lives in
+      // the host 'ui-chat' settings namespace; the native pill receives it via
+      // an entry inject face this plugin cannot reuse, so read the same
+      // accepted value through configForms when available.
+      let slimPerformanceUsageMode = 'detailed'
+      const slimPerformanceListeners = new Set()
+      try {
+        // Optional dependency: subscribe only when the host provides
+        // configForms, so older/minimal hosts keep loading this plugin and
+        // the pill simply stays in the host-default detailed mode.
+        ctx.inject?.(['configForms'], scope => {
+          try {
+            const chatSettingsForm = scope?.configForms?.get?.('ui-chat') ?? ctx.configForms?.get?.('ui-chat')
+            if (!chatSettingsForm) return
+            const adoptPerformanceUsage = () => {
+              const accepted = chatSettingsForm.getSnapshot?.().value?.performanceUsage
+              const next = accepted === 'compact' ? 'compact' : 'detailed'
+              if (next !== slimPerformanceUsageMode) {
+                slimPerformanceUsageMode = next
+                for (const listener of [...slimPerformanceListeners]) listener(next)
+              }
+            }
+            adoptPerformanceUsage()
+            chatSettingsForm.subscribe?.(adoptPerformanceUsage)
+          } catch {}
+        })
+      } catch {
+        // No configForms on this host: fall back to detailed (the host default).
+      }
+      let slimStatAnchorSeq = 0
+
+      function SlimUsagePill({ sessionId, useSession, useProjection, usePerformanceUsage }) {
+        const preset = useProjection('agentPreset')
+        const mainUsageRaw = useProjection('tokenUsage')
+        const running = typeof useSession === 'function' ? useSession(session => session.running) : false
+        const injectedMode = typeof usePerformanceUsage === 'function' ? usePerformanceUsage(value => value) : undefined
+        const nonSlim = typeof preset === 'string' && preset.length > 0 && !isSlimPreset(preset)
+        const [perfMode, setPerfMode] = React.useState(slimPerformanceUsageMode)
+        const [usageState, setUsageState] = React.useState({ sessionId: null, include: true, comp: null })
+        const [open, setOpen] = React.useState(false)
+        const rootRef = React.useRef(null)
+        const panelRef = React.useRef(null)
+        const anchorRef = React.useRef(null)
+        if (!anchorRef.current) anchorRef.current = `--dsh-slim-stat-${++slimStatAnchorSeq}`
+        const runningRef = React.useRef(false)
+        runningRef.current = running
+        const usageStateRef = React.useRef(usageState)
+        usageStateRef.current = usageState
+
+        React.useEffect(() => {
+          const listener = next => setPerfMode(next)
+          slimPerformanceListeners.add(listener)
+          return () => { slimPerformanceListeners.delete(listener) }
+        }, [])
+
+        React.useEffect(() => {
+          if (!open || typeof document === 'undefined') return undefined
+          const onKeyDown = event => { if (event.key === 'Escape') setOpen(false) }
+          const onPointer = event => {
+            if (rootRef.current?.contains(event.target) !== true
+              && panelRef.current?.contains(event.target) !== true) setOpen(false)
+          }
+          document.addEventListener('keydown', onKeyDown)
+          document.addEventListener('pointerdown', onPointer)
+          document.addEventListener('click', onPointer, true)
+          return () => {
+            document.removeEventListener('keydown', onKeyDown)
+            document.removeEventListener('pointerdown', onPointer)
+            document.removeEventListener('click', onPointer, true)
+          }
+        }, [open])
+
+        React.useEffect(() => {
+          if (!sessionId || nonSlim) return undefined
+          const controller = new AbortController()
+          const { signal } = controller
+          let stopped = false
+          let timer = null
+          async function poll() {
+            try {
+              const settingsResult = await ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, signal)
+              if (stopped || signal.aborted) return
+              const include = settingsResult?.ok
+                ? settingsResult.value?.includeCompactionInUsage !== false
+                : usageStateRef.current.include !== false
+              const usageResult = await ctx.connection.rpc.call('/dsh-slim', 'compressionUsage', { sessionId }, signal)
+              if (stopped || signal.aborted) return
+              const comp = usageResult?.ok && usageResult.value && typeof usageResult.value === 'object'
+                ? slimUsageBuckets(usageResult.value)
+                : null
+              setUsageState(prev => {
+                const sameComp = JSON.stringify(prev.comp) === JSON.stringify(comp)
+                if (prev.sessionId === sessionId && prev.include === include && sameComp) return prev
+                return { sessionId, include, comp }
+              })
+            } catch {
+              // Keep the last known values; the next poll retries.
+            } finally {
+              if (!stopped) timer = setTimeout(poll, runningRef.current ? 2000 : 4000)
+            }
+          }
+          void poll()
+          return () => {
+            stopped = true
+            if (timer) clearTimeout(timer)
+            controller.abort()
+          }
+        }, [sessionId, nonSlim])
+
+        const main = mainUsageRaw ? slimUsageBuckets(mainUsageRaw) : null
+        const settled = usageState.sessionId === sessionId
+        const comp = settled && usageState.comp ? slimUsageBuckets(usageState.comp) : slimZeroBuckets()
+        const compTotal = slimTotalTokens(comp)
+        const includeCompaction = settled ? usageState.include !== false : true
+        const useMerged = includeCompaction && !nonSlim && compTotal > 0
+        const display = useMerged ? mergeSlimUsage(main, comp) : main
+        if (!display || slimTotalTokens(display) === 0) return null
+
+        const mode = injectedMode === 'compact' || injectedMode === 'detailed' ? injectedMode : perfMode
+        const cacheHit = slimCacheHitPercent(display)
+        const icon = h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, 'aria-hidden': 'true' },
+          h('ellipse', { cx: 8, cy: 3.4, rx: 5.4, ry: 2.1 }),
+          h('path', { d: 'M2.6 3.4v9.2c0 1.2 2.4 2.1 5.4 2.1s5.4-.9 5.4-2.1V3.4' }),
+          h('path', { d: 'M2.6 8c0 1.2 2.4 2.1 5.4 2.1s5.4-.9 5.4-2.1' }),
+        )
+        const exactCount = value => t('usage.count', { count: formatSlimExactTokens(value) })
+
+        if (mode === 'compact') {
+          if (cacheHit === null) return null
+          const hitText = t('usage.cacheHitPill', { percent: cacheHit })
+          return h('span', { className: 'slim-usage-anchor', 'data-composer-stat': 'usage' },
+            h('style', null, USAGE_PILL_STYLES),
+            h('span', { className: 'slim-usage-pill', title: hitText },
+              icon,
+              h('span', { className: 'slim-usage-label' }, hitText),
+            ),
+          )
+        }
+
+        const total = slimTotalTokens(display)
+        const totalText = t('usage.count', { count: formatSlimTokens(total) })
+        const cacheHitText = cacheHit !== null ? t('usage.cacheHitPill', { percent: cacheHit }) : null
+        const pillText = cacheHitText ? `${totalText} · ${cacheHitText}` : totalText
+        const label = cacheHitText
+          ? [totalText, h('span', { key: 'sep', className: 'slim-usage-sep', 'aria-hidden': 'true' }, '·'), cacheHitText]
+          : totalText
+        const panel = h('div', {
+          ref: panelRef,
+          className: 'slim-usage-panel',
+          role: 'dialog',
+          'aria-label': t('usage.label'),
+          style: { positionAnchor: anchorRef.current },
+        },
+          h('div', { className: 'slim-usage-title' },
+            h('span', { className: 'slim-usage-title-label' }, icon, t('usage.label')),
+            h('span', { className: 'slim-usage-title-value' }, exactCount(total)),
+          ),
+          h('div', { className: 'slim-usage-title-rule', 'aria-hidden': 'true' }),
+          h('dl', { className: 'slim-usage-details' },
+            cacheHit !== null
+              ? h(React.Fragment, { key: 'cache-hit' },
+                  h('dt', null, t('usage.cacheHit')),
+                  h('dd', null, `${cacheHit}%`),
+                )
+              : null,
+            h('dt', null, t('usage.input')),
+            h('dd', null, exactCount(display.uncachedInputTokens)),
+            h('dt', null, t('usage.cacheRead')),
+            h('dd', null, exactCount(display.cacheReadTokens)),
+            display.cacheWriteTokens !== 0
+              ? h(React.Fragment, { key: 'cache-write' },
+                  h('dt', null, t('usage.cacheWrite')),
+                  h('dd', null, exactCount(display.cacheWriteTokens)),
+                )
+              : null,
+            h('dt', null, t('usage.output')),
+            h('dd', null, exactCount(display.outputTokens)),
+          ),
+          useMerged
+            ? h('div', { className: 'slim-usage-subtotal' }, t('usage.compressionPart', { count: formatSlimExactTokens(compTotal) }))
+            : null,
+        )
+        return h('span', {
+          ref: rootRef,
+          className: 'slim-usage-anchor',
+          'data-composer-stat': 'usage',
+          style: { anchorName: anchorRef.current },
+        },
+          h('style', null, USAGE_PILL_STYLES),
+          h('button', {
+            type: 'button',
+            className: 'slim-usage-pill',
+            title: pillText,
+            'aria-haspopup': 'dialog',
+            'aria-expanded': open ? 'true' : 'false',
+            'aria-label': pillText,
+            onClick: () => setOpen(value => !value),
+          },
+            icon,
+            h('span', { className: 'slim-usage-label' }, label),
+          ),
+          open
+            ? (createPortal && typeof document !== 'undefined' ? createPortal(panel, document.body) : panel)
+            : null,
+        )
+      }
+
       function WaitNotice({ sessionId, useSession, useProjection }) {
         const running = useSession(session => session.running)
         const preset = useProjection('agentPreset')
@@ -3803,6 +4157,7 @@ window.__ModuleLoader__.load({
               record.inputTokens != null ? h(Detail, { label: t('record.inputTokensLabel'), value: formatNumber(record.inputTokens) }) : null,
               record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
               record.cacheReadTokens != null ? h(Detail, { label: t('record.cacheReadTokensLabel'), value: formatNumber(record.cacheReadTokens) }) : null,
+              record.cacheWriteTokens != null ? h(Detail, { label: t('record.cacheWriteTokensLabel'), value: formatNumber(record.cacheWriteTokens) }) : null,
               record.reasoningEffort ? h(Detail, { label: t('record.reasoningEffortLabel'), value: record.reasoningEffort }) : null,
               record.status === 'success' && record.summarySaved === false
                 ? h(Detail, { label: t('record.summaryLabel'), value: t('record.summarySaveFailed') })
@@ -4319,6 +4674,12 @@ window.__ModuleLoader__.load({
         name: 'conversation.composer.dock', id: 'slim-compact-dock', order: -8,
       }, CompactDockIndicator))
 
+      // Same dock cell as the native usage pill (id 'usage', order 1); the
+      // lower priority shadows the native entry.
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -1,
+      }, SlimUsagePill))
+
       function SlimSettingsIcon({ size = 16 }) {
         return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
           h('path', { d: 'M8 2.2 2.5 5.1 8 8l5.5-2.9L8 2.2Z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
@@ -4393,6 +4754,7 @@ window.__ModuleLoader__.load({
             ? value.compressionReasoningEffort
             : 'default',
           useGitBashInFullAccess: value.useGitBashInFullAccess === true,
+          includeCompactionInUsage: value.includeCompactionInUsage !== false,
         }
       }
 
@@ -4462,6 +4824,7 @@ window.__ModuleLoader__.load({
           compressionMode: 'tools',
           compressionReasoningEffort: 'default',
           useGitBashInFullAccess: false,
+          includeCompactionInUsage: true,
         })
         const [presets, setPresets] = React.useState(FALLBACK_PRESETS)
         const [shellInfo, setShellInfo] = React.useState(null)
@@ -4730,6 +5093,21 @@ window.__ModuleLoader__.load({
                   }, '+'),
                 ),
               ),
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.includeCompactionUsageLabel')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.includeCompactionUsageDesc')),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.includeCompactionUsageNote')),
+                ),
+                h(ToggleSwitch, {
+                  checked: settings.includeCompactionInUsage !== false,
+                  disabled: busy,
+                  label: t('settings.includeCompactionUsageLabel'),
+                  onToggle: () => saveSetting('includeCompactionInUsage', settings.includeCompactionInUsage !== true),
+                }),
+              ),
             ),
           ),
           shellInfo?.isWindows === true
@@ -4809,6 +5187,13 @@ window.__ModuleLoader__.load({
         compactSessionStateSize: () => compactStateApi?.size() ?? 0,
         hasCompactSessionState: id => compactStateApi?.has(id) ?? false,
         getCompactState: id => compactStateApi?.getState(id) ?? null,
+        usageBucketsForPill: slimUsageBuckets,
+        mergeUsageForPill: mergeSlimUsage,
+        billedInputForPill: slimBilledInput,
+        totalTokensForPill: slimTotalTokens,
+        cacheHitPercentForPill: slimCacheHitPercent,
+        formatTokensForPill: formatSlimTokens,
+        formatExactTokensForPill: formatSlimExactTokens,
       },
     }
   },
