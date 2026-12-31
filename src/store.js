@@ -1,37 +1,138 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, renameSync } from 'node:fs'
+import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { buildCompressionMaterial } from './history.js'
 
 // Serialize atomic writes per file path so an older detached controller's
 // in-flight write can never race with or overwrite a newer controller's save.
 const pendingStateWrites = new Map()
+const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+export function renameAtomicSync(temporary, target, canPublish, maxAttempts = 8) {
+  for (let attempt = 1; ; attempt += 1) {
+    if (canPublish && !canPublish()) return false
+    try {
+      renameSync(temporary, target)
+      return true
+    } catch (error) {
+      if (!TRANSIENT_RENAME_CODES.has(error?.code) || attempt >= maxAttempts) throw error
+      sleepSync(Math.min(100, 15 * attempt))
+    }
+  }
+}
 
 function sessionKey(sessionId) {
   return createHash('sha256').update(String(sessionId)).digest('hex')
 }
 
+export const MAX_CORRUPT_BACKUPS_PER_SESSION = 3
+
 export class SlimStore {
-  constructor(directory) {
+  constructor(directory, logger = null, options = {}) {
     this.directory = directory
+    this.logger = logger
+    this.maxCorruptBackups = Number.isSafeInteger(options?.maxCorruptBackups) && options.maxCorruptBackups >= 0
+      ? options.maxCorruptBackups
+      : MAX_CORRUPT_BACKUPS_PER_SESSION
   }
 
   pathFor(sessionId) {
     return join(this.directory, `${sessionKey(sessionId)}.json`)
   }
 
-  load(sessionId) {
+  #pruneCorruptBackups(path) {
+    const dir = dirname(path)
+    const prefix = `${basename(path)}.corrupt-`
+    let names
     try {
-      const text = readFileSync(this.pathFor(sessionId), 'utf8')
-      const parsed = JSON.parse(text)
-      if (!parsed || typeof parsed !== 'object' || parsed.schema !== 1 || parsed.sessionId !== sessionId) {
-        return null
-      }
-      return parsed
+      names = readdirSync(dir)
     } catch {
-      return null
+      return
     }
+    const backups = names
+      .filter(name => name.startsWith(prefix))
+      .map(name => {
+        let mtime = 0
+        try { mtime = statSync(join(dir, name)).mtimeMs } catch {}
+        return { name, mtime }
+      })
+      .sort((a, b) => a.mtime - b.mtime || a.name.localeCompare(b.name))
+    while (backups.length > this.maxCorruptBackups) {
+      const oldest = backups.shift()
+      try { rmSync(join(dir, oldest.name), { force: true }) } catch {}
+    }
+  }
+
+  // Move a corrupt original aside (settings-style `.corrupt-*` name, capped
+  // per session file). Only invoked on explicit attach-time loads
+  // (backupOnCorrupt); renaming then means later loads observe ENOENT
+  // instead of manufacturing a fresh backup every time.
+  #backupCorruptFile(path) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backup = `${path}.corrupt-${stamp}-${randomUUID().slice(0, 8)}`
+    try {
+      renameAtomicSync(path, backup)
+      this.logger?.warn?.(`dsh-slim: backed up unreadable session state file to ${backup}`)
+    } catch (renameError) {
+      const fallback = `${path}.corrupt`
+      try {
+        copyFileSync(path, fallback)
+        this.logger?.warn?.(`dsh-slim: copied unreadable session state file to ${fallback}`)
+        return
+      } catch (copyError) {
+        this.logger?.warn?.(`dsh-slim: could not back up unreadable session state file ${path}: ${String(copyError ?? renameError)}`)
+        return
+      }
+    }
+    this.#pruneCorruptBackups(path)
+  }
+
+  /**
+   * Load with an explicit outcome so callers (seeded-child inheritance) can
+   * tell "no file yet" from "file exists but is damaged": status is
+   * 'ok' | 'missing' (ENOENT, silent) | 'corrupt' (parse/structure/IO error,
+   * logged). Backing up (renaming the damaged original aside) is a write
+   * side effect, so it happens ONLY when the caller explicitly passes
+   * `backupOnCorrupt: true` — i.e. when attachAgent is taking over that
+   * session's own state file. Read-only queries (load(), history panel,
+   * reading a parent for inheritance) must never rename the file: doing so
+   * would turn a damaged seeded child into a seemingly "missing" one and
+   * let it wrongly inherit the parent state on the next attach.
+   */
+  loadDetailed(sessionId, { backupOnCorrupt = false } = {}) {
+    const path = this.pathFor(sessionId)
+    let text
+    try {
+      text = readFileSync(path, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { state: null, status: 'missing' }
+      this.logger?.warn?.(`dsh-slim: could not read session state from ${path}, ignoring it: ${String(error)}`)
+      return { state: null, status: 'corrupt', error }
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      this.logger?.warn?.(`dsh-slim: could not parse session state from ${path}, ignoring it: ${String(error)}`)
+      if (backupOnCorrupt && (error instanceof SyntaxError || error?.name === 'SyntaxError')) this.#backupCorruptFile(path)
+      return { state: null, status: 'corrupt', error }
+    }
+    if (!parsed || typeof parsed !== 'object' || parsed.schema !== 1 || parsed.sessionId !== sessionId) {
+      this.logger?.warn?.(`dsh-slim: session state in ${path} has an invalid structure, ignoring it`)
+      if (backupOnCorrupt) this.#backupCorruptFile(path)
+      return { state: null, status: 'corrupt' }
+    }
+    return { state: parsed, status: 'ok' }
+  }
+
+  // Read-only by default: never renames/backs up a damaged file.
+  load(sessionId, options) {
+    return this.loadDetailed(sessionId, options).state
   }
 
   save(sessionId, state, canPublish) {
@@ -52,7 +153,11 @@ export class SlimStore {
         }
         // Keep the publish gate and rename synchronous in the same turn so a
         // controller cannot be disposed or invalidated across an await gap.
-        renameSync(temporary, target)
+        const published = renameAtomicSync(temporary, target, canPublish)
+        if (!published) {
+          await rm(temporary, { force: true })
+          return false
+        }
         return true
       } catch (error) {
         await handle.close().catch(() => {})
@@ -69,8 +174,18 @@ export class SlimStore {
     return run
   }
 
-  async delete(sessionId) {
-    await rm(this.pathFor(sessionId), { force: true })
+  delete(sessionId) {
+    const target = this.pathFor(sessionId)
+    const previous = pendingStateWrites.get(target) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(async () => {
+      await rm(target, { force: true })
+    })
+    pendingStateWrites.set(target, run)
+    const release = () => {
+      if (pendingStateWrites.get(target) === run) pendingStateWrites.delete(target)
+    }
+    void run.then(release, release)
+    return run
   }
 }
 

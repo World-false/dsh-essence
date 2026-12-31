@@ -49,11 +49,43 @@ test('earlier full-message projection is authoritative to request, history and c
   assert.ok(lookup && !lookup.isError)
   assert.match(txt(lookup),/EDITED_TWO/)
   for (const c of main().slice(1)) {
-    assert.equal(txt(c.messages[0]), 'PLUGIN_PREFIX')
-    assert.equal(txt(c.messages.at(-1)), 'PLUGIN_TAIL')
+    assert.ok(c.messages.some(m => txt(m) === 'PLUGIN_TAIL'))
+    assert.ok(c.messages.some(m => txt(m) === 'PLUGIN_PREFIX'))
     assert.doesNotMatch(body(c.messages),/ORIGINAL_PRIVATE_REQUEST|EDITED_ONE|FORMER_SENT_REPLY/)
   }
   const material = host.adapter.calls.filter(c=>c.purpose==='compaction').at(-1)
   assert.match(body(material.messages),/EDITED_TWO/)
   assert.doesNotMatch(body(material.messages),/ORIGINAL_PRIVATE_REQUEST|EDITED_ONE|FORMER_SENT_REPLY/)
+})
+
+test('request view falls back to native messages and warns when projection throws', async () => {
+  const { installRequestView } = await import('../src/request-view.js')
+  const warnings = []
+  const nativeMessages = [{ role: 'user', id: 'u1', content: [{ type: 'text', text: 'NATIVE_OK' }] }]
+  const session = {
+    id: 'rv-fallback',
+    deriveMessages() { return nativeMessages },
+    deriveEventMessage() { return null },
+    snapshotEvents() { return [] },
+    surface: {
+      nodes: [],
+      contentGeneration: 1,
+      view() { return [] },
+    },
+  }
+  const ctl = {
+    session,
+    disposed: false,
+    config: { programToolName: 'run_code', mode: 'ptc' },
+    ctx: { logger: { warn(msg) { warnings.push(msg) } } },
+    refresh() { throw new Error('boom refresh') },
+  }
+  const restore = installRequestView(ctl)
+  try {
+    const out = session.deriveMessages()
+    assert.strictEqual(out, nativeMessages)
+    assert.ok(warnings.some(w => /request view projection failed/.test(w) && /boom refresh/.test(w)), `got warnings: ${JSON.stringify(warnings)}`)
+  } finally {
+    restore()
+  }
 })

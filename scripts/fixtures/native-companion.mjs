@@ -7,7 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { buildForkSeed } from '@deepseek-ai/dsh-session'
 
 export const name = 'dsh-slim-native-companion'
-export const inject = ['llm', 'tools', 'agents', 'agentPresets', 'commands']
+export const inject = ['llm', 'tools', 'agents', 'agentPresets', 'commands', 'sessionData']
 const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
 const textOf = message => (message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n')
 const markers = ['OLD_Q_A24', 'OLD_FINAL_F49', 'OLD_TOOL_U54', 'VISIBLE_REPLACEMENT_82M',
@@ -72,6 +72,7 @@ export function apply(ctx) {
   const raced = new Set(), hideOnStep = new Map()
   const queued = Promise.withResolvers()
   let releaseFirstQueueCompression = true
+  let compSeq = 0
   // These are the same read-only APIs used by the compression page. Include
   // previously seen turn/end IDs as a reader may still have an old row open.
   function panel(session, label, turn) {
@@ -107,9 +108,12 @@ export function apply(ctx) {
       const events = s.snapshotEvents()
       const boundary = events.find(e=>e.type==='turn/end' && e.data.turn===1).seq
       const childId = 'native-rewind-child', endSeq = boundary + 1
-      const handle = await ctx.agents.create({ sessionId:childId,
-        meta:{ cwd:s.header.cwd, isSeeded:true, parentSession:s.id, origin:'rewind', agentPreset:'slim-standard' },
-        seed:buildForkSeed(events,boundary), parentSource:{sessionId:s.id,endSeq}, inheritedEventCount:endSeq,
+      const data = await ctx.sessionData.create(
+        childId,
+        { cwd:s.header.cwd, isSeeded:true, parentSession:s.id, origin:'rewind', agentPreset:'slim-standard' },
+        { seed:buildForkSeed(events,boundary), parentSource:{sessionId:s.id,endSeq}, inheritedEventCount:endSeq },
+      )
+      const handle = await ctx.agents.createFromData(data, {
         agentOptions:{provider:'native-compat',model:'compat-model'}, setup:async scope=>{await ctx.agentPresets.mount(scope,'slim-standard')} })
       handle.agent.followup(user('COMPAT:CHILD'))
       await handle.agent.whenIdle()
@@ -180,7 +184,11 @@ export function apply(ctx) {
           replace(s,find(s,'COMPAT:RACE RACE_OLD_AQ5'),find(s,'RACE_REPLY_ZZ'),'SAFE_RACE_REPLACEMENT','race')
           await tick()
         }
-        yield* answer(summary)
+        if (options.tools?.some(t => t.name === 'finish_memory')) {
+          yield* toolCalls([{ id:'auto-mem-write-' + (compSeq++), name:'write', args:{ content: summary } }])
+        } else {
+          yield* answer(summary)
+        }
         return
       }
       if (purpose !== 'main') { yield* answer('auxiliary'); return }

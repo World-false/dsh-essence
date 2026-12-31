@@ -16,8 +16,20 @@ import {
   summarizeInvocation,
 } from './describe.js'
 
-function assistantText(message) {
-  return textOf(message)
+/**
+ * Dialogue body for display/search: plain text plus image/file placeholders
+ * (with attachment names), reusing formatResultBlocks' `[图片引用…]` /
+ * `[文件引用…]` style. Pure-text messages are unchanged; attachment-only
+ * messages no longer collapse to empty/`[无文本内容]`.
+ */
+function messageBodyText(message, { compression = false } = {}) {
+  const text = textOf(message)
+  const media = formatResultBlocks(
+    (message?.content ?? []).filter(block => block?.type === 'image' || block?.type === 'file'),
+    compression ? { compression: true } : undefined,
+  )
+  if (!media) return text
+  return text ? `${text}\n${media}` : media
 }
 
 function timelineForRound(round) {
@@ -32,7 +44,7 @@ function timelineForRound(round) {
     } else if (event.replacesDialogue) {
       items.push({ kind: 'replacement-context', seq: event.seq, message: event.data })
     } else if (event.type === 'assistant/message' && event !== finalEvent) {
-      if (assistantText(event.data.message).trim().length > 0) {
+      if (messageBodyText(event.data.message).trim().length > 0) {
         const kind = closed ? (hasToolCall(event.data.message) ? 'interim' : 'prior-reply') : 'live-assistant'
         items.push({ kind, seq: event.seq, message: event.data.message })
       }
@@ -69,7 +81,14 @@ export function formatTurnList(rounds) {
   const lines = [`当前会话共 ${rounds.length} 轮`]
   for (const round of rounds) {
     const user = round.events.find(event => event.type === 'user/message' && isRealUserMessage(event.data))
-    const preview = user ? singleLine(textOf(user.data), 60) || '[无文本内容]' : '[无用户消息]'
+    if (!user) {
+      lines.push(`第 ${round.turn} 轮｜[无用户消息]｜${operationStats(round.operations)}｜${round.closed ? singleLine(describeEndReason(round.endReason)) : '进行中'}`)
+      continue
+    }
+    const hasMedia = (user.data.content ?? []).some(block => block?.type === 'image' || block?.type === 'file')
+    // Media-bearing previews get a wider slice so the placeholder/attachment
+    // name survives truncation; pure-text previews keep the original 60 chars.
+    const preview = singleLine(messageBodyText(user.data), hasMedia ? 120 : 60) || '[无文本内容]'
     const status = round.closed ? singleLine(describeEndReason(round.endReason)) : '进行中'
     lines.push(`第 ${round.turn} 轮｜${preview}｜${operationStats(round.operations)}｜${status}`)
   }
@@ -104,28 +123,28 @@ export function formatTurnOverview(round) {
   for (const item of items) {
     if (item.kind === 'user') {
       lines.push(`${item.first ? '用户' : '用户追加'}：`)
-      lines.push(assistantText(item.message) || '[无文本内容]')
+      lines.push(messageBodyText(item.message) || '[无文本内容]')
       lines.push('')
     } else if (item.kind === 'replacement-context') {
       lines.push('原生替换上下文（不是用户原话）：', formatResultBlocks(item.message.content), '')
     } else if (item.kind === 'interim') {
       lines.push('助手中途汇报：')
-      lines.push(assistantText(item.message))
+      lines.push(messageBodyText(item.message))
       lines.push('')
     } else if (item.kind === 'prior-reply') {
       lines.push('助手先行回复（已发送给用户，随后同一轮继续）：')
-      lines.push(assistantText(item.message))
+      lines.push(messageBodyText(item.message))
       lines.push('')
     } else if (item.kind === 'live-assistant') {
       lines.push('助手已发送内容（当前轮尚未结束，不是最终回复）：')
-      lines.push(assistantText(item.message))
+      lines.push(messageBodyText(item.message))
       lines.push('')
     } else if (item.kind === 'operation') {
       lines.push(renderOperationLine(item.record))
     } else if (item.kind === 'final') {
       const abnormal = round.endReason?.kind !== 'completed'
       lines.push(abnormal ? `助手最后已发送内容（未正常完成：${describeEndReason(round.endReason)}）：` : '助手最终回复：')
-      lines.push(assistantText(item.message) || '[无文本内容]')
+      lines.push(messageBodyText(item.message) || '[无文本内容]')
       lines.push('')
     }
   }
@@ -280,11 +299,20 @@ function findExactWrapperChildResultDuplicates(round) {
   return duplicates
 }
 
+const RECORD_BODY_TAG_RE = /<(\/?record-body)>/gi
+
+function escapeRecordBodyTags(text) {
+  return String(text ?? '').replace(RECORD_BODY_TAG_RE, '&lt;$1&gt;')
+}
+
 /**
  * Full, chronological records for the compression model. Material is returned
  * as fragments so the caller can pack or split them without dropping bytes.
+ * Pass `{ delimited: true }` only when sending material to the compression
+ * model so default digest hashing in `store.js` remains byte-for-byte stable.
  */
-export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
+export function buildCompressionMaterial(rounds, { includedSeqs, delimited = false } = {}) {
+  const body = text => (delimited ? `<record-body>\n${escapeRecordBodyTags(text)}\n</record-body>` : text)
   const fragments = []
   for (const round of rounds) {
     const { items, finalEvent, closed } = timelineForRound(round)
@@ -298,32 +326,37 @@ export function buildCompressionMaterial(rounds, { includedSeqs } = {}) {
         continue
       }
       if (item.kind === 'user') {
-        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${textOf(item.message) || '(No text, possibly attachments only)'}\n`)
+        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${body(textOf(item.message) || '(No text, possibly attachments only)')}\n`)
       } else if (item.kind === 'replacement-context') {
-        fragments.push(`### Native replacement context (not user text)\n${formatResultBlocks(item.message.content, { compression: true })}\n`)
+        fragments.push(`### Native replacement context (not user text)\n${body(formatResultBlocks(item.message.content, { compression: true }))}\n`)
       } else if (item.kind === 'interim') {
-        fragments.push(`### Assistant progress (delivered, not a draft)\n${textOf(item.message)}\n`)
+        const text = messageBodyText(item.message, { compression: true })
+        if (text.trim()) fragments.push(`### Assistant progress (delivered, not a draft)\n${body(text)}\n`)
       } else if (item.kind === 'prior-reply') {
-        fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${textOf(item.message)}\n`)
+        const text = messageBodyText(item.message, { compression: true })
+        if (text.trim()) fragments.push(`### Earlier assistant reply (delivered, turn continued)\n${body(text)}\n`)
       } else if (item.kind === 'operation') {
         const record = item.record
         const resultText = compressionResult(record)
         const duplicateOf = duplicateResults.get(record.displayId)
         const resultSection = duplicateOf !== undefined
           ? `Same result as [${duplicateOf}] above after normalizing line endings and trimming outer whitespace. Original record unchanged.`
-          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText || '(Empty)'))
+          : (resultText === undefined ? '(No end record, outcome unknown)' : (resultText ? body(resultText) : '(Empty)'))
         fragments.push([
           `### Tool call [${record.displayId}] · ${record.name}`,
           `Status: ${record.status}${record.error?.code ? ` (${record.error.code})` : ''}`,
           'Arguments:',
-          compressionArgs(record),
+          body(compressionArgs(record)),
           'Recorded result:',
           resultSection,
           '',
         ].join('\n'))
       } else if (item.kind === 'final') {
         const abnormal = round.endReason?.kind !== 'completed'
-        fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${textOf(item.message)}\n`)
+        const text = messageBodyText(item.message, { compression: true })
+        if (text.trim()) {
+          fragments.push(`${abnormal ? '### Last delivered assistant text (incomplete turn)' : '### Final assistant reply (delivered, do not answer again)'}\n${body(text)}\n`)
+        }
       }
     }
     if (!finalEvent) {
@@ -417,6 +450,10 @@ export function findRound(transcript, turn) {
 }
 
 const HISTORY_LOOKUP_TOOLS = new Set(['read_chat_turn', 'read_tool_call', 'history_turn', 'history_tool'])
+const HISTORY_LOOKUP_NAMES_GROUP = `(?:${[...HISTORY_LOOKUP_TOOLS].join('|')})`
+const HISTORY_LOOKUP_CALL_RE = new RegExp(
+  `(?:\\btools\\s*(?:\\.\\s*|\\[\\s*['"\`])${HISTORY_LOOKUP_NAMES_GROUP}|\\b${HISTORY_LOOKUP_NAMES_GROUP}\\s*\\()`
+)
 const MAX_SEARCH_HITS = 30
 const MAX_SEARCH_OUTPUT_CHARS = 8000
 const MAX_SNIPPETS_PER_HIT = 2
@@ -427,6 +464,29 @@ const MAX_OCCURRENCE_COUNT = 100
 function isHistoryLookupOperation(record) {
   if (HISTORY_LOOKUP_TOOLS.has(record.name)) return true
   return Boolean(record.isWrapper && record.hasChildren && record.children.every(child => isHistoryLookupOperation(child)))
+}
+
+function containsHistoryLookup(record) {
+  if (HISTORY_LOOKUP_TOOLS.has(record.name)) return true
+  return (record.children ?? []).some(child => containsHistoryLookup(child))
+}
+
+/**
+ * A program wrapper that (also) runs a history lookup must not match the
+ * search through its own `code` field — the code literally contains the
+ * keywords being searched. Mixed wrappers keep every other field searchable
+ * (ordinary children, params, results). For a wrapper with no recorded
+ * children yet, fall back to matching history-tool calls only while the call
+ * is still in progress (`!record.resultEvent` and `status === 'incomplete'`),
+ * so completed ordinary `run_code` calls remain searchable even if their code
+ * mentions a history tool name.
+ */
+function shouldSkipOwnCodeField(record) {
+  if (!record.isProgram) return false
+  if (record.hasChildren) return (record.children ?? []).some(child => containsHistoryLookup(child))
+  if (record.resultEvent || record.status !== 'incomplete') return false
+  const code = record.arguments && typeof record.arguments === 'object' ? record.arguments.code : undefined
+  return typeof code === 'string' && HISTORY_LOOKUP_CALL_RE.test(code)
 }
 
 export function normalizeSearchKeywords(keywords) {
@@ -497,10 +557,10 @@ function matchText(text, terms) {
   }
 }
 
-function searchFieldsOfOperation(record, skipResult) {
+function searchFieldsOfOperation(record, skipResult, { skipCode = false } = {}) {
   const fields = [{ label: '工具名', text: record.name }]
   if (record.isProgram && record.validJson && record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments) && typeof record.arguments.code === 'string') {
-    fields.push({ label: '程序代码', text: record.arguments.code })
+    if (!skipCode) fields.push({ label: '程序代码', text: record.arguments.code })
     const rest = Object.fromEntries(Object.entries(record.arguments).filter(([k]) => k !== 'code'))
     if (Object.keys(rest).length > 0) fields.push({ label: '调用参数', text: JSON.stringify(rest) })
   } else {
@@ -557,7 +617,9 @@ export function formatHistorySearch(rounds, rawKeywords, { turn } = {}) {
       if (item.kind === 'operation') {
         const record = item.record
         if (isHistoryLookupOperation(record)) continue
-        const fields = searchFieldsOfOperation(record, wrappersWithChildDuplicate.has(record.displayId))
+        const fields = searchFieldsOfOperation(record, wrappersWithChildDuplicate.has(record.displayId), {
+          skipCode: shouldSkipOwnCodeField(record),
+        })
         const matchedFields = []
         const matchedTermSet = new Set()
         const snippets = []
@@ -589,22 +651,22 @@ export function formatHistorySearch(rounds, rawKeywords, { turn } = {}) {
       let text
       if (item.kind === 'user') {
         sourceLabel = item.first ? '用户消息' : '用户追加'
-        text = assistantText(item.message)
+        text = messageBodyText(item.message)
       } else if (item.kind === 'replacement-context') {
         sourceLabel = '原生替换上下文'
         text = formatResultBlocks(item.message.content)
       } else if (item.kind === 'interim') {
         sourceLabel = '助手中途汇报'
-        text = assistantText(item.message)
+        text = messageBodyText(item.message)
       } else if (item.kind === 'prior-reply') {
         sourceLabel = '助手先行回复'
-        text = assistantText(item.message)
+        text = messageBodyText(item.message)
       } else if (item.kind === 'live-assistant') {
         sourceLabel = '助手已发送内容'
-        text = assistantText(item.message)
+        text = messageBodyText(item.message)
       } else if (item.kind === 'final') {
         sourceLabel = round.endReason?.kind !== 'completed' ? '助手最后已发送内容' : '助手最终回复'
-        text = assistantText(item.message)
+        text = messageBodyText(item.message)
       }
       if (!sourceLabel || !text) continue
       const res = matchText(text, terms)

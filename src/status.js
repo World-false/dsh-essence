@@ -2,11 +2,12 @@
 export const name = 'dsh-slim-status'
 import { SlimHistoryService } from './compression-history.js'
 import { resolveStorageDir } from './storage-dir.js'
-import { captureEffective } from './effective.js'
+import { captureEffective, hasNativeSource } from './effective.js'
 import { effectiveDigests } from './store.js'
-import { resolveSettingsPath, SlimSettingsStore } from './settings.js'
+import { hasPresetVisibilityPatch, resolveSettingsPath, SlimSettingsStore } from './settings.js'
+import { createGitBashDetector } from './git-bash.js'
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   const waiting = new Map()
   ctx.provide('slimWaitStatus', {
     begin(sessionId, turn) {
@@ -35,44 +36,62 @@ export function apply(ctx) {
   ctx.provide('slimSettings', settings)
   ctx.on('session/created', session => { settings.captureSession(session) }, { global: true })
 
-  // Filter disabled Slim presets from the new-session preset picker without
+  const shellDetector = config?.shellDetector ?? createGitBashDetector()
+
+  let readRawPresets = null
+  // Filter hidden presets from the new-session preset picker without
   // unregistering them from agentPresets.definitions, so existing sessions
   // created with those presets continue to open and run normally.
   ctx.inject(['agentPresets'], presetsCtx => {
     const presets = presetsCtx.agentPresets
     if (typeof presets?.remoteExportList !== 'function') return
     const original = presets.remoteExportList
-    const isPresetVisible = (item, current) => {
-      if (item?.id === 'slim') return current.enableSlimPtc
-      if (item?.id === 'slim-standard') return current.enableSlimStandard
-      return true
-    }
+    const reader = () => original.call(presets)
+    readRawPresets = reader
     const wrapped = async function (...args) {
       const result = await original.apply(this, args)
-      const current = settings.get()
-      if (Array.isArray(result)) return result.filter(item => isPresetVisible(item, current))
+      const hidden = new Set(settings.get().hiddenPresetIds)
+      if (Array.isArray(result)) return filterVisiblePresets(result, hidden)
       if (result && Array.isArray(result.presets)) {
-        return { ...result, presets: result.presets.filter(item => isPresetVisible(item, current)) }
+        return { ...result, presets: filterVisiblePresets(result.presets, hidden) }
       }
       return result
     }
     presets.remoteExportList = wrapped
     presetsCtx.effect(() => () => {
       if (presets.remoteExportList === wrapped) presets.remoteExportList = original
+      if (readRawPresets === reader) readRawPresets = null
     }, 'dsh-slim.preset-visibility')
   })
 
+  let defaultProgramToolName = 'run_code'
+  const sessionProgramToolNames = new Map()
+  const programToolNameFor = sessionId => sessionProgramToolNames.get(sessionId) ?? defaultProgramToolName
+  const captureForHistory = session => captureEffective(
+    session,
+    programToolNameFor(session?.id),
+    hasNativeSource(session) ? undefined : session.deriveMessages(),
+  )
   const history = new SlimHistoryService(
     resolveStorageDir(ctx, {}),
     sessionId => {
       const session = ctx.get?.('sessions')?.get?.(sessionId)
-      return session ? effectiveDigests(captureEffective(session, undefined, session.deriveMessages()).transcript) : undefined
+      return session ? effectiveDigests(captureForHistory(session).transcript) : undefined
     },
     sessionId => {
       const session = ctx.get?.('sessions')?.get?.(sessionId)
-      return session ? captureEffective(session, undefined, session.deriveMessages()).transcript : undefined
+      return session ? captureForHistory(session).transcript : undefined
     },
   )
+  history.setProgramToolName = (toolName, sessionId) => {
+    const normalized = typeof toolName === 'string' && toolName.trim() ? toolName.trim() : ''
+    if (!normalized) return
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      sessionProgramToolNames.set(sessionId, normalized)
+    } else if (normalized !== 'run_code' || defaultProgramToolName === 'run_code') {
+      defaultProgramToolName = normalized
+    }
+  }
   ctx.provide('slimHistory', history)
 
   // Headless SDK profiles have no web channel.
@@ -88,14 +107,63 @@ export function apply(ctx) {
       if (method === 'getSettings') {
         return { ok: true, value: settings.get() }
       }
+      if (method === 'getShellInfo') {
+        const isWindows = process.platform === 'win32'
+        const gitBash = await shellDetector.detectInfo({ refresh: payload?.refresh === true })
+        return {
+          ok: true,
+          value: {
+            platform: process.platform,
+            isWindows,
+            gitBash: {
+              available: gitBash.available,
+              path: gitBash.path,
+              kind: gitBash.kind,
+              reason: gitBash.reason,
+            },
+          },
+        }
+      }
+      if (method === 'listPresets') {
+        if (!readRawPresets) return { ok: true, value: { presets: [] } }
+        try {
+          const result = await readRawPresets()
+          const rows = extractPresetRows(result)
+          return { ok: true, value: { presets: rows.map(normalizePresetEntry).filter(Boolean) } }
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not list presets: ${String(error)}`)
+          return failure('internal', '读取预设列表失败')
+        }
+      }
       if (method === 'updateSettings') {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
           return failure('invalid-request', '设置参数格式无效')
         }
+        let presetRows = null
+        if (hasPresetVisibilityPatch(payload) && readRawPresets) {
+          try {
+            const rows = extractPresetRows(await readRawPresets())
+            if (rows.length > 0) presetRows = rows
+          } catch (error) {
+            ctx.logger?.warn?.(`dsh-slim: could not inspect presets before updating settings: ${String(error)}`)
+          }
+        }
         try {
-          const result = settings.update(payload)
+          // Keep reading latest settings, validating visibility, and writing synchronous with no await gap.
+          const result = settings.update(payload, presetRows ? {
+            validate(next) {
+              if (countVisiblePresets(presetRows, next.hiddenPresetIds) === 0) {
+                const err = new Error('至少需要保留一个可见预设，无法隐藏全部预设')
+                err.code = 'invalid-request'
+                throw err
+              }
+            },
+          } : undefined)
           return { ok: true, value: result.settings }
         } catch (error) {
+          if (error?.code === 'invalid-request') {
+            return failure('invalid-request', error.message)
+          }
           ctx.logger?.warn?.(`dsh-slim: could not save settings: ${String(error)}`)
           return failure('internal', '保存 Essence 设置失败')
         }
@@ -109,8 +177,12 @@ export function apply(ctx) {
             return { ok: true, value: history.overview(sessionId) }
           case 'compressionCurrent':
             return { ok: true, value: history.current(sessionId) }
+          case 'compressionContext':
+            return { ok: true, value: history.context(sessionId) }
           case 'compressionRecords':
             return { ok: true, value: history.records(sessionId) }
+          case 'compressionUsage':
+            return { ok: true, value: history.compressionUsage(sessionId) }
           case 'compressionSummary': {
             if (!Number.isSafeInteger(payload?.seq) || payload.seq < 0) {
               return failure('invalid-request', 'seq 必须是非负整数')
@@ -192,6 +264,47 @@ export function apply(ctx) {
       }
     })
   })
+}
+
+function extractPresetRows(result) {
+  if (Array.isArray(result)) return result
+  if (result && Array.isArray(result.presets)) return result.presets
+  return []
+}
+
+function isPresetVisible(item, hiddenSet) {
+  return typeof item?.id !== 'string' || !item.id || !hiddenSet.has(item.id)
+}
+
+function countVisiblePresets(rows, hiddenPresetIds) {
+  const hidden = new Set(hiddenPresetIds)
+  return rows.filter(item => isPresetVisible(item, hidden)).length
+}
+
+function filterVisiblePresets(rows, hiddenSet) {
+  const visible = rows.filter(item => isPresetVisible(item, hiddenSet))
+  if (rows.length > 0 && visible.length === 0) {
+    const fallback = rows.find(item => item?.isDefault === true) ?? rows[0]
+    return [fallback]
+  }
+  return visible
+}
+
+function normalizePresetEntry(item) {
+  if (!item || typeof item.id !== 'string') return null
+  const id = item.id.trim()
+  if (!id) return null
+  const entry = {
+    id,
+    isDefault: item.isDefault === true,
+  }
+  if (typeof item.name === 'string') entry.name = item.name
+  if (typeof item.description === 'string') entry.description = item.description
+  if (typeof item.order === 'number' && Number.isFinite(item.order)) entry.order = item.order
+  if (item.broken !== undefined && item.broken !== null && item.broken !== false && item.broken !== '') {
+    entry.broken = typeof item.broken === 'string' ? item.broken : String(item.broken)
+  }
+  return entry
 }
 
 function failure(code, message) {

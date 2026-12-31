@@ -1,5 +1,7 @@
 import { captureEffective } from './effective.js'
 import { collapseDuplicatedSummary, MAX_RECOVERY_LEVELS } from './compression.js'
+import { compressionUnitForEnd, unitHasUncoveredRounds } from './events.js'
+import { buildSpill, pruneSpillToWindow, spillEntriesOf } from './context.js'
 import { computeRangeDigest, emptyState, effectiveDigests, historyChangedError, matchesDigest, matchesRangeDigest } from './store.js'
 
 function isTurnEndFor(events, seq, turn) {
@@ -138,6 +140,19 @@ export function compactedSeqSet(state, closedRounds = []) {
   return set
 }
 
+// A retry/failure anchor is still relevant while any effective round of its
+// compression unit remains uncovered by memory or active summaries. Checking
+// only the unit's ending round would discard it when active compaction covered
+// that end but left earlier abnormal rounds pending.
+function unitHasUncoveredMaterial(state, transcript, targetSeq) {
+  const closedRounds = transcript?.closedRounds
+  if (!Array.isArray(closedRounds)) return null
+  const unit = compressionUnitForEnd(closedRounds, targetSeq)
+  if (!unit) return false
+  const coveredSeq = Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
+  return unitHasUncoveredRounds(unit, coveredSeq, compactedSeqSet(state, closedRounds))
+}
+
 function isSegmentValid(seg, digests, view) {
   if (!seg || typeof seg !== 'object' || typeof seg.summary !== 'string' || seg.summary.trim().length === 0) {
     return false
@@ -244,7 +259,7 @@ function normalizeCompactions(raw, events, digests, transcript) {
  * trusted from the raw sidecar. A retry hint is useful only while its anchor
  * still exists after the committed coverage.
  */
-function normalizeCompression(raw, events, state, digests) {
+function normalizeCompression(raw, events, state, digests, transcript = null) {
   const result = { last: null, retry: null }
   if (!raw || typeof raw !== 'object') return result
   const fullThrough = fullCompactionAnchor(state)
@@ -252,11 +267,12 @@ function normalizeCompression(raw, events, state, digests) {
   const coveredTurn = state.memory?.coversThroughTurn
     ?? (fullThrough >= 0 ? getCompactionSegments(state).find(s => s.mode === 'full' && s.endSeq === fullThrough)?.endTurn ?? state.compaction?.coversThroughTurn ?? null : null)
   const retry = raw.retry
+  const retryUncovered = retry ? unitHasUncoveredMaterial(state, transcript, retry.targetSeq) : null
   if (retry && typeof retry === 'object'
     && Number.isInteger(retry.targetSeq) && Number.isInteger(retry.targetTurn)
     && isTurnEndFor(events, retry.targetSeq, retry.targetTurn)
     && retry.targetSeq > coveredSeq
-    && !isRoundCompacted(state, retry.targetSeq)
+    && (retryUncovered ?? !isRoundCompacted(state, retry.targetSeq))
     && matchesDigest(digests, retry.targetSeq, retry.historyDigest)
     && typeof retry.provider === 'string' && retry.provider.length > 0
     && typeof retry.model === 'string' && retry.model.length > 0
@@ -330,19 +346,33 @@ export function normalizeState(raw, sessionId, events, openRound = null, digests
     state.archive = { throughTurn: archive.throughTurn, throughSeq: archive.throughSeq, historyDigest: archive.historyDigest }
   }
 
-  const spill = raw.spill
-  if (openRound && spill && typeof spill === 'object' && spill.turn === openRound.turn) {
-    const resultSeqs = Array.isArray(spill.resultSeqs)
-      ? [...new Set(spill.resultSeqs.filter(seq => Number.isInteger(seq) && seq >= 0 && seq < events.length))].sort((a, b) => a - b)
-      : []
-    const reasoningSeqs = Array.isArray(spill.reasoningSeqs)
-      ? [...new Set(spill.reasoningSeqs.filter(seq => Number.isInteger(seq) && seq >= 0 && seq < events.length))].sort((a, b) => a - b)
-      : []
-    if (resultSeqs.length > 0 || reasoningSeqs.length > 0) {
-      state.spill = { turn: openRound.turn, resultSeqs, reasoningSeqs }
+  // Spill may span the open turn plus deferred turns. Legacy single-turn
+  // files migrate losslessly via spillEntriesOf. Range-validate every seq,
+  // then drop only provably dead entries: turns absent from the transcript
+  // (rewind/fork), or closed rounds already compacted/archived/covered.
+  // Delay-window membership itself is enforced live by pruneSpillToWindow in
+  // validState, because the configured delay may not be known at load time.
+  {
+    let entries = spillEntriesOf(raw.spill).map(entry => ({
+      turn: entry.turn,
+      resultSeqs: entry.resultSeqs.filter(seq => seq < events.length),
+      reasoningSeqs: entry.reasoningSeqs.filter(seq => seq < events.length),
+    })).filter(entry => entry.resultSeqs.length > 0 || entry.reasoningSeqs.length > 0)
+    if (transcript?.byTurn) {
+      const coveredSeq = Math.max(fullThrough, state.memory?.coversThroughSeq ?? -1)
+      const archiveThrough = state.archive?.throughSeq ?? -1
+      entries = entries.filter((entry) => {
+        const round = transcript.byTurn.get(entry.turn)
+        if (!round) return false
+        if (!round.closed) return true
+        return round.endSeq > coveredSeq && round.endSeq > archiveThrough && !isRoundCompacted(state, round.endSeq)
+      })
+    } else {
+      entries = openRound ? entries.filter(entry => entry.turn === openRound.turn) : []
     }
+    if (entries.length > 0) state.spill = buildSpill(entries, openRound?.turn ?? null)
   }
-  state.compression = normalizeCompression(raw.compression, events, state, digests)
+  state.compression = normalizeCompression(raw.compression, events, state, digests, transcript)
   return state
 }
 
@@ -381,10 +411,22 @@ function validState(state, digests, view = null) {
   for (const seg of finalCompactions) for (const seq of seg.roundEndSeqs ?? []) compactedSeqs.add(seq)
   const last = valid(state.compression.last, state.compression.last?.targetSeq) ? state.compression.last : null
   const rawRetry = valid(state.compression.retry, state.compression.retry?.targetSeq) ? state.compression.retry : null
-  const retry = rawRetry && rawRetry.targetSeq > coveredSeq && !compactedSeqs.has(rawRetry.targetSeq) ? rawRetry : null
+  const retryUncovered = rawRetry
+    ? unitHasUncoveredMaterial({ compactions: finalCompactions, compaction, memory }, transcript, rawRetry.targetSeq)
+    : null
+  const retry = rawRetry && rawRetry.targetSeq > coveredSeq
+    && (retryUncovered ?? !compactedSeqs.has(rawRetry.targetSeq))
+    ? rawRetry
+    : null
+  // Spill entries expire as soon as their turn leaves the open/deferred
+  // window (compressed, archived, covered, or delay window moved past it).
+  const spill = pruneSpillToWindow(state.spill, {
+    ...state, compactions: finalCompactions, compaction, memory, archive,
+  }, transcript)
   if (!compactionsChanged && compaction === state.compaction && memory === state.memory && archive === state.archive &&
+      spill === state.spill &&
       last === state.compression.last && retry === state.compression.retry) return state
-  return { ...state, compactions: finalCompactions, compaction, memory, archive, compression: { last, retry } }
+  return { ...state, compactions: finalCompactions, compaction, memory, archive, spill, compression: { last, retry } }
 }
 
 export function makeController({ agent, session, store, config, logger, state, rejectedMemorySeq }) {
@@ -460,7 +502,11 @@ export function makeController({ agent, session, store, config, logger, state, r
             if (atomicGuard && !atomicGuard(liveView, current)) return false
             return true
           })
-          if (ctl.disposed) return skipped()
+          // Only an unpublished write may be reported as skipped on dispose.
+          // If save() already returned true the bytes are on disk; a dispose
+          // racing in right after the rename must not rewrite that real
+          // commit into a false "nothing changed".
+          if (ctl.disposed && published !== true) return skipped()
           if (published === false) signal?.throwIfAborted()
           const liveView = ctl.view()
           if (atomicGuard && !atomicGuard(liveView, current)) throw staleError()
@@ -469,6 +515,13 @@ export function makeController({ agent, session, store, config, logger, state, r
             if (published === false) throw atomicGuard ? staleError() : historyChangedError()
             ctl.state = checked
             return { changed: true, state: checked }
+          }
+          if (ctl.disposed && published === true) {
+            // The cleaned-up fields could not be re-persisted after dispose,
+            // but the version already on disk is `current`; report that
+            // truth instead of a skipped/no-change result.
+            ctl.state = current
+            return { changed: true, state: current, disposedAfterPublish: true }
           }
           if (atomicGuard) throw staleError()
           // Effective history changed across I/O. Remove invalid fields and

@@ -13,9 +13,8 @@ export function resolveStorageDir(ctx, config = {}) {
       // fall through to environment/default home
     }
   }
-  const home = process.env.DSH_HOME && process.env.DSH_HOME.trim().length > 0
-    ? process.env.DSH_HOME
-    : join(os.homedir(), '.dsh')
+  const trimmedHome = process.env.DSH_HOME?.trim()
+  const home = trimmedHome ? trimmedHome : join(os.homedir(), '.dsh')
   return join(home, 'storages', 'dsh-slim', 'sessions')
 }
 

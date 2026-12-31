@@ -295,7 +295,10 @@ test('list mode returns all short previews and handles attachments', async () =>
   }
   const { chat } = sessionHistoryTools(events)
   const all = await chat({ mode: 'list' })
-  assert.match(all.text, /第 1 轮｜\[无文本内容\]/)
+  // Batch 3 #20: a pure-image first message now shows its image placeholder
+  // instead of [无文本内容]. This fixture places attachmentId flat on the block
+  // rather than nested under attachment.attachmentId, so private-image is omitted.
+  assert.match(all.text, /第 1 轮｜\[图片引用/)
   assert.match(all.text, /第 2 轮｜问{59}…｜/)
   assert.doesNotMatch(all.text, /private-image|PRIVATE_TAIL/)
   assert.equal(all.totalTurns, 25)
@@ -530,10 +533,11 @@ test('existing raw logs keep their old history tool names and remain queryable t
   })
   const oldNameInLog = legacyEvents.find(event => event.type === 'tool/call' && event.data.name === 'history_tool')
   assert.ok(oldNameInLog, 'the raw old-name call remains in the historical session log')
-  const legacy = await host.ctx.agents.create({
-    sessionId: 'session-legacy-seeded',
-    agentOptions: { provider: 'fake', model: 'fake-1' },
+  const legacyData = await host.ctx.sessionData.create('session-legacy-seeded', {}, {
     seed: legacyEvents,
+  })
+  const legacy = await host.ctx.agents.createFromData(legacyData, {
+    agentOptions: { provider: 'fake', model: 'fake-1' },
   })
   t.after(async () => { await legacy.dispose() })
 

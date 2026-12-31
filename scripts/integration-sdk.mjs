@@ -24,6 +24,12 @@ const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ELECTRON = process.env.DSH_NODE_EXECUTABLE || 'I:\\DeepSeek Harness Desktop\\DeepSeek Harness.exe'
 const INSTALL_PACKAGE = process.env.DSH_INSTALL_DIR || 'I:\\DeepSeek Harness Desktop\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh'
 const DSH_BIN = join(INSTALL_PACKAGE, 'lib', 'bin.js')
+if (!existsSync(ELECTRON)) {
+  throw new Error(`DSH executable not found: ${ELECTRON}\nSet DSH_NODE_EXECUTABLE to a valid Node/Electron executable path.`)
+}
+if (!existsSync(join(INSTALL_PACKAGE, 'package.json')) || !existsSync(DSH_BIN)) {
+  throw new Error(`DSH install not found: ${INSTALL_PACKAGE} (expected package.json and lib/bin.js)\nSet DSH_INSTALL_DIR to the installed @deepseek-ai/dsh package directory (an install inside app.asar must be run via Electron-as-Node).`)
+}
 const FAKE_NAME = 'dsh-slim-test-fake'
 
 const fakeIndex = [
@@ -81,7 +87,7 @@ const fakeIndex = [
   "        yield* chunksFor('## Historical Summary\\nSDK-ACTIVE-' + sid + '-' + count)",
   '        return',
   '      }',
-  "      yield* chunksFor('## Memory\\nSDK-MEMORY-' + sid + '-' + count)",
+  "      yield* toolChunks('sdk-mem-write-' + sid + '-' + count, 'write', { content: '## Memory\\nSDK-MEMORY-' + sid + '-' + count })",
   '      return',
   '    }',
   '    if (options.purpose !== undefined) {',
@@ -542,16 +548,16 @@ try {
     const curUser = messages.findLastIndex(m => m.source?.kind === 'user')
     assert.ok(rules > 0, `${label}: agent-instructions missing`)
     assert.ok(catalog > rules, `${label}: skill-catalog must follow agent-instructions`)
-    assert.ok(rt > 0 && rt < curUser, `${label}: runtime-context must precede current user prompt`)
+    assert.ok(rt > catalog && rt < curUser, `${label}: runtime-context must follow skill-catalog and precede current user prompt`)
     assert.equal(messages.filter(m => m.source?.kind === 'runtime-context').length, 1, `${label}: exactly 1 runtime-context on turn start`)
-    const seq = [0, rules, catalog]
-    if (expectCompaction) { assert.ok(compact > catalog, `${label}: compaction missing`); seq.push(compact) }
+    const seq = [0, rules, catalog, rt]
+    if (expectCompaction) { assert.ok(compact > rt, `${label}: compaction missing`); seq.push(compact) }
     if (expectHistory) {
-      assert.ok(histUser > 0 && histAsst > histUser, `${label}: historical Q&A missing`)
+      assert.ok(histUser > rt && histAsst > histUser, `${label}: historical Q&A missing`)
       seq.push(histUser, histAsst)
     }
-    if (expectMemory) { assert.ok(mem > 0, `${label}: working memory missing`); seq.push(mem) }
-    seq.push(rt, curUser)
+    if (expectMemory) { assert.ok(mem > rt, `${label}: working memory missing`); seq.push(mem) }
+    seq.push(curUser)
     assert.deepEqual(seq, seq.toSorted((a, b) => a - b), `${label}: layer order violated: ${JSON.stringify(describeMessages(messages))}`)
   }
 

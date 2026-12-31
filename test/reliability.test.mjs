@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { enqueueTurnCompression, maybeStartCatchup } from '../src/compression.js'
+import { enqueueTurnCompression, isCurrentUnitExhausted, maybeStartCatchup, resolveCompressionRoute } from '../src/compression.js'
 import { makeController, normalizeState } from '../src/controller.js'
 import { normalizeConfig } from '../src/index.js'
 import { appendOnlySession, proofsFor } from './helpers/memory-fixture.mjs'
@@ -67,6 +67,13 @@ function recoveryFixture(options = {}) {
       async *stream(request) {
         calls.push(request)
         const kind = outcome(request, calls.length)
+        if (kind === 'stop' && request.tools?.some(t => t.name === 'finish_memory')) {
+          const args = JSON.stringify({ content: '## Memory\nsaved' })
+          yield { type: 'tool-call-delta', index: 0, id: 'fixture-write-' + calls.length, name: 'write', argumentsDelta: args }
+          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'fixture-write-' + calls.length, name: 'write', arguments: args } }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+          return
+        }
         yield { type: 'text-delta', index: 0, text: kind === 'stop' ? '## Memory\nsaved' : 'PARTIAL-SECRET' }
         yield { type: 'finish', reason: { kind, failure: { code: 'NETWORK', message: 'SECRET-ERROR' } } }
       },
@@ -129,7 +136,7 @@ test('a failed later batch preserves prior coverage and restarts from the commit
   await maybeStartCatchup(resumed)
   assert.equal(calls[3].maxTokens, 8192)
   assert.match(promptText(calls[3]), /Batch 1\//)
-  assert.match(promptText(calls[3]), /<previous-memory>\n## Memory\nsaved\n<\/previous-memory>/)
+  assert.match(textOf(calls[3].messages[1]), /## Memory[\s\S]*saved/)
   assert.doesNotMatch(promptText(calls[3]), /PARTIAL-SECRET/)
   assert.equal(resumed.state.memory.coversThroughTurn, 2)
   assert.equal(resumed.state.compression.retry, null)
@@ -180,6 +187,41 @@ test('a retry is bound to the original history and model route', async () => {
   await maybeStartCatchup(rerouted)
   assert.equal(calls[1].model, 'new')
   assert.equal(rerouted.state.memory.coversThroughTurn, 1)
+})
+
+test('resolveCompressionRoute and catch-up follow the session current model after switching providers', async () => {
+  const { appendTurn, calls, restart, events } = recoveryFixture({ compressionRetries: 0, compressionMaxOutputTokens: 4096 })
+  appendTurn(1)
+  // Turn 1 answered with fake/fake-1 and fails/exhausts on that route.
+  const firstCtl = restart(() => 'max-tokens')
+  await maybeStartCatchup(firstCtl)
+  assert.equal(calls[0].provider, 'fake')
+  assert.equal(calls[0].model, 'fake-1')
+  assert.equal(firstCtl.state.compression.retry.exhausted, true)
+
+  // Switching the session model via model/selection immediately updates the
+  // compression route even if an in-flight old request writes a stale request/header
+  // afterward, clears exhaustion gating for the new route, and lets catch-up retry
+  // the stuck Turn 1 unit on the new model.
+  assert.equal(isCurrentUnitExhausted(firstCtl), true)
+  events.push({ type: 'model/selection', seq: events.length, data: { provider: 'new-provider', model: 'new-model' } })
+  events.push({ type: 'request/header', seq: events.length, data: { header: { config: { provider: 'fake', model: 'fake-1' } } } })
+  const switchedCtl = restart(() => 'stop')
+  assert.equal(isCurrentUnitExhausted(switchedCtl), false)
+  assert.deepEqual(resolveCompressionRoute(switchedCtl.session, switchedCtl.config, switchedCtl.view()), {
+    provider: 'new-provider', model: 'new-model',
+  })
+  // Explicit config still overrides the session's current model.
+  assert.deepEqual(resolveCompressionRoute(switchedCtl.session, normalizeConfig({
+    summarizationProvider: 'pinned', summarizationModel: 'pinned-model',
+  }), switchedCtl.view()), {
+    provider: 'pinned', model: 'pinned-model',
+  })
+  await maybeStartCatchup(switchedCtl)
+  assert.equal(calls[1].provider, 'new-provider')
+  assert.equal(calls[1].model, 'new-model')
+  assert.equal(switchedCtl.state.memory.coversThroughTurn, 1)
+  assert.equal(switchedCtl.state.compression.retry, null)
 })
 
 test('active /compact succeeds over exhausted MAX_TOKENS auto-compression and clears stale retry state', async t => {
@@ -277,8 +319,8 @@ test('after a wait timeout, fast turns still get independent serial compression 
 
   assert.equal(compressions.length, 3, 'three normal turns must produce three serial compression calls, not one merged catch-up')
   assert.deepEqual(compressions.map(call => call.rounds), [[1], [2], [3]])
-  assert.match(promptText(compressions[1].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
-  assert.match(promptText(compressions[2].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+  assert.match(textOf(compressions[1].options.messages[1]), /## 记忆[\s\S]*ROUND-1/)
+  assert.match(textOf(compressions[2].options.messages[1]), /## 记忆[\s\S]*ROUND-2/)
 
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
   host.followup(handle.agent, 'QUESTION-4')
@@ -322,12 +364,12 @@ test('after a failed first compression and its retry, already queued later turns
   await host.waitMemory('session-queue-failure-1', memory => memory?.coversThroughTurn === 3)
 
   assert.deepEqual(compressions.map(call => call.rounds), [[1], [1], [1], [2], [3]])
-  assert.match(promptText(compressions[2].options), /<previous-memory>\n\(No previous memory.\)\n<\/previous-memory>/)
+  assert.match(textOf(compressions[2].options.messages[1]), /empty file, 0 lines/)
   assert.equal(promptText(compressions[2].options).includes('## Turn 2'), false)
-  assert.match(promptText(compressions[3].options), /<previous-memory>\n## 记忆\nROUND-1\n<\/previous-memory>/)
+  assert.match(textOf(compressions[3].options.messages[1]), /## 记忆[\s\S]*ROUND-1/)
   assert.match(promptText(compressions[3].options), /## Turn 2/)
   assert.equal(promptText(compressions[3].options).includes('## Turn 1'), false)
-  assert.match(promptText(compressions[4].options), /<previous-memory>\n## 记忆\nROUND-2\n<\/previous-memory>/)
+  assert.match(textOf(compressions[4].options.messages[1]), /## 记忆[\s\S]*ROUND-2/)
   assert.match(promptText(compressions[4].options), /## Turn 3/)
 
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-4' })
@@ -429,7 +471,7 @@ test('a compression stream ending without a successful finish signal never commi
   await host.waitMemory('session-incomplete-stream-1', memory => memory?.coversThroughTurn === 2)
   assert.deepEqual(compressions.map(roundsIn), [[1], [1], [2]])
   assert.doesNotMatch(promptText(compressions[1]), /PARTIAL-MEMORY-MUST-NOT-COMMIT/)
-  assert.match(promptText(compressions[2]), /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
+  assert.match(textOf(compressions[2].messages[1]), /COMPLETE-MEMORY-AFTER-INCOMPLETE/)
   host.adapter.pending.push({ kind: 'text', text: 'ANSWER-3' })
   host.followup(handle.agent, 'QUESTION-3')
   await handle.agent.whenIdle()
@@ -498,9 +540,15 @@ test('overflow when the estimate already fits uses one minimal tentative cut and
   for (let turn = 1; turn <= 4; turn += 1) {
     assert.ok(normal.includes(questions[turn - 1]), `history question ${turn} must be restored after the failed retry`)
   }
-  // The failed fifth turn is now caught up before dispatching turn six.
-  assert.match(normal, /\[Slim 补充记忆 · 更新至第 5 轮\]/)
+  // The failed fifth turn is pending during turn six; it is not marked covered.
+  assert.match(normal, /\[Slim 补充记忆 · 更新至第 4 轮\]/)
   assert.match(normal, /\[Slim 第 5 轮状态\]/)
+  await waitFor(() => compressions >= 5)
+  await host.waitMemory('session-overflow-rollback-1', memory => memory?.coversThroughTurn === 6)
+  const groupPrompt = textOf(host.adapter.calls.filter(call => call.purpose === 'compaction').at(-1).messages[1])
+  assert.match(groupPrompt, /\[New records · Turns 5–6 · Batch 1\/1\]/)
+  assert.match(groupPrompt, /## Turn 5\nStatus: error \(CONTEXT_WINDOW_EXCEEDED\)/)
+  assert.match(groupPrompt, /## Turn 6\nStatus: completed/)
 })
 
 test('CONTEXT_WINDOW_EXCEEDED persists bounded retry plan, stops on exhaustion without blocking later turns, and reports reason and coverage', async t => {

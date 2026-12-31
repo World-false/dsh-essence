@@ -12,11 +12,17 @@ const PKG_DIRS = installDir.replaceAll('\\', '/').endsWith('/@deepseek-ai/dsh')
   : [join(installDir, 'node_modules', '@deepseek-ai')]
 
 export async function loadPackage(name) {
+  const tried = []
   for (const dir of PKG_DIRS) {
     const entry = join(dir, name, 'lib', 'index.js')
+    tried.push(entry)
     if (existsSync(entry)) return import(pathToFileURL(entry).href)
   }
-  return import(pathToFileURL(join(PKG_DIRS[0], name, 'lib', 'index.js')).href)
+  throw new Error(
+    `DSH package "${name}" not found under DSH_INSTALL_DIR: ${installDir}\n`
+    + `Tried:\n${tried.map(p => `  ${p}`).join('\n')}\n`
+    + 'Set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory (or its parent with node_modules/@deepseek-ai).',
+  )
 }
 
 const tempDirectories = []
@@ -141,6 +147,21 @@ export async function createHost({ handler, slim = true, slimConfig = {}, extraT
         spec = this.pending.shift()
       } else {
         spec = await this.handler(options, this.calls.length)
+      }
+      // Virtual memory tools are used for auto-compression; active /compact is plain text.
+      // Wrap scripted plain-text memory outputs as a virtual write+finish so legacy
+      // fixtures exercise the tool flow without per-test rewrites (rawText opts out).
+      const hasMemoryTools = Array.isArray(options.tools) && options.tools.some(t => t?.name === 'finish_memory')
+      if (hasMemoryTools && spec && !spec.rawText && (spec.kind === 'text' || (typeof spec.text === 'string' && !spec.chunks && spec.kind !== 'error' && spec.kind !== 'aborted' && spec.kind !== 'max-tokens'))) {
+        const body = String(spec.text ?? '')
+        spec = {
+          ...spec,
+          kind: 'tool-call',
+          calls: [
+            { id: `mock-write-${this.calls.length}`, name: 'write', args: { content: body } },
+            { id: `mock-finish-${this.calls.length}`, name: 'finish_memory', args: {} },
+          ],
+        }
       }
       if (spec?.wait) await spec.wait
       if (spec?.hang) {

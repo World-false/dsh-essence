@@ -54,10 +54,12 @@ test('a huge completed round is sent to the compression model in sequential batc
     assert.equal(options.purpose, 'compaction')
     const user = textOf(options.messages[1])
     assert.match(user, new RegExp(`Batch ${index + 1}/${compressions.length}`))
+    const priorRead = textOf(options.messages[1])
+    assert.ok(!user.includes('<previous-memory>'))
     if (previousIsEmpty) {
-      assert.match(user, /<previous-memory>\n\(No previous memory.\)/)
+      assert.match(priorRead, /empty file, 0 lines/)
     } else {
-      assert.match(user, new RegExp(`<previous-memory>\\n## 记忆\\nFINAL-MEMORY-${index}\\n</previous-memory>`))
+      assert.ok(priorRead.includes('## 记忆') && priorRead.includes(`FINAL-MEMORY-${index}`), 'batch ' + index + ' prior read carries batch ' + (index - 1) + ' memory: ' + priorRead.slice(0, 120))
     }
     previousIsEmpty = false
     const records = /<new-records>\n([\s\S]*?)\n<\/new-records>/.exec(user)?.[1] ?? ''
@@ -65,13 +67,13 @@ test('a huge completed round is sent to the compression model in sequential batc
     packedRecords += `${records}\n`
   }
   const normalized = packedRecords.replace(/\(continued, part \d+\)/g, '')
-  assert.match(normalized, /User \(verbatim\)\n用户的问题完整保留CHUNK-USER-MARKER。/)
+  assert.match(normalized, /User \(verbatim\)\n<record-body>\n用户的问题完整保留CHUNK-USER-MARKER。\n<\/record-body>/)
   assert.match(normalized, /\[001\] · echo/)
   assert.match(normalized, /"text": "BIG"/)
   assert.match(normalized, /HUGE_START_/)
   assert.match(normalized, /_HUGE_END/)
   assert.ok((normalized.match(/Z/g) ?? []).length >= 20000, 'all Z bytes from the saved tool result reached the compression batches')
-  assert.match(normalized, /Final assistant reply \(delivered, do not answer again\)\n最终回复完整保留CHUNK-FINAL-MARKER。/)
+  assert.match(normalized, /Final assistant reply \(delivered, do not answer again\)\n<record-body>\n最终回复完整保留CHUNK-FINAL-MARKER。\n<\/record-body>/)
 
   // A subsequent main request carries only one latest memory, not intermediate batch memories.
   host.adapter.pending.push({ kind: 'text', text: '第二轮回答。' })

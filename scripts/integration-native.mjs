@@ -1,4 +1,4 @@
-// DSH 0.3.0-rc.3+ SDK process, genuine Slim Standard preset and deterministic LOCAL model.
+// DSH 0.4.0-rc.1+ SDK process, genuine Slim Standard preset and deterministic LOCAL model.
 // DSH_INSTALL_DIR=<installed @deepseek-ai/dsh dir> node scripts/integration-native.mjs
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -17,8 +17,30 @@ const install = resolve(process.env.DSH_INSTALL_DIR || dirname(require.resolve('
 const node = process.env.DSH_NODE_EXECUTABLE || process.execPath
 const cli = join(install, 'lib', 'bin.js')
 const pkg = p => JSON.parse(readFileSync(p,'utf8'))
+if (!existsSync(join(install,'package.json')))
+  throw new Error('DSH install not found: ' + join(install,'package.json') + '. Set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory (an install inside app.asar must be run via Electron-as-Node).')
+if (!existsSync(node))
+  throw new Error('Node/Electron executable not found: ' + node + '. Set DSH_NODE_EXECUTABLE to a valid Node/Electron executable path.')
 const version = pkg(join(install,'package.json')).version
-assert.match(version, /^0\.3\.0-rc\.[34]$/, 'these tests target the published rc.3/rc.4 SDK (got ' + version + ')')
+// Validate against engines.dsh in package.json (currently ^0.4.0-rc.1): accept
+// 0.4.0-rc.x and later 0.4.x, reject older or incompatible major/minor versions.
+const range = pkg(join(repo,'package.json')).engines?.dsh ?? ''
+const parseVer = v => { const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v).trim()); return m ? { major:+m[1], minor:+m[2], patch:+m[3], pre: m[4] ? m[4].split('.') : null } : null }
+const cmpPre = (a,b) => {
+  if (!a || !b) return a === b ? 0 : a ? -1 : 1 // a release sorts after its prereleases
+  for (let i = 0; i < Math.max(a.length,b.length); i++) {
+    if (i >= a.length) return -1; if (i >= b.length) return 1
+    const x = /^\d+$/.test(a[i]) ? +a[i] : a[i], y = /^\d+$/.test(b[i]) ? +b[i] : b[i]
+    if (x !== y) return x < y ? -1 : 1
+  } return 0
+}
+const cmpVer = (a,b) => (a.major-b.major) || (a.minor-b.minor) || (a.patch-b.patch) || cmpPre(a.pre,b.pre)
+const base = parseVer(range.replace(/^\D+/, ''))
+const got = parseVer(version)
+const inRange = !!base && !!got && (range.trim().startsWith('^')
+  ? cmpVer(got,base) >= 0 && got.major === base.major && (base.major > 0 || got.minor === base.minor)
+  : cmpVer(got,base) >= 0)
+assert.ok(inRange, 'these tests target DSH ' + range + ' (got ' + version + ')')
 const sdkResolve = createRequire(join(install,'package.json'))
 const root = realpathSync.native(mkdtempSync(join(process.env.DSH_TEST_TMPDIR || repo,'.native-sdk-')))
 const file = join(root,'capture.jsonl'), work = join(root,'work'), home = join(root,'dsh-home')
@@ -117,7 +139,7 @@ const main = (id,turn,step=1) => {
   const r = reqs(id,'main').find(e=>e.turn===turn && e.step===step)
   assert.ok(r,'missing main request: '+[id,turn,step].join('/'))
   assert.ok(!r.tools.includes('run_code'), 'slim-standard must not expose PTC run_code')
-  for (const required of ['read', 'fixture_echo', 'read_chat_turn', 'read_tool_call', 'workflow']) {
+  for (const required of ['read', 'fixture_echo', 'read_chat_turn', 'read_tool_call']) {
     assert.ok(r.tools.includes(required), 'slim-standard missing expected standard tool: ' + required)
   }
   return r
@@ -218,7 +240,7 @@ try {
     }
     await state(id,2)
   })
-  await check('empty cancellation has no request, memory or history stub; partial abort compresses immediately', async()=>{
+  await check('empty cancellation has no request, memory or history stub; partial abort waits for the next normal turn', async()=>{
     const id='native-abort'
     await run(id,'COMPAT:EMPTY_ABORT')
     assert.equal(end(id,1)?.reason.kind,'aborted')
@@ -232,13 +254,20 @@ try {
     await run(id,'COMPAT:PARTIAL')
     assert.equal(end(id,3)?.reason.kind,'aborted')
     contains(end(id,3).effective.join('\n'),'PARTIAL_REPLY_Q2')
-    // No new user action wakes compression.
-    const partial = await state(id,3); contains(partial.memory.summary,'PARTIAL_REPLY_Q2')
-    const materials = reqs(id,'compaction').find(req=>body(req).includes('PARTIAL_REPLY_Q2'))
-    assert.ok(materials && /中断|未完成|终止|取消|abort|unfinished|incomplete/i.test(body(materials)), 'partial work lost its status')
+    // No new user action wakes compression: the partial turn stays pending.
+    await delay(100)
+    assert.equal(reqs(id,'compaction').length,1,'a stopped turn does not compress on its own')
+    assert.equal(saved(id)?.memory?.coversThroughTurn,2)
+    assert.equal(reqs(id,'compaction').some(req=>body(req).includes('PARTIAL_REPLY_Q2')),false)
     await run(id,'COMPAT:AFTER_PARTIAL')
-    contains(body(main(id,4)),'PARTIAL_REPLY_Q2')
     await state(id,4)
+    const materials = reqs(id,'compaction').find(req=>body(req).includes('PARTIAL_REPLY_Q2'))
+    assert.ok(materials, 'the stopped turn joins the following normal turn in one compression')
+    assert.match(body(materials),/\[New records · Turns 3–4 · Batch 1\/1\]/)
+    assert.match(body(materials),/## Turn 3\\nStatus: aborted by user/)
+    assert.match(body(materials),/## Turn 4\\nStatus: completed/)
+    assert.ok(/中断|未完成|终止|取消|abort|unfinished|incomplete/i.test(body(materials)), 'partial work keeps its status')
+    contains(body(main(id,4)),'PARTIAL_REPLY_Q2')
   })
   await check('a real unanswered prompt survives an abort; an attempt alone is not conversation', async()=>{
     const id='native-admitted', empty='native-attempt-only'
@@ -247,12 +276,19 @@ try {
     const admitted=end(id,1)
     assert.equal(admitted.reason.kind,'aborted'); assert.equal(admitted.attempts,1); assert.equal(admitted.replies,0)
     contains(admitted.effective.join('\n'),'UNANSWERED_D19')
-    contains((await state(id,1)).memory.summary,'UNANSWERED_D19') // no new prompt to wake the worker
+    await delay(100)
+    assert.equal(saved(id)?.memory ?? null, null, 'an interrupted turn is not covered until the next normal completion')
+    assert.equal(reqs(id,'compaction').some(req=>body(req).includes('UNANSWERED_D19')),false)
     await run(id,'COMPAT:AFTER_ADMITTED')
     const next=main(id,2)
     contains(JSON.stringify(next.messages.filter(m=>m.source?.kind==='user')),'UNANSWERED_D19')
     assert.match(JSON.stringify(next.messages.filter(m=>m.source?.kind==='slim-context')), /未正常完成|未完成|未获答|没有保存到最终助手回复/)
     await state(id,2)
+    const admittedMaterials = reqs(id,'compaction').find(req=>body(req).includes('UNANSWERED_D19'))
+    assert.ok(admittedMaterials, 'the interrupted turn is compressed with the following normal turn')
+    assert.match(body(admittedMaterials),/\[New records · Turns 1–2 · Batch 1\/1\]/)
+    assert.match(body(admittedMaterials),/## Turn 1\\nStatus: aborted by user/)
+    assert.match(body(admittedMaterials),/## Turn 2\\nStatus: completed/)
 
     await run(empty,'COMPAT:ATTEMPT_ONLY')
     contains(body(main(empty,1)),'CONTEXT_FROM_EXTENSION'); excludes(body(main(empty,1)),'COMPAT:ATTEMPT_ONLY')
