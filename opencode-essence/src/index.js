@@ -165,7 +165,15 @@ export default Plugin.define({
       return await ctx.storage.get(key)
     }
     async function storageSet(key, value) {
-      try { await ctx.storage.set(key, value) } catch (error) { log('storage set failed', String(error)) }
+      // Write failures must propagate: callers either roll back their
+      // in-memory commit or (background paths) isolate the error, so a
+      // failed persist never leaves memory claiming state storage lacks.
+      try {
+        await ctx.storage.set(key, value)
+      } catch (error) {
+        log('storage set failed', `${key}: ${error?.message ?? error}`)
+        throw error
+      }
     }
 
     async function loadRuntime(sessionId) {
@@ -363,6 +371,11 @@ export default Plugin.define({
         return
       }
       if (!Array.isArray(stored)) return
+      // Snapshot before any mutation (rollback replaces state/archive,
+      // the loop below mutates them in place): if the persist at the end
+      // fails, restore both so memory never diverges from storage.
+      const prevState = structuredClone(runtime.state)
+      const prevArchive = structuredClone(runtime.archive)
       let stateChanged = false
       let archiveChanged = false
       const revertTarget = detectRevertKeepThroughTurn(runtime.state, runtime.archive, { storedMessages: stored })
@@ -406,7 +419,15 @@ export default Plugin.define({
       const writes = []
       if (archiveChanged) writes.push(saveArchive(runtime))
       if (stateChanged) writes.push(saveState(runtime))
-      if (writes.length > 0) await Promise.all(writes)
+      if (writes.length > 0) {
+        try {
+          await Promise.all(writes)
+        } catch (error) {
+          runtime.state = prevState
+          runtime.archive = prevArchive
+          throw error
+        }
+      }
     }
 
     // --- switch gate ---------------------------------------------------------
@@ -488,9 +509,20 @@ export default Plugin.define({
         try {
           const result = await ctx.session.generate({ sessionID: runtime.sessionId, prompt })
           if (runtime.generateMode !== mode) {
+            const prevRuntimeMode = runtime.generateMode
+            const prevStateMode = runtime.state.generateMode
             runtime.generateMode = mode
             runtime.state.generateMode = mode
-            await saveState(runtime)
+            try {
+              await saveState(runtime)
+            } catch (error) {
+              // Persisting the learned shape is best-effort: the generated
+              // text is still usable. Restore the old mode and continue
+              // instead of misclassifying this as a shape rejection.
+              runtime.generateMode = prevRuntimeMode
+              runtime.state.generateMode = prevStateMode
+              log('generate mode save failed; keeping previous mode', `${runtime.sessionId}: ${error?.message ?? error}`)
+            }
           }
           return result?.text ?? ''
         } catch (error) {
@@ -570,6 +602,7 @@ export default Plugin.define({
         throw Object.assign(new Error('history changed during compression'), { code: 'HISTORY_CHANGED' })
       }
       const chainTurns = sortedArchiveTurns(runtime).map(({ turn }) => turn).filter((t) => t <= throughTurn)
+      const prevState = structuredClone(runtime.state)
       runtime.state.memory = {
         summary,
         coversThroughTurn: throughTurn,
@@ -580,7 +613,12 @@ export default Plugin.define({
       runtime.state.lastError = null
       runtime.state.exhaustedThrough = null
       runtime.state.exhaustedAfterTurn = null
-      await saveState(runtime)
+      try {
+        await saveState(runtime)
+      } catch (error) {
+        runtime.state = prevState
+        throw error
+      }
     }
 
     async function evaluate(runtime) {
@@ -596,6 +634,7 @@ export default Plugin.define({
       }
       const state = runtime.state
       const turns = sortedArchiveTurns(runtime).map(({ turn }) => ({ turn, status: statusOf(runtime, turn) }))
+      const preBackoffState = structuredClone(state)
       if (shouldClearExhausted(state, turns)) {
         log('compression backoff cleared on new completed turn', `${runtime.sessionId} prevUnitEnd=${state.exhaustedThrough} afterTurn=${state.exhaustedAfterTurn} maxCompleted=${maxCompletedTurn(turns)}`)
         state.exhaustedThrough = null
@@ -623,10 +662,13 @@ export default Plugin.define({
         }
         if (!ok) {
           const category = classifyCompressionFailure(lastError)
-          const prevAttempts = state.lastError && state.lastError.throughTurn === unit.endTurn
-            ? (state.lastError.attempts ?? 0)
+          // compressUnit may have replaced runtime.state when rolling back
+          // a failed commit, so mark backoff on the current object.
+          const curState = runtime.state
+          const prevAttempts = curState.lastError && curState.lastError.throughTurn === unit.endTurn
+            ? (curState.lastError.attempts ?? 0)
             : 0
-          state.lastError = {
+          curState.lastError = {
             message: String(lastError?.message ?? lastError),
             category,
             throughTurn: unit.endTurn,
@@ -634,10 +676,18 @@ export default Plugin.define({
             attempts: prevAttempts + attempts,
             at: Date.now(),
           }
-          state.exhaustedThrough = unit.endTurn
-          state.exhaustedAfterTurn = maxCompletedTurn(turns)
-          await saveState(runtime)
-          log('compression exhausted', `${runtime.sessionId} category=${category} unitEnd=${unit.endTurn} turns=${uncovered.join(',')} attempts=${state.lastError.attempts} afterTurn=${state.exhaustedAfterTurn} kept=old_memory_and_originals err=${state.lastError.message}`)
+          curState.exhaustedThrough = unit.endTurn
+          curState.exhaustedAfterTurn = maxCompletedTurn(turns)
+          try {
+            await saveState(runtime)
+          } catch (error) {
+            // Backoff marking is in-memory only until persisted; restore
+            // the pre-evaluate state so memory matches storage, then let
+            // scheduleEvaluate's catch log and stop this round.
+            runtime.state = preBackoffState
+            throw error
+          }
+          log('compression exhausted', `${runtime.sessionId} category=${category} unitEnd=${unit.endTurn} turns=${uncovered.join(',')} attempts=${curState.lastError.attempts} afterTurn=${curState.exhaustedAfterTurn} kept=old_memory_and_originals err=${curState.lastError.message}`)
           break
         }
       }
@@ -742,15 +792,37 @@ export default Plugin.define({
         generation: 1,
         digest: rangeDigestOf(runtime.state.turnDigests, chainTurns),
       }
+      const prevState = runtime.state
       runtime.state = applyCompactionCommit(runtime.state, [segment], { mode: 'all', throughTurn })
-      await saveState(runtime)
+      try {
+        await saveState(runtime)
+      } catch (error) {
+        runtime.state = prevState
+        throw error
+      }
       return { throughTurn, summaryChars: summary.length, elapsedMs: Date.now() - startedAt }
     }
 
     async function runRangeCompaction(runtime, ranges) {
       const startedAt = Date.now()
       await refineStatuses(runtime)
-      if (sortedArchiveTurns(runtime).length === 0) throw new Error('当前没有可压缩的历史轮次')
+      // Align with full compaction: only closed turns may be compressed.
+      // An open tail turn has no recorded end status; compressing it would
+      // bake a guessed 'abnormal' status into the summary material.
+      const availableThrough = latestClosedTurn(sortedArchiveTurns(runtime), (turn) => statusOf(runtime, turn))
+      if (!availableThrough) {
+        throw Object.assign(new Error('当前没有已结束的可压缩轮次（尚无已关闭轮次）'), { code: 'NO_CLOSED_TURNS' })
+      }
+      const unclosedRanges = ranges.filter((range) => range.endTurn > availableThrough)
+      if (unclosedRanges.length > 0) {
+        const labels = unclosedRanges
+          .map((range) => (range.startTurn === range.endTurn ? `${range.startTurn}` : `${range.startTurn}-${range.endTurn}`))
+          .join('、')
+        throw Object.assign(
+          new Error(`区间 ${labels} 包含未结束的轮次，无法压缩。当前最多可压缩至第 ${availableThrough} 轮。`),
+          { code: 'UNCLOSED_TURNS' },
+        )
+      }
 
       const newSegments = []
       const snapshots = []
@@ -853,8 +925,14 @@ export default Plugin.define({
           { code: 'HISTORY_CHANGED' },
         )
       }
+      const prevState = runtime.state
       runtime.state = applyCompactionCommit(runtime.state, newSegments, { mode: 'range' })
-      await saveState(runtime)
+      try {
+        await saveState(runtime)
+      } catch (error) {
+        runtime.state = prevState
+        throw error
+      }
       return {
         ranges: newSegments.map((s) => ({ startTurn: s.startTurn, endTurn: s.endTurn, chars: s.summary.length })),
         replacedCount: replacedIds.size,
@@ -978,7 +1056,12 @@ export default Plugin.define({
               await notify(sessionID, `当前状态：${gate.enabled ? '已开启' : '已关闭'}（本会话）。`)
               return
             }
-            await storageSet(switchKey(sessionID), { enabled: parsed.enabled, updatedAt: Date.now() })
+            try {
+              await storageSet(switchKey(sessionID), { enabled: parsed.enabled, updatedAt: Date.now() })
+            } catch (error) {
+              log('essence switch save failed', `${sessionID}: ${error?.message ?? error}`)
+              throw new Error('Essence 开关保存失败，未生效，请稍后重试。')
+            }
             invalidateGate(sessionID)
             log('essence switch', `${sessionID} enabled=${parsed.enabled}`)
             await notify(sessionID, parsed.enabled
@@ -1001,10 +1084,32 @@ export default Plugin.define({
               throw new Error('essence-compact skipped: Essence 在本会话未开启。请先执行 /essence on。')
             }
             const runtime = await loadRuntime(sessionID)
-            await refineStatuses(runtime)
+            try {
+              await refineStatuses(runtime)
+            } catch (error) {
+              log('essence-compact failed', `${sessionID} refresh: ${error?.message ?? error}`)
+              throw new Error('Essence 状态刷新保存失败，已取消本次操作，请稍后重试。已有历史与记忆未变更。')
+            }
             const turns = sortedArchiveTurns(runtime)
             const maxTurn = turns.at(-1)?.turn ?? 0
+            const availableThrough = latestClosedTurn(turns, (turn) => statusOf(runtime, turn))
             const parsed = parseEssenceCompactArg(prompt?.text ?? '', maxTurn)
+
+            if (parsed.action === 'ranges') {
+              // Reject ranges covering an unclosed tail at the entry too
+              // (aligned with runRangeCompaction's own check), before any
+              // generation or commit happens.
+              if (!availableThrough) {
+                throw new Error('当前没有已结束的可压缩轮次（尚无已关闭轮次），无法分段压缩。')
+              }
+              const unclosedRanges = parsed.ranges.filter((range) => range.endTurn > availableThrough)
+              if (unclosedRanges.length > 0) {
+                const labels = unclosedRanges
+                  .map((range) => (range.startTurn === range.endTurn ? `${range.startTurn}` : `${range.startTurn}-${range.endTurn}`))
+                  .join('、')
+                throw new Error(`区间 ${labels} 包含未结束的轮次，无法压缩。当前最多可压缩至第 ${availableThrough} 轮。`)
+              }
+            }
 
             if (parsed.action === 'list') {
               // Immediate multi-line channel measured on v2.7.0 (HOST-NOTES.md §12):
@@ -1014,7 +1119,12 @@ export default Plugin.define({
                 summaries: runtime.state.summaries,
                 memoryCoversThroughTurn: runtime.state.memory?.coversThroughTurn ?? 0,
               })
-              throw new Error(listing.trimEnd())
+              const hint = !availableThrough
+                ? '当前尚无已结束的轮次，暂不可压缩。'
+                : maxTurn > availableThrough
+                  ? `未结束轮次（第 ${availableThrough + 1}-${maxTurn} 轮）进行中，暂不可压缩；当前最多可压缩至第 ${availableThrough} 轮。`
+                  : null
+              throw new Error(hint ? `${listing.trimEnd()}\n${hint}` : listing.trimEnd())
             }
 
             if (parsed.action === 'all') {
@@ -1100,13 +1210,26 @@ export default Plugin.define({
       try {
         runtime = await loadRuntime(event.sessionID)
 
+        // Snapshot before revert/observe mutations: a failed persist below
+        // restores both, and the outer catch passes the request through
+        // untouched instead of slimming from unpersisted memory.
+        const prevState = structuredClone(runtime.state)
+        const prevArchive = structuredClone(runtime.archive)
         const rolledBack = await detectAndApplyRevert(runtime, event.messages, 'context')
         const { archiveChanged, stateChanged } = observe(runtime, event.messages)
         const reconciled = runReconcileDigests(runtime)
         const writes = []
         if (rolledBack || archiveChanged) writes.push(saveArchive(runtime))
         if (rolledBack || stateChanged || reconciled) writes.push(saveState(runtime))
-        if (writes.length > 0) await Promise.all(writes)
+        if (writes.length > 0) {
+          try {
+            await Promise.all(writes)
+          } catch (error) {
+            runtime.state = prevState
+            runtime.archive = prevArchive
+            throw error
+          }
+        }
 
         const localTurns = segmentProviderTurns(event.messages)
         const lastLocal = localTurns.at(-1)
@@ -1160,13 +1283,23 @@ export default Plugin.define({
       try {
         const runtime = await loadRuntime(event.sessionID)
         await enqueueTask(runtime, async () => {
+          const prevState = structuredClone(runtime.state)
+          const prevArchive = structuredClone(runtime.archive)
           const rolledBack = await detectAndApplyRevert(runtime, event.messages, 'compaction')
           const { archiveChanged, stateChanged } = observe(runtime, event.messages)
           const reconciled = runReconcileDigests(runtime)
           const writes = []
           if (rolledBack || archiveChanged) writes.push(saveArchive(runtime))
           if (rolledBack || stateChanged || reconciled) writes.push(saveState(runtime))
-          if (writes.length > 0) await Promise.all(writes)
+          if (writes.length > 0) {
+            try {
+              await Promise.all(writes)
+            } catch (error) {
+              runtime.state = prevState
+              runtime.archive = prevArchive
+              throw error
+            }
+          }
           await refineStatuses(runtime)
           const availableThrough = latestClosedTurn(sortedArchiveTurns(runtime), (turn) => statusOf(runtime, turn))
           if (!availableThrough) {
@@ -1177,10 +1310,18 @@ export default Plugin.define({
           if (hasDigestDrift(digestsAtBuild, runtime.state.turnDigests, throughTurn)) {
             throw Object.assign(new Error('history changed during compaction'), { code: 'HISTORY_CHANGED' })
           }
-          event.result = { summary }
+          const prevCommitState = runtime.state
           runtime.state = applyCompactionCommit(runtime.state, [], { mode: 'all', throughTurn })
           runtime.state.nativeCompactThrough = Math.max(runtime.state.nativeCompactThrough, throughTurn)
-          await saveState(runtime)
+          try {
+            await saveState(runtime)
+          } catch (error) {
+            runtime.state = prevCommitState
+            throw error
+          }
+          // Publish the summary only after it is persisted; on failure the
+          // outer catch falls back to the native summary.
+          event.result = { summary }
         })
       } catch (error) {
         log('compaction hook failed; native summary will be used', `${event.sessionID}: ${error?.message ?? error}`)
@@ -1261,7 +1402,12 @@ export default Plugin.define({
         if (parentSwitch !== undefined && parentSwitch !== null) {
           writes.push(storageSet(switchKey(childId), structuredClone(parentSwitch)))
         }
-        await Promise.all(writes)
+        try {
+          await Promise.all(writes)
+        } catch (error) {
+          log('fork hook aborted; failed to write child storage', `${parentId}->${childId}: ${error?.message ?? error}`)
+          return
+        }
 
         // Ensure the child's first request reads the inherited state & switch fresh.
         invalidateGate(childId)
@@ -1333,8 +1479,16 @@ export default Plugin.define({
               if (!Array.isArray(stored)) return
               const keepThrough = detectRevertKeepThroughTurn(runtime.state, runtime.archive, { storedMessages: stored })
               if (keepThrough === null) return
+              const prevState = structuredClone(runtime.state)
+              const prevArchive = structuredClone(runtime.archive)
               if (applyRollback(runtime, keepThrough, `event:${event.data?.to ?? 'unknown'}`)) {
-                await Promise.all([saveArchive(runtime), saveState(runtime)])
+                try {
+                  await Promise.all([saveArchive(runtime), saveState(runtime)])
+                } catch (error) {
+                  runtime.state = prevState
+                  runtime.archive = prevArchive
+                  throw error
+                }
               }
             }).catch((error) => log('revert commit task failed', `${sessionID}: ${error?.message ?? error}`))
             continue
@@ -1344,7 +1498,14 @@ export default Plugin.define({
           const open = [...turns].reverse().find(({ turn }) => !statusOf(runtime, turn))
           if (open) {
             runtime.state.turnStatus[open.turn] = outcome
-            await saveState(runtime)
+            try {
+              await saveState(runtime)
+            } catch (error) {
+              // Isolate persist failures per event: restore the open turn
+              // and keep the subscription alive for the next event.
+              delete runtime.state.turnStatus[open.turn]
+              log('event turn status save failed', `${type} ${sessionID} turn=${open.turn}: ${error?.message ?? error}`)
+            }
           }
           scheduleEvaluate(runtime)
         }

@@ -6,7 +6,7 @@
   "type": "module",
   "main": "./src/index.js",
   "scripts": {
-    "test": "node --check src/index.js && node --check src/turns.js && node --check src/history.js && node --check src/prompts.js && node --check src/gate.js && node --test test/turns.test.mjs test/history.test.mjs test/prompts.test.mjs test/gate.test.mjs"
+    "test": "node --check src/index.js && node --check src/turns.js && node --check src/history.js && node --check src/prompts.js && node --check src/gate.js && node --test test/turns.test.mjs test/history.test.mjs test/prompts.test.mjs test/gate.test.mjs test/index.test.mjs"
   },
   "exports": {
     ".": "./src/index.js",

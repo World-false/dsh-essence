@@ -179,6 +179,7 @@ export function statusHint(record) {
     const killed = /\[killed by signal:\s*([^\]\r\n]+)\]/i.exec(text)
     if (killed) return `（被信号终止：${killed[1].trim()}）`
     if (/\[(?:command )?timed out[^\]]*\]|\btimed out after\b/i.test(text)) return '（已超时）'
+    if (/(?:^|\n)\[exit code:\s*null\]\s*$/i.test(text)) return '（已中止，退出码未知）'
   }
   return ''
 }

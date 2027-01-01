@@ -1,4 +1,4 @@
-import { isValidDelay } from './settings.js'
+import { isValidDelay, MAX_COMPRESSION_DELAY_TURNS } from './settings.js'
 import {
   abortCompression,
   abortError,
@@ -11,6 +11,7 @@ import {
   isCurrentUnitExhausted,
   maybeStartCatchup,
   memoryIsCurrent,
+  resolveCompressionRoute,
   runActiveCompaction,
   startCompactionPreview,
 } from './compression.js'
@@ -178,15 +179,23 @@ export function apply(ctx, inputConfig = {}) {
   const storageDirectory = resolveStorageDir(ctx, config)
   const store = new SlimStore(storageDirectory, ctx.logger)
   const fallbackHistory = new SlimHistoryService(storageDirectory)
+  // Both Essence presets share one slimHistory service. Key global tool-name
+  // registrations by preset instance so the standard preset's default name
+  // never clobbers the PTC preset's custom name (and vice versa), while a
+  // preset switching back to the default name is still honored.
+  const programToolSource = config.presetId?.trim() ? config.presetId.trim() : config.mode
   const getHistory = () => {
     const shared = ctx.get?.('slimHistory')
     if (shared && typeof shared.setDirectory === 'function' && shared.store) {
       shared.setDirectory(storageDirectory)
-      shared.setProgramToolName?.(config.programToolName)
+      shared.setProgramToolName?.(config.programToolName, undefined, programToolSource)
       return shared
     }
     return fallbackHistory
   }
+  ctx.effect?.(() => () => {
+    ctx.get?.('slimHistory')?.clearProgramToolName?.(programToolSource)
+  }, 'dsh-slim.program-tool-name')
   getHistory()
   const controllers = new Map()
   const bySession = new WeakMap()
@@ -223,8 +232,16 @@ export function apply(ctx, inputConfig = {}) {
       const unsub = typeof store?.subscribe === 'function'
         ? store.subscribe(() => syncAllShellTools())
         : null
+      const unsubShellRefresh = typeof store?.onShellRefresh === 'function'
+        ? store.onShellRefresh(() => gitBash.invalidateBashInfo())
+        : null
       syncAllShellTools()
-      if (unsub) settingsCtx.effect(() => unsub, 'dsh-slim.git-bash-settings')
+      if (unsub || unsubShellRefresh) {
+        settingsCtx.effect(() => () => {
+          unsub?.()
+          unsubShellRefresh?.()
+        }, 'dsh-slim.git-bash-settings')
+      }
     })
     ctx.inject(['subprocess'], (subCtx) => {
       syncAllShellTools()
@@ -315,9 +332,12 @@ export function apply(ctx, inputConfig = {}) {
       : { state: store.load(session.id), status: null }
     let raw = ownLoad.state
     // Snapshot before looking up a seeded parent's memory. Each child owns its delay.
-    const hasDelay = isValidDelay(raw?.compressionDelayTurns)
-    const delay = hasDelay ? raw.compressionDelayTurns
+    const rawDelay = raw?.compressionDelayTurns
+    const hasDelay = isValidDelay(rawDelay)
+      || (Number.isSafeInteger(rawDelay) && rawDelay > MAX_COMPRESSION_DELAY_TURNS)
+    const delay = hasDelay ? Math.min(rawDelay, MAX_COMPRESSION_DELAY_TURNS)
       : ctx.get?.('slimSettings')?.captureSession(session) ?? config.compressionDelayTurns
+    const delayCapped = hasDelay && rawDelay !== delay
     let adopted = false
     // Only a genuinely absent own file may inherit the parent. A present but
     // corrupt own state must not be silently treated as a fresh session.
@@ -352,7 +372,12 @@ export function apply(ctx, inputConfig = {}) {
       )
       if (!adopted && raw?.memory && !state.memory) ctl.refresh()
       ctl.unregisterHistoryLive = history.registerLive(session.id, {
-        snapshot: () => ctl.history.snapshot(),
+        snapshot: () => {
+          const snap = ctl.history.snapshot()
+          let route = null
+          try { route = resolveCompressionRoute(ctl.session, ctl.config, ctl.view()) ?? null } catch { route = null }
+          return { ...snap, route }
+        },
         contextSnapshot: () => {
           const view = ctl.view()
           const state = ctl.refresh(view)
@@ -384,6 +409,7 @@ export function apply(ctx, inputConfig = {}) {
       throw error
     }
     if (!hasDelay
+      || delayCapped
       || (!adopted && raw && ((raw.compaction && !ctl.state.compaction)
         || (Array.isArray(raw.compactions) && raw.compactions.length !== ctl.state.compactions.length)
         || (raw.memory && !ctl.state.memory)

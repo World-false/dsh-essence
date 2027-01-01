@@ -6,7 +6,8 @@ import { setImmediate as nextTick } from 'node:timers/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createHost, loadPackage, tempDir, textChunks, toolCallChunks } from './helpers/host.mjs'
-import { DEFAULT_SLIM_SETTINGS, SlimSettingsStore } from '../src/settings.js'
+import { DEFAULT_SLIM_SETTINGS, MAX_COMPRESSION_DELAY_TURNS, SlimSettingsStore, isValidDelay, normalizeSlimSettings } from '../src/settings.js'
+import { normalizeConfig } from '../src/index.js'
 import { SlimHistoryService } from '../src/compression-history.js'
 import { SlimStore } from '../src/store.js'
 import * as statusPlugin from '../src/status.js'
@@ -61,7 +62,7 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
   const noop = store.update({ enableSlimPtc: false, compressionDelayTurns: 'invalid' })
   assert.equal(noop.changed, false)
   assert.equal(store.captureSession(blank), 0)
-  for (const invalid of [-1, 1.5, true, null, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+  for (const invalid of [-1, 1.5, true, null, Infinity, Number.MAX_SAFE_INTEGER + 1, MAX_COMPRESSION_DELAY_TURNS + 1, 9999999]) {
     assert.equal(store.update({ compressionDelayTurns: invalid }).changed, false)
   }
   assert.equal(store.captureSession({}), 1)
@@ -132,6 +133,28 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
   writeFileSync(filePath, JSON.stringify({ compressionMode: 'bogus' }), 'utf8')
   assert.equal(new SlimSettingsStore(filePath).get().compressionMode, 'tools')
   store.update({ compressionMode: 'tools' })
+})
+
+test('compression delay turns are capped at MAX_COMPRESSION_DELAY_TURNS everywhere', (t) => {
+  assert.equal(MAX_COMPRESSION_DELAY_TURNS, 100)
+  assert.equal(isValidDelay(0), true)
+  assert.equal(isValidDelay(100), true)
+  assert.equal(isValidDelay(101), false)
+  assert.equal(isValidDelay(9999999), false)
+  assert.equal(normalizeSlimSettings({ compressionDelayTurns: 100 }).compressionDelayTurns, 100)
+  assert.equal(normalizeSlimSettings({ compressionDelayTurns: 101 }).compressionDelayTurns, 100)
+  assert.equal(normalizeSlimSettings({ compressionDelayTurns: 9999999 }).compressionDelayTurns, 100)
+  assert.equal(normalizeSlimSettings({ compressionDelayTurns: -1 }).compressionDelayTurns, 0)
+  assert.equal(normalizeSlimSettings({ compressionDelayTurns: 1.5 }).compressionDelayTurns, 0)
+  assert.equal(normalizeConfig({ compressionDelayTurns: 100 }).compressionDelayTurns, 100)
+  assert.equal(normalizeConfig({ compressionDelayTurns: 9999999 }).compressionDelayTurns, 0)
+
+  const dir = tempDir(t, 'dsh-slim-delay-cap-')
+  const store = new SlimSettingsStore(join(dir, 'settings.json'))
+  assert.equal(store.update({ compressionDelayTurns: 100 }).changed, true)
+  assert.equal(store.get().compressionDelayTurns, 100)
+  assert.equal(store.update({ compressionDelayTurns: 101 }).changed, false)
+  assert.equal(store.get().compressionDelayTurns, 100)
 })
 
 test('SlimSettingsStore backs up corrupt settings files and writes atomically without leaving temp files', (t) => {
@@ -852,7 +875,26 @@ test('client settings section, micro-interaction classes, WaitNotice shimmer, an
   assert.equal(currentSettings.compressionDelayTurns, 12)
   await enterDelay('-1')
   assert.equal(input().props.value, '12')
-  assert.match(textContent(tree), /非负整数/)
+  assert.match(textContent(tree), /0 到 100/)
+  // Above-cap values are rejected with the valid range shown.
+  assert.equal(input().props.max, 100)
+  await enterDelay('101')
+  assert.equal(currentSettings.compressionDelayTurns, 12)
+  assert.equal(input().props.value, '12')
+  assert.match(textContent(tree), /0 到 100/)
+  await enterDelay('9999999')
+  assert.equal(currentSettings.compressionDelayTurns, 12)
+  assert.match(textContent(tree), /0 到 100/)
+  await enterDelay('100')
+  assert.equal(currentSettings.compressionDelayTurns, 100)
+  assert.equal(nodes(tree).find(n => n.props?.['aria-label'] === '增加一轮').props.disabled, true, '+ button must be disabled at 100')
+  assert.equal(nodes(tree).find(n => n.props?.['aria-label'] === '减少一轮').props.disabled, false)
+  await enterDelay('0')
+  assert.equal(currentSettings.compressionDelayTurns, 0)
+  assert.equal(nodes(tree).find(n => n.props?.['aria-label'] === '减少一轮').props.disabled, true, '- button must be disabled at 0')
+  assert.equal(nodes(tree).find(n => n.props?.['aria-label'] === '增加一轮').props.disabled, false)
+  await enterDelay('12')
+  assert.equal(currentSettings.compressionDelayTurns, 12)
   for (const [label, expected] of [['增加一轮', 13], ['减少一轮', 12]]) {
     await nodes(tree).find(n => n.props?.['aria-label'] === label).props.onClick()
     tree = await harness.settle(() => SettingsComp())
@@ -1063,6 +1105,15 @@ test('client settings panel renders dynamic preset groups, localizes built-ins, 
   }
   assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `unexpected Chinese in EN settings view: ${enText}`)
   assert.match(enText, /Settings → Agent Presets/)
+  const enDelayInput = () => nodes(en.tree).find(n => n.tag === 'input' && n.props?.['aria-label'] === 'Automatic compression delay (turns)')
+  assert.equal(enDelayInput().props.max, 100)
+  assert.match(enText, /Valid range: 0–100 turns/)
+  enDelayInput().props.onChange({ target: { value: '101' } })
+  en.tree = await en.harness.settle(() => en.SettingsComp())
+  await enDelayInput().props.onBlur()
+  en.tree = await en.harness.settle(() => en.SettingsComp())
+  assert.match(textContent(en.tree), /Enter an integer between 0 and 100/)
+  assert.equal(en.getState().compressionDelayTurns, 0)
 
   // 3. Last visible preset switch is disabled with explicit hint
   const onlyOneLeft = await mountSettings({
@@ -1544,4 +1595,36 @@ test('updateSettings keeps non-preset and preset updates working when agentPrese
   assert.equal(updated.value.compressionDelayTurns, 3)
 
   await ctx.fiber.dispose()
+})
+
+test('directed #28: legacy session state with compressionDelayTurns > 100 is capped to 100 on attach instead of resetting to 0', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-legacy-delay-cap-')
+  const sessionRoot = join(dir, 'sessions-jsonl')
+  const storageDir = join(dir, 'slim-storage')
+  const sessionId = 'legacy-delay-over-100'
+  const store = new SlimStore(storageDir)
+  await store.save(sessionId, {
+    schema: 1,
+    sessionId,
+    compaction: null,
+    compactions: [],
+    memory: null,
+    archive: [],
+    spill: [],
+    compressionDelayTurns: 150,
+    compression: { last: null, retry: null },
+  })
+  const host = await createHost({
+    sessionRoot,
+    slimConfig: { mode: 'standard', storageDir, compressionDelayTurns: 0 },
+    handler: () => ({ kind: 'text', text: 'reply' }),
+  })
+  try {
+    const h = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'm1' } })
+    await sleep(60)
+    assert.equal(new SlimStore(storageDir).load(sessionId).compressionDelayTurns, 100)
+    await h.dispose()
+  } finally {
+    await host.dispose()
+  }
 })

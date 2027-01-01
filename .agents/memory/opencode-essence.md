@@ -3,14 +3,14 @@ name: opencode-essence
 description: "OpenCode 版 Essence 的产品定位、v2.7.0 实测宿主陷阱与本机排障入口。改动 opencode-essence、处理免费网关形态、多目录重复压缩、回退、子代理回送、工具/图片超窗、fork 继承或排查 OpenCode 会话时读。"
 metadata:
   type: project
-  updated: 2026-12-30
+  updated: 2027-01-01
 ---
 
 # OpenCode 版 Essence 定位与宿主陷阱
 
 ## 产品定位与明确边界（2026-12-30 拍板）
 
-`opencode-essence/` 是 DSH Essence 面向 OpenCode V2（本机基线 v2.7.0）的**纯服务端 / CLI 插件**（CLI、TUI、桌面端共用），核心提示词与 DSH 标准模式基本逐字对齐，见 [[compression-prompts]]。
+`opencode-essence/` 是 DSH Essence 面向 OpenCode V2（本机基线 v2.7.0）的**纯服务端 / CLI 插件**（CLI、TUI、桌面端共用），核心提示词与 DSH 标准模式基本逐字对齐，见 [[compression-prompts]]。用户当前主力使用 DSH 版，OpenCode 版也在用但频率很低。
 
 - **仅标准模式 + 无自有 Agent 开关门闩**：OpenCode 的 `build` / `plan` 允许对话中途切换，不注册 `essence-*` Agent。默认对顶层主会话与 fork 子会话开启，`parentID && !fork` 识别普通子代理并跳过；按会话通过 `/essence on|off` 切换，策略提示词在 `context` 钩子按门闩推送，中途切原生 Agent 不断线。
 - **自动压缩用 `text` 直接输出**：不考虑文本补丁方案；`tools` 临时会话虚拟工具循环仅记入 `opencode-essence/PLAN.md` 备选池，暂不实现。

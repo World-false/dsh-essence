@@ -33,6 +33,12 @@ export function apply(ctx, config = {}) {
   })
 
   const settings = new SlimSettingsStore(resolveSettingsPath(ctx, {}), ctx.logger)
+  const shellRefreshListeners = new Set()
+  settings.onShellRefresh = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    shellRefreshListeners.add(listener)
+    return () => { shellRefreshListeners.delete(listener) }
+  }
   ctx.provide('slimSettings', settings)
   ctx.on('session/created', session => { settings.captureSession(session) }, { global: true })
 
@@ -64,7 +70,22 @@ export function apply(ctx, config = {}) {
     }, 'dsh-slim.preset-visibility')
   })
 
-  let defaultProgramToolName = 'run_code'
+  const DEFAULT_PROGRAM_TOOL_NAME = 'run_code'
+  let defaultProgramToolName = DEFAULT_PROGRAM_TOOL_NAME
+  // Global registrations are kept per source (preset instance) so a preset
+  // still using the default name cannot clobber another preset's custom
+  // name while both are mounted, yet the same source can later switch back
+  // to the default name and be honored.
+  const globalProgramToolNames = new Map()
+  let programToolNameSeq = 0
+  const deriveDefaultProgramToolName = () => {
+    let best = null
+    for (const entry of globalProgramToolNames.values()) {
+      if (entry.toolName === DEFAULT_PROGRAM_TOOL_NAME) continue
+      if (!best || entry.seq > best.seq) best = entry
+    }
+    defaultProgramToolName = best ? best.toolName : DEFAULT_PROGRAM_TOOL_NAME
+  }
   const sessionProgramToolNames = new Map()
   const programToolNameFor = sessionId => sessionProgramToolNames.get(sessionId) ?? defaultProgramToolName
   const captureForHistory = session => captureEffective(
@@ -82,15 +103,24 @@ export function apply(ctx, config = {}) {
       const session = ctx.get?.('sessions')?.get?.(sessionId)
       return session ? captureForHistory(session).transcript : undefined
     },
+    () => undefined,
   )
-  history.setProgramToolName = (toolName, sessionId) => {
+  history.setProgramToolName = (toolName, sessionId, sourceKey) => {
     const normalized = typeof toolName === 'string' && toolName.trim() ? toolName.trim() : ''
     if (!normalized) return
     if (typeof sessionId === 'string' && sessionId.length > 0) {
       sessionProgramToolNames.set(sessionId, normalized)
-    } else if (normalized !== 'run_code' || defaultProgramToolName === 'run_code') {
-      defaultProgramToolName = normalized
+      return
     }
+    const source = typeof sourceKey === 'string' && sourceKey.trim() ? sourceKey.trim() : ''
+    globalProgramToolNames.set(source, { toolName: normalized, seq: ++programToolNameSeq })
+    deriveDefaultProgramToolName()
+  }
+  history.getProgramToolName = (sessionId) => programToolNameFor(sessionId)
+  history.clearProgramToolName = (sourceKey) => {
+    const source = typeof sourceKey === 'string' && sourceKey.trim() ? sourceKey.trim() : ''
+    if (!globalProgramToolNames.delete(source)) return
+    deriveDefaultProgramToolName()
   }
   ctx.provide('slimHistory', history)
 
@@ -109,7 +139,15 @@ export function apply(ctx, config = {}) {
       }
       if (method === 'getShellInfo') {
         const isWindows = process.platform === 'win32'
-        const gitBash = await shellDetector.detectInfo({ refresh: payload?.refresh === true })
+        const refresh = payload?.refresh === true
+        if (refresh) {
+          for (const listener of [...shellRefreshListeners]) {
+            try { listener() } catch (error) {
+              ctx.logger?.warn?.(`dsh-slim: shell refresh listener failed: ${String(error)}`)
+            }
+          }
+        }
+        const gitBash = await shellDetector.detectInfo({ refresh })
         return {
           ok: true,
           value: {

@@ -335,6 +335,28 @@ test('renderBashResult, parseExitStatus, and terminal card presentation match na
   })
   assert.deepEqual(parseExitStatus('ok'), { body: 'ok', exitCode: 0 })
   assert.deepEqual(parseExitStatus('out\n[killed by signal: SIGTERM]'), { body: 'out', signal: 'SIGTERM' })
+  // Aborted commands render exitCode null; it must round-trip as null, never exit 0.
+  const abortedRendered = renderBashResult({
+    exitCode: null,
+    signal: null,
+    timedOut: false,
+    timeoutMs: 1000,
+    stdout: { text: 'partial\n', truncated: false },
+    stderr: { text: '', truncated: false },
+  })
+  assert.equal(abortedRendered, 'partial\n[exit code: null]')
+  assert.deepEqual(parseExitStatus(abortedRendered), { body: 'partial', exitCode: null })
+  assert.deepEqual(parseExitStatus('[exit code: null]'), { body: '', exitCode: null })
+  assert.deepEqual(parseExitStatus('partial\n[exit code: null]\n'), { body: 'partial', exitCode: null })
+  assert.deepEqual(parseExitStatus('out\n[exit code: -9]'), { body: 'out', exitCode: -9 })
+  assert.equal(renderBashResult({
+    exitCode: undefined,
+    signal: null,
+    timedOut: false,
+    timeoutMs: 1000,
+    stdout: { text: 'partial', truncated: false },
+    stderr: { text: '', truncated: false },
+  }), 'partial\n[exit code: null]')
 
   const mgr = createGitBashManager({ get: () => undefined }, { platform: 'win32', jobs: {} })
   const tool = mgr.registry.get('bash')
@@ -344,6 +366,9 @@ test('renderBashResult, parseExitStatus, and terminal card presentation match na
   assert.equal(tool.presentCall({ command: 'sleep 10', run_in_background: true }).card, 'generic')
   assert.deepEqual(tool.presentResult({ command: 'ls' }, { content: [{ type: 'text', text: 'a\n[exit code: 3]' }], isError: false }), {
     card: 'terminal', output: 'a', exitCode: 3,
+  })
+  assert.deepEqual(tool.presentResult({ command: 'ls' }, { content: [{ type: 'text', text: 'a\n[exit code: null]' }], isError: false }), {
+    card: 'terminal', output: 'a', exitCode: null,
   })
   assert.equal(tool.presentResult({ command: 'sleep 10', run_in_background: true }, { content: [{ type: 'text', text: 'started background job bash-1' }], isError: false }).card, 'generic')
 })
@@ -609,7 +634,7 @@ test('detectGitBash and detectGitBashAsync stop registry lookup early on valid b
   await ctx.fiber.dispose()
 })
 
-test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashManager retries negative detection', () => {
+test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashManager caches positive/negative detection with TTL', () => {
   assert.equal(resolveWorkdir('/c', 'G:\\base', undefined, 'win32'), 'C:\\')
   assert.equal(resolveWorkdir('/c/', 'G:\\base', undefined, 'win32'), 'C:\\')
   assert.equal(resolveWorkdir('/g/DSH 插件开发/dsh-slim', 'G:\\base', undefined, 'win32'), 'G:\\DSH 插件开发\\dsh-slim')
@@ -629,6 +654,7 @@ test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashM
 
   let detectCalls = 0
   let available = false
+  let nowMs = 1_000_000
   const agent = {
     id: 'agent-retry',
     session: { id: 'sess-retry' },
@@ -638,6 +664,7 @@ test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashM
     platform: 'win32',
     isEnabled: () => true,
     resolveSandboxMode: () => 'danger-full-access',
+    now: () => nowMs,
     detect: () => {
       detectCalls += 1
       return available
@@ -648,16 +675,74 @@ test('resolveWorkdir converts Git Bash drive paths on Windows and createGitBashM
 
   assert.equal(mgr.syncAgent(agent), false)
   assert.equal(detectCalls, 1)
-  // Still missing -> re-probes rather than sticking on cached negative result
+  // Still missing -> negative result is cached for its TTL, no re-probe storms
+  assert.equal(mgr.syncAgent(agent), false)
+  assert.equal(detectCalls, 1)
+  // After the negative TTL expires the next sync re-probes
+  nowMs += 20_001
   assert.equal(mgr.syncAgent(agent), false)
   assert.equal(detectCalls, 2)
-  // User installs Git -> next sync detects it and caches positive result
+  // User installs Git -> an explicit refresh bypasses the fresh negative TTL
   available = true
+  assert.equal(mgr.getBashInfo({ refresh: true }).available, true)
+  assert.equal(detectCalls, 3)
+  // The refreshed positive result is cached
   assert.equal(mgr.syncAgent(agent), true)
   assert.equal(detectCalls, 3)
+  // Positive result is cached well beyond the negative TTL
+  nowMs += 60_000
   assert.equal(mgr.syncAgent(agent), true)
   assert.equal(detectCalls, 3)
+  // After the positive TTL expires the next sync re-probes
+  nowMs += 540_001
+  assert.equal(mgr.syncAgent(agent), true)
+  assert.equal(detectCalls, 4)
+  // Explicit refresh and invalidation both force a re-probe
+  assert.equal(mgr.getBashInfo({ refresh: true }).available, true)
+  assert.equal(detectCalls, 5)
+  mgr.invalidateBashInfo()
+  assert.equal(mgr.getBashInfo().available, true)
+  assert.equal(detectCalls, 6)
   mgr.releaseAgent(agent)
+})
+
+test('createGitBashManager invalidates cached Git Bash info when spawning fails with ENOENT', async () => {
+  let detectCalls = 0
+  const agent = {
+    id: 'agent-enoent',
+    session: { id: 'sess-enoent' },
+    ctx: { tools: { restrict: () => () => {} } },
+  }
+  const enoent = Object.assign(new Error('spawn D:\\Git\\bin\\bash.exe ENOENT'), { code: 'ENOENT' })
+  const ctx = {
+    get(name) {
+      if (name === 'subprocess') return { spawn() { throw enoent } }
+      return undefined
+    },
+  }
+  const mgr = createGitBashManager(ctx, {
+    platform: 'win32',
+    jobs: undefined,
+    isEnabled: () => true,
+    resolveSandboxMode: () => 'danger-full-access',
+    detect: () => {
+      detectCalls += 1
+      return { available: true, path: 'D:\\Git\\bin\\bash.exe', kind: 'bin', rootDir: 'D:\\Git', reason: 'detected' }
+    },
+  })
+  const tool = mgr.registry.get('bash')
+  await assert.rejects(
+    () => tool.execute(
+      { command: 'echo hi', description: 'Probe exit' },
+      { agent, signal: new AbortController().signal, callId: 'c-enoent', rootCallId: 'c-enoent' },
+    ),
+    /ENOENT/,
+  )
+  assert.equal(detectCalls, 1, 'first execute used the freshly probed result')
+  // The ENOENT spawn failure invalidated the cache, so the next probe re-detects.
+  assert.equal(mgr.getBashInfo().available, true)
+  assert.equal(detectCalls, 2)
+  mgr.dispose()
 })
 
 test('Git Bash job cancel kills winpid tree before abort/terminate, skips settled or invalid pid, preserves BASH_ENV, and cleans up temp files', async (t) => {
@@ -1391,4 +1476,85 @@ test('PID file key=value format never shifts msysPid into winpid when winpid is 
     assert.equal(restoreAttempts, 2)
     mgr.dispose()
   }
+})
+
+test('directed #12: getShellInfo refresh notifies onShellRefresh listeners, isolates errors, and unsubscribes cleanly', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-shell-refresh-')
+  const { Context } = await loadPackage('cordis')
+  const ctx = new Context()
+  let rpcHandler = null
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('connection', {
+    rpc: {
+      handle(channel, handler) {
+        if (channel === '/dsh-slim') rpcHandler = handler
+      },
+    },
+  })
+  ctx.provide('webServer', {})
+  await ctx.plugin(statusPlugin, {
+    shellDetector: createGitBashDetector({
+      platform: 'win32',
+      env: {},
+      execFile: () => { throw new Error('missing') },
+      isFile: () => false,
+    }),
+  })
+  const settings = ctx.get('slimSettings')
+  let called = 0
+  let unsubCalled = 0
+  const unsub1 = settings.onShellRefresh(() => { throw new Error('boom') })
+  const unsub2 = settings.onShellRefresh(() => { called += 1 })
+  const unsub3 = settings.onShellRefresh(() => { unsubCalled += 1 })
+  unsub3()
+
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const signal = new AbortController().signal
+  const normal = await rpcHandler('getShellInfo', {}, signal, ownerPeer)
+  assert.equal(normal.ok, true)
+  assert.equal(called, 0, 'non-refresh getShellInfo must not invalidate runtime cache')
+
+  const refreshed = await rpcHandler('getShellInfo', { refresh: true }, signal, ownerPeer)
+  assert.equal(refreshed.ok, true)
+  assert.equal(called, 1, 'refresh: true must notify active listeners even if another listener throws')
+  assert.equal(unsubCalled, 0, 'unsubscribed listener must not be called')
+
+  unsub1()
+  unsub2()
+  await rpcHandler('getShellInfo', { refresh: true }, signal, ownerPeer)
+  assert.equal(called, 1, 'listener must stop firing after unsubscribe')
+
+  await ctx.fiber.dispose()
+})
+
+test('directed #12: runtime plugin subscribes to slimSettings.onShellRefresh and unsubscribes on dispose', async (t) => {
+  if (process.platform !== 'win32') return
+  const { apply: applyRuntime } = await import('../src/index.js')
+  const { Context } = await loadPackage('cordis')
+  const dir = tempDir(t, 'dsh-slim-shell-refresh-runtime-')
+  const ctx = new Context()
+  const listeners = new Set()
+  const settingsStub = {
+    subscribe: () => () => {},
+    onShellRefresh: (fn) => {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    get: () => ({ useGitBashInFullAccess: false }),
+    captureSession: () => 0,
+  }
+  ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  ctx.provide('llm', { stream: async function * () {}, resolveModelInfo: async () => undefined })
+  ctx.provide('tools', { register: () => () => {}, include: () => () => {} })
+  ctx.provide('systemPrompt', { section: () => () => {} })
+  ctx.provide('slimSettings', settingsStub)
+
+  const fiber = ctx.plugin(applyRuntime, { storageDir: dir })
+  await fiber
+  assert.equal(listeners.size, 1, 'runtime must subscribe to onShellRefresh')
+  // Invoking the registered invalidator must not throw.
+  for (const fn of listeners) fn()
+
+  await fiber.dispose()
+  assert.equal(listeners.size, 0, 'disposing runtime must remove its onShellRefresh listener')
 })

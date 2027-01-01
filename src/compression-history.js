@@ -92,6 +92,20 @@ function optionalInteger(value, minimum = 0) {
   return Number.isSafeInteger(value) && value >= minimum ? value : null
 }
 
+// Usage totals on a record are the sum of every trigger for that group.
+// Callers that report only the current attempt's consumption mark the
+// details with `accumulateUsage: true`; the recorder then adds the delta to
+// whatever earlier triggers already stored instead of replacing it. Callers
+// without the flag keep the legacy replace semantics.
+function accumulatedUsageField(existing, details, field) {
+  const incoming = optionalInteger(details[field])
+  if (details.accumulateUsage === true) {
+    if (incoming === null) return existing[field] ?? null
+    return (existing[field] ?? 0) + incoming
+  }
+  return incoming
+}
+
 function optionalTime(value) {
   return Number.isFinite(value) && value > 0 ? value : null
 }
@@ -473,9 +487,10 @@ function currentRevision(memory, compaction, compactions = [], memoryRow = null)
  * persisted metadata index.
  */
 export class SlimHistoryService {
-  constructor(directory, getDigests = () => undefined, getTranscript = () => undefined) {
+  constructor(directory, getDigests = () => undefined, getTranscript = () => undefined, getRoute = () => undefined) {
     this.getDigests = getDigests
     this.getTranscript = getTranscript
+    this.getRoute = getRoute
     this.live = new Map()
     this.dismissedNotices = new Map()
     this.setDirectory(directory)
@@ -500,13 +515,18 @@ export class SlimHistoryService {
     const provider = this.live.get(sessionId)
     if (provider) {
       const snapshot = provider.snapshot()
+      const hasLiveRoute = snapshot !== null && typeof snapshot === 'object'
+        && Object.prototype.hasOwnProperty.call(snapshot, 'route')
       return {
         history: snapshot.history,
         memory: snapshot.memory ?? null,
         compaction: snapshot.compaction ?? null,
         compactions: Array.isArray(snapshot.compactions) ? snapshot.compactions : [],
+        retry: snapshot.retry ?? null,
         live: true,
         transcript: snapshot.transcript ?? null,
+        hasLiveRoute,
+        liveRoute: hasLiveRoute ? (snapshot.route ?? null) : undefined,
       }
     }
     const digests = this.getDigests(sessionId)
@@ -563,7 +583,11 @@ export class SlimHistoryService {
       && (m?.coversThroughSeq ?? -1) > fullAnchor
       ? { ...m, summary: collapseDuplicatedSummary(m.summary) }
       : null
-    return { history, memory, compaction, compactions, live: false, transcript }
+    return {
+      history, memory, compaction, compactions,
+      retry: rawState?.compression?.retry ?? null,
+      live: false, transcript,
+    }
   }
 
   overview(sessionId) {
@@ -792,7 +816,10 @@ export class SlimHistoryService {
   }
 
   failureNotice(sessionId) {
-    const { history, memory, compaction, compactions, transcript: readTranscript } = this._read(sessionId)
+    const {
+      history, memory, compaction, compactions, transcript: readTranscript, retry,
+      live, hasLiveRoute, liveRoute,
+    } = this._read(sessionId)
     const transcript = readTranscript ?? this.getTranscript?.(sessionId) ?? null
     const closedRounds = transcript?.closedRounds
     let fullAnchor = compaction?.coversThroughSeq ?? -1
@@ -835,10 +862,37 @@ export class SlimHistoryService {
       return fallbackUncovered(r)
     })
     if (!failed) return null
-    const id = `${failed.seq}:${failed.historyDigest ?? ''}:${failed.errorCode ?? 'COMPRESSION_FAILED'}`
+    // Paused: the failed unit's bounded retries are exhausted on the current
+    // route/digest, so later turns no longer re-queue it. The failed record
+    // only survived the filters above when its digest still matches current
+    // history and the unit still has uncovered rounds, so equality with the
+    // retry digest proves the retry still describes this exact material.
+    // A resolved route that differs from the retry's route lifts the pause:
+    // the notice disappears entirely instead of falling back to the ordinary
+    // failure id (which may never have been dismissed and would reappear).
+    let paused = retry?.exhausted === true
+      && retry.targetSeq === failed.seq
+      && typeof retry.historyDigest === 'string'
+      && retry.historyDigest === failed.historyDigest
+    if (paused) {
+      let route
+      if (live && hasLiveRoute) {
+        route = liveRoute
+      } else {
+        try { route = this.getRoute?.(sessionId) } catch { route = undefined }
+      }
+      if (route && typeof retry.provider === 'string' && typeof retry.model === 'string'
+        && (route.provider !== retry.provider || route.model !== retry.model)) {
+        return null
+      }
+    }
+    const baseId = `${failed.seq}:${failed.historyDigest ?? ''}:${failed.errorCode ?? 'COMPRESSION_FAILED'}`
+    const id = paused ? `${baseId}:paused:${retry.provider ?? ''}:${retry.model ?? ''}` : baseId
     if (this.dismissedNotices.get(sessionId)?.has(id)) return null
     return {
       id,
+      paused,
+      exhausted: paused,
       turn: failed.turn,
       seq: failed.seq,
       startTurn: failed.startTurn ?? failed.turn,
@@ -936,8 +990,10 @@ export class CompressionHistoryRecorder {
     }
     const validMemory = matchesDigest(digests, memory?.coversThroughSeq, memory?.historyDigest)
       && (memory?.coversThroughSeq ?? -1) > fullAnchor ? memory : null
+    let retry = null
+    try { retry = this.getRetry?.() ?? null } catch { retry = null }
     return {
-      history: this.history, memory: validMemory, compaction: validCompaction, compactions,
+      history: this.history, memory: validMemory, compaction: validCompaction, compactions, retry,
       transcript: this.getTranscript?.() ?? null,
     }
   }
@@ -1304,12 +1360,12 @@ export class CompressionHistoryRecorder {
           reasoningEffort: details.reasoningEffort !== undefined
             ? optionalReasoningEffort(details.reasoningEffort)
             : (existing.status === 'success' ? null : (existing.reasoningEffort ?? null)),
-          totalInputChars: optionalInteger(details.totalInputChars, 1) ?? (existing.status === 'success' ? null : (existing.totalInputChars ?? null)),
-          totalOutputChars: optionalInteger(details.totalOutputChars, 1) ?? (existing.status === 'success' ? null : (existing.totalOutputChars ?? null)),
-          inputTokens: optionalInteger(details.inputTokens) ?? (existing.status === 'success' ? null : (existing.inputTokens ?? null)),
-          outputTokens: optionalInteger(details.outputTokens) ?? (existing.status === 'success' ? null : (existing.outputTokens ?? null)),
-          cacheReadTokens: optionalInteger(details.cacheReadTokens) ?? (existing.status === 'success' ? null : (existing.cacheReadTokens ?? null)),
-          cacheWriteTokens: optionalInteger(details.cacheWriteTokens) ?? (existing.status === 'success' ? null : (existing.cacheWriteTokens ?? null)),
+          totalInputChars: optionalInteger(details.totalInputChars, 1) ?? (existing.totalInputChars ?? null),
+          totalOutputChars: optionalInteger(details.totalOutputChars, 1) ?? (existing.totalOutputChars ?? null),
+          inputTokens: optionalInteger(details.inputTokens) ?? (existing.inputTokens ?? null),
+          outputTokens: optionalInteger(details.outputTokens) ?? (existing.outputTokens ?? null),
+          cacheReadTokens: optionalInteger(details.cacheReadTokens) ?? (existing.cacheReadTokens ?? null),
+          cacheWriteTokens: optionalInteger(details.cacheWriteTokens) ?? (existing.cacheWriteTokens ?? null),
           outputChars: existing.status === 'success' ? null : existing.outputChars,
           memoryChars: existing.status === 'success' ? null : existing.memoryChars,
           coversThroughTurn: existing.status === 'success' ? null : existing.coversThroughTurn,
@@ -1349,7 +1405,13 @@ export class CompressionHistoryRecorder {
     if (!existing) return
     const errorCode = failureCodeOf(error)
     const errorMessage = failureMessageOf(error)
-    if (existing.status === 'failed' && existing.errorCode === errorCode && existing.errorMessage === errorMessage) return
+    // A repeated identical failure is normally a no-op rewrite, but a caller
+    // reporting fresh consumption (accumulateUsage delta) must still have
+    // that consumption added to the record.
+    const hasUsageDelta = details.accumulateUsage === true && [
+      'totalInputChars', 'totalOutputChars', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens',
+    ].some(field => (optionalInteger(details[field]) ?? 0) > 0)
+    if (!hasUsageDelta && existing.status === 'failed' && existing.errorCode === errorCode && existing.errorMessage === errorMessage) return
     const revision = this.history.revision + 1
     const durationMs = existing.durationMs
       + (existing.activeStartedAt ? Math.max(0, now - existing.activeStartedAt) : 0)
@@ -1360,12 +1422,12 @@ export class CompressionHistoryRecorder {
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
       ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
-      ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
-      ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
-      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
-      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
-      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
-      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
+      ...(details.totalInputChars !== undefined ? { totalInputChars: accumulatedUsageField(existing, details, 'totalInputChars') } : {}),
+      ...(details.totalOutputChars !== undefined ? { totalOutputChars: accumulatedUsageField(existing, details, 'totalOutputChars') } : {}),
+      ...(details.inputTokens !== undefined ? { inputTokens: accumulatedUsageField(existing, details, 'inputTokens') } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: accumulatedUsageField(existing, details, 'outputTokens') } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: accumulatedUsageField(existing, details, 'cacheReadTokens') } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: accumulatedUsageField(existing, details, 'cacheWriteTokens') } : {}),
       errorCode, errorMessage, ...(final ? { previousFailure: null } : {}), revision,
     }
     this._write([
@@ -1410,12 +1472,12 @@ export class CompressionHistoryRecorder {
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
       ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
-      ...(details.totalInputChars !== undefined ? { totalInputChars: optionalInteger(details.totalInputChars) } : {}),
-      ...(details.totalOutputChars !== undefined ? { totalOutputChars: optionalInteger(details.totalOutputChars) } : {}),
-      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
-      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
-      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
-      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
+      ...(details.totalInputChars !== undefined ? { totalInputChars: accumulatedUsageField(existing, details, 'totalInputChars') } : {}),
+      ...(details.totalOutputChars !== undefined ? { totalOutputChars: accumulatedUsageField(existing, details, 'totalOutputChars') } : {}),
+      ...(details.inputTokens !== undefined ? { inputTokens: accumulatedUsageField(existing, details, 'inputTokens') } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: accumulatedUsageField(existing, details, 'outputTokens') } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: accumulatedUsageField(existing, details, 'cacheReadTokens') } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: accumulatedUsageField(existing, details, 'cacheWriteTokens') } : {}),
       previousFailure: null,
       revision,
     }
@@ -1499,10 +1561,12 @@ export class CompressionHistoryRecorder {
       errorMessage: optionalText(message) ?? '压缩已取消', revision,
       // Preserve tokens already billed by a cancelled attempt when the
       // caller observed them; otherwise keep whatever the record had.
-      ...(details.inputTokens !== undefined ? { inputTokens: optionalInteger(details.inputTokens) } : {}),
-      ...(details.outputTokens !== undefined ? { outputTokens: optionalInteger(details.outputTokens) } : {}),
-      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: optionalInteger(details.cacheReadTokens) } : {}),
-      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: optionalInteger(details.cacheWriteTokens) } : {}),
+      ...(details.totalInputChars !== undefined ? { totalInputChars: accumulatedUsageField(existing, details, 'totalInputChars') } : {}),
+      ...(details.totalOutputChars !== undefined ? { totalOutputChars: accumulatedUsageField(existing, details, 'totalOutputChars') } : {}),
+      ...(details.inputTokens !== undefined ? { inputTokens: accumulatedUsageField(existing, details, 'inputTokens') } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: accumulatedUsageField(existing, details, 'outputTokens') } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: accumulatedUsageField(existing, details, 'cacheReadTokens') } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: accumulatedUsageField(existing, details, 'cacheWriteTokens') } : {}),
     }
     this._write([
       ...this.history.records.filter(item => !(item.seq === seq && recordKindOf(item.kind) === normalizedKind && !item.recordId)),

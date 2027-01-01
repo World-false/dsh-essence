@@ -23,6 +23,7 @@ import {
   registerNativeSource,
 } from '../src/effective.js'
 import {
+  abortCompression,
   cancelCompactionPreview,
   discardCompactionPreview,
   enqueueTurnCompression,
@@ -38,14 +39,14 @@ import {
 } from '../src/compression-history.js'
 import { makeController, normalizeState } from '../src/controller.js'
 import { statusHint } from '../src/describe.js'
-import { finalAssistantEvent, priorReplyEvents } from '../src/events.js'
+import { buildOperations, finalAssistantEvent, priorReplyEvents } from '../src/events.js'
 import { estimateMessagesTokens, promptBudgetForRoute, reducePromptPressure } from '../src/guard.js'
 import { apply as applySlimRuntime, normalizeConfig } from '../src/index.js'
 import { apply as applyStatus } from '../src/status.js'
 import { SlimSettingsStore } from '../src/settings.js'
 import { resolveStorageDir } from '../src/storage-dir.js'
 import { computeRangeDigest, effectiveDigests, emptyState, renameAtomicSync, SlimStore } from '../src/store.js'
-import { createHost, tempDir, toolCallChunks } from './helpers/host.mjs'
+import { createHost, loadPackage, tempDir, toolCallChunks } from './helpers/host.mjs'
 
 function makeSession(events, { id = 's-bugfix' } = {}) {
   const bySeq = new Map(events.map(e => [e.seq, e]))
@@ -1002,7 +1003,10 @@ test('issue #2 (e2e delay=0): preview cancel and direct /compact cancel restore 
     },
   })
 
-  // Seed exhausted retry state & failed history record for turn 1.
+  // Failed history record for turn 1. The exhausted retry state is seeded
+  // below while the probe is in flight (as a just-exhausted run persists it):
+  // seeding it before the turn enqueue would now correctly pause auto
+  // compression, so no probe would start at all.
   const retry = {
     targetTurn: 1,
     targetSeq: r1.endSeq,
@@ -1012,8 +1016,6 @@ test('issue #2 (e2e delay=0): preview cancel and direct /compact cancel restore 
     provider: 'fake',
     model: 'fake-1',
   }
-  await ctl.mutate(cur => ({ ...cur, compression: { last: null, retry } }))
-  assert.equal(ctl.state.compression?.retry?.exhausted, true)
   ctl.history = new CompressionHistoryRecorder(
     hStore, 's-exhausted-e2e', { warn() {} },
     () => ctl.refresh().memory,
@@ -1034,6 +1036,8 @@ test('issue #2 (e2e delay=0): preview cancel and direct /compact cancel restore 
   assert.equal(ctl.worker.current?.targetSeq, r2.endSeq)
   assert.equal(ctl.worker.input?.targetSeq, r1.endSeq)
   assert.equal(ctl.history.snapshot().history.records.find(r => r.seq === r1.endSeq)?.status, 'compressing')
+  await ctl.mutate(cur => ({ ...cur, compression: { last: null, retry } }))
+  assert.equal(ctl.state.compression?.retry?.exhausted, true)
 
   // Start preview -> interrupts r1 in-flight retry -> cancel & discard preview without committing.
   const ruler = inspectCompactionRuler(ctl)
@@ -1053,12 +1057,13 @@ test('issue #2 (e2e delay=0): preview cancel and direct /compact cancel restore 
   const noticeAfterPreview = svc.failureNotice('s-exhausted-e2e')
   assert.ok(noticeAfterPreview, 'failureNotice must remain visible after preview cancel')
   assert.equal(noticeAfterPreview.errorCode, 'RATE_LIMIT')
+  assert.equal(noticeAfterPreview.paused, true, 'exhausted turn 1 must be reported as paused')
 
-  // 2) Direct /compact cancelled by user also must restore turn 1 failed status and notice (without restarting auto worker).
-  retryStarted = new Promise(resolve => { retryStartedResolve = resolve })
-  enqueueTurnCompression(ctl, 2, r2.endSeq)
-  await retryStarted
-  assert.equal(autoCalls, 2)
+  // 2) Turn 2 completion no longer re-queues the exhausted turn-1 unit, and a
+  // direct /compact cancelled by the user must keep the failed status and
+  // notice without restarting auto compression.
+  assert.equal(enqueueTurnCompression(ctl, 2, r2.endSeq), null)
+  assert.equal(autoCalls, 1)
   const ac = new AbortController()
   const activePromise = runActiveCompaction(ctl, ac.signal)
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -1066,7 +1071,7 @@ test('issue #2 (e2e delay=0): preview cancel and direct /compact cancel restore 
   await assert.rejects(() => activePromise, /cancel|abort/i)
   await ctl.history.chain
 
-  assert.equal(autoCalls, 2, 'user-cancelled direct /compact must not restart auto compression')
+  assert.equal(autoCalls, 1, 'user-cancelled direct /compact must not restart auto compression')
   const recAfterDirect = ctl.history.snapshot().history.records.find(r => r.seq === r1.endSeq)
   assert.equal(recAfterDirect?.status, 'failed', 'turn 1 must return to failed after direct /compact cancel')
   assert.equal(recAfterDirect?.errorCode, 'RATE_LIMIT')
@@ -1125,9 +1130,155 @@ test('issue #7: slimHistory respects custom programToolName set by runtime', () 
   })
   const history = provided.get('slimHistory')
   assert.equal(typeof history.setProgramToolName, 'function')
+  assert.equal(typeof history.getProgramToolName, 'function')
+  // Dual presets share one history service: the standard preset registering
+  // the default name under its own source must not clobber the PTC preset's
+  // custom name.
+  history.setProgramToolName('custom_exec', undefined, 'slim')
+  history.setProgramToolName('run_code', undefined, 'slim-standard')
+  assert.equal(history.getProgramToolName('s-ptn'), 'custom_exec')
+  // The same source switching back to the default name is honored (#13).
+  history.setProgramToolName('run_code', undefined, 'slim')
+  assert.equal(history.getProgramToolName('s-ptn'), 'run_code')
+  // Unloading the custom-name source falls back to the default name.
+  history.setProgramToolName('custom_exec', undefined, 'slim')
+  assert.equal(history.getProgramToolName('s-ptn'), 'custom_exec')
+  history.clearProgramToolName('slim')
+  assert.equal(history.getProgramToolName('s-ptn'), 'run_code')
+  // Legacy no-source registrations behave as a single source.
   history.setProgramToolName('custom_exec')
-  history.setProgramToolName('run_code') // default preset must not clobber explicit custom name
+  assert.equal(history.getProgramToolName('s-ptn'), 'custom_exec')
+  history.setProgramToolName('run_code')
+  assert.equal(history.getProgramToolName('s-ptn'), 'run_code')
+  // A per-session name still wins over the global default.
+  history.setProgramToolName('custom_exec', undefined, 'slim')
+  history.setProgramToolName('run_code', 's-ptn')
+  assert.equal(history.getProgramToolName('s-ptn'), 'run_code')
+  assert.equal(history.getProgramToolName('other-session'), 'custom_exec')
   assert.ok(history.getDigests('s-ptn') instanceof Map)
+})
+
+test('issue #13: dual presets keep a custom programToolName; same source can return to run_code and unload falls back', t => {
+  const dir = tempDir(t, 'dsh-slim-tool-name-')
+  const provided = new Map()
+  const effects = []
+  const ctx = {
+    provide(key, value) { provided.set(key, value) },
+    on() {},
+    inject() {},
+    effect(fn, label) {
+      const dispose = fn()
+      if (typeof dispose === 'function') effects.push({ label, dispose })
+      return dispose
+    },
+    get(key) {
+      if (key === 'slimHistory') return provided.get('slimHistory')
+      if (key === 'dshHomePath') return (...parts) => join(dir, ...parts)
+      return undefined
+    },
+    logger: { warn() {}, info() {} },
+    llm: { resolveModelInfo: async () => ({}), stream() {} },
+    tools: { register() {} },
+    systemPrompt: { section() {} },
+  }
+  applyStatus(ctx)
+  const history = provided.get('slimHistory')
+  const mount = (presetId, mode, programToolName) => applySlimRuntime({
+    logger: ctx.logger,
+    llm: ctx.llm,
+    tools: ctx.tools,
+    systemPrompt: ctx.systemPrompt,
+    provide: ctx.provide,
+    inject: ctx.inject,
+    on: ctx.on,
+    effect: ctx.effect,
+    get: ctx.get,
+  }, { presetId, mode, programToolName, storageDir: dir })
+
+  mount('slim', 'ptc', 'custom_exec')
+  mount('slim-standard', 'standard', 'run_code')
+  assert.equal(history.getProgramToolName('any-session'), 'custom_exec',
+    'the standard preset default must not clobber the PTC preset custom name')
+  // The same preset switching back to run_code is honored.
+  history.setProgramToolName('run_code', undefined, 'slim')
+  assert.equal(history.getProgramToolName('any-session'), 'run_code')
+  // Back to custom, then unload that preset: no active custom name remains.
+  history.setProgramToolName('custom_exec', undefined, 'slim')
+  assert.equal(history.getProgramToolName('any-session'), 'custom_exec')
+  const slimProgramDispose = effects.filter(item => item.label === 'dsh-slim.program-tool-name')[0].dispose
+  slimProgramDispose()
+  assert.equal(history.getProgramToolName('any-session'), 'run_code')
+  // Re-mounting the preset with run_code also yields the default name.
+  mount('slim', 'ptc', 'run_code')
+  assert.equal(history.getProgramToolName('any-session'), 'run_code')
+})
+
+test('issue #20: active compaction failure then retry accumulates chars and all token buckets', async t => {
+  const dir = tempDir(t, 'dsh-slim-usage-active-')
+  const session = makeSimpleSession([{ turn: 1, user: 'AQ', assistant: 'AA' }], 'sess-active-20')
+  const view = captureEffective(session, 'run_code')
+  const digests = effectiveDigests(view)
+  const hStore = new SlimHistoryStore(dir)
+  const summary = '## Active Summary\nKEPT'
+  let call = 0
+  const { ctl } = makeTestCtl(session, dir, {
+    ctx: {
+      llm: {
+        async resolveModelInfo() { return { context: { contextWindow: 128000 }, defaultMaxTokens: 4096 } },
+        async *stream() {
+          call += 1
+          if (call === 1) {
+            yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 5 } }
+            yield { type: 'finish', reason: { kind: 'error', failure: { code: 'NETWORK', message: 'active attempt failed' } } }
+            return
+          }
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          yield { type: 'text-delta', index: 0, text: summary }
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: summary } }
+          yield { type: 'usage', usage: { inputTokens: 200, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 7 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      },
+      get() { return undefined },
+    },
+  })
+  ctl.history = new CompressionHistoryRecorder(
+    hStore, session.id, { warn() {} },
+    () => ctl.state.memory, () => ctl.digests(), () => ctl.state.compaction,
+    () => ctl.state.compactions ?? [], () => ctl.view().transcript,
+  )
+  // Keep post-active auto catch-up inside its backoff window so this test
+  // observes only the two active-compaction attempts.
+  ctl.worker.lastFailureAt = Date.now()
+
+  await assert.rejects(() => runActiveCompaction(ctl), /active attempt failed/)
+  await ctl.history.chain
+  const failed = ctl.history.history.records.find(r => r.kind === 'active')
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.inputTokens, 100)
+  assert.equal(failed.totalInputChars, failed.inputChars)
+  const firstInputChars = failed.totalInputChars
+
+  await runActiveCompaction(ctl)
+  await ctl.history.chain
+  const record = ctl.history.history.records.find(r => r.kind === 'active' && r.status === 'success')
+  assert.ok(record?.recordId?.startsWith('seg:'))
+  assert.equal(record.inputTokens, 300)
+  assert.equal(record.outputTokens, 30)
+  assert.equal(record.cacheReadTokens, 50)
+  assert.equal(record.cacheWriteTokens, 12)
+  assert.equal(record.totalInputChars, firstInputChars + record.inputChars,
+    'the retry adds its input chars onto the failed attempt instead of replacing them')
+  assert.equal(record.totalOutputChars, summary.length)
+
+  const service = new SlimHistoryService(dir, () => digests, () => view.transcript)
+  const usage = service.compressionUsage(session.id)
+  assert.equal(usage.uncachedInputTokens, 300)
+  assert.equal(usage.outputTokens, 30)
+  assert.equal(usage.cacheReadTokens, 50)
+  assert.equal(usage.cacheWriteTokens, 12)
+  assert.equal(usage.totalTokens, 392)
+  ctl.history.dispose()
 })
 
 // ---------------------------------------------------------------------------
@@ -1174,6 +1325,18 @@ test('issue #11: statusHint handles hiddenResult and signal/timeout markers; mem
     name: 'bash',
     isError: false,
     resultEvent: { kind: 'direct', data: { message: { content: [{ type: 'text', text: 'Command timed out after 30s' }] } } },
+    kind: 'direct',
+  }), '（已超时）')
+  assert.equal(statusHint({
+    name: 'bash',
+    isError: false,
+    resultEvent: { kind: 'direct', data: { message: { content: [{ type: 'text', text: 'partial\n[exit code: null]' }] } } },
+    kind: 'direct',
+  }), '（已中止，退出码未知）')
+  assert.equal(statusHint({
+    name: 'bash',
+    isError: false,
+    resultEvent: { kind: 'direct', data: { message: { content: [{ type: 'text', text: '[timed out after 1000ms]\n[exit code: null]' }] } } },
     kind: 'direct',
   }), '（已超时）')
 
@@ -1516,4 +1679,341 @@ test('session/event guards malformed events and missing surface; background work
   await firstRun.catch(() => {})
   await new Promise(resolve => setTimeout(resolve, 60))
   assert.equal(unhandled.length, 0, `recursive startWorker rejection leaked: ${unhandled.map(String).join('; ')}`)
+})
+
+// ---------------------------------------------------------------------------
+// Exhausted oldest unit pauses turn-triggered auto compression
+// ---------------------------------------------------------------------------
+function exhaustedRetryFor(digests, round) {
+  return {
+    targetTurn: round.turn,
+    targetSeq: round.endSeq,
+    historyDigest: digests.get(round.endSeq),
+    plan: { level: 6, maxTokens: null, chunkBudget: null, omitHistory: false },
+    exhausted: true,
+    provider: 'fake',
+    model: 'fake-1',
+  }
+}
+
+function hangingStreamCtl(session, dir, overrides, onCall) {
+  return makeTestCtl(session, dir, {
+    ...overrides,
+    config: { compressionRetries: 0, compressionRetryDelayMs: 0, catchupBackoffMs: 0, ...(overrides.config ?? {}) },
+    ctx: {
+      llm: {
+        async resolveModelInfo() { return { context: { contextWindow: 128000 }, defaultMaxTokens: 4096 } },
+        async *stream(req) {
+          onCall()
+          await new Promise((_, reject) => {
+            const fail = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+            if (req.signal?.aborted) fail()
+            else req.signal?.addEventListener('abort', fail, { once: true })
+          })
+        },
+      },
+      get() { return undefined },
+    },
+  })
+}
+
+test('exhausted oldest unit pauses turn-triggered compression at delay 0; route switch resumes from the oldest unit', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-delay0-')
+  const session = makeSimpleSession([
+    { turn: 1, user: 'P0-Q1', assistant: 'P0-A1' },
+    { turn: 2, user: 'P0-Q2', assistant: 'P0-A2' },
+    { turn: 3, user: 'P0-Q3', assistant: 'P0-A3' },
+  ], 's-paused-d0')
+  let calls = 0
+  let startedResolve
+  const started = new Promise(resolve => { startedResolve = resolve })
+  const { ctl } = hangingStreamCtl(session, dir, { compressionDelayTurns: 0 }, () => { calls += 1; startedResolve() })
+  const view = captureEffective(session, 'run_code')
+  const [r1, r2, r3] = view.transcript.closedRounds
+  const digests = effectiveDigests(view.transcript)
+  await ctl.mutate(cur => ({ ...cur, compression: { last: null, retry: exhaustedRetryFor(digests, r1) } }))
+  assert.equal(ctl.state.compression?.retry?.exhausted, true)
+
+  assert.equal(enqueueTurnCompression(ctl, 2, r2.endSeq), null)
+  assert.equal(enqueueTurnCompression(ctl, 3, r3.endSeq), null)
+  assert.equal(ctl.worker.queue.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(calls, 0, 'later normal turns must not burn model requests on the exhausted unit')
+
+  ctl.config.summarizationProvider = 'fake'
+  ctl.config.summarizationModel = 'fake-2'
+  const pending = enqueueTurnCompression(ctl, 3, r3.endSeq)
+  assert.ok(pending && typeof pending.then === 'function', 'route switch must lift the pause')
+  await started
+  assert.equal(calls, 1)
+  assert.equal(ctl.worker.input?.targetSeq, r1.endSeq, 'resumed work starts from the oldest uncovered unit')
+  abortCompression(ctl)
+  await pending.catch(() => {})
+})
+
+test('exhausted oldest unit pauses turn-triggered compression at delay > 0', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-delay1-')
+  const session = makeSimpleSession([
+    { turn: 1, user: 'P1-Q1', assistant: 'P1-A1' },
+    { turn: 2, user: 'P1-Q2', assistant: 'P1-A2' },
+    { turn: 3, user: 'P1-Q3', assistant: 'P1-A3' },
+    { turn: 4, user: 'P1-Q4', assistant: 'P1-A4' },
+  ], 's-paused-d1')
+  let calls = 0
+  const { ctl } = hangingStreamCtl(session, dir, { compressionDelayTurns: 1 }, () => { calls += 1 })
+  const view = captureEffective(session, 'run_code')
+  const [r1, , r3, r4] = view.transcript.closedRounds
+  const digests = effectiveDigests(view.transcript)
+  await ctl.mutate(cur => ({ ...cur, compression: { last: null, retry: exhaustedRetryFor(digests, r1) } }))
+  assert.equal(ctl.state.compression?.retry?.exhausted, true)
+
+  assert.equal(enqueueTurnCompression(ctl, 4, r4.endSeq), null)
+  assert.equal(enqueueTurnCompression(ctl, 3, r3.endSeq), null)
+  assert.equal(ctl.worker.queue.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(calls, 0, 'the delay>0 branch must also stay paused on the exhausted oldest unit')
+})
+
+test('a retry whose history digest no longer matches does not pause turn-triggered compression', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-digest-')
+  const session = makeSimpleSession([
+    { turn: 1, user: 'PD-Q1', assistant: 'PD-A1' },
+    { turn: 2, user: 'PD-Q2', assistant: 'PD-A2' },
+  ], 's-paused-digest')
+  let calls = 0
+  let startedResolve
+  const started = new Promise(resolve => { startedResolve = resolve })
+  const { ctl } = hangingStreamCtl(session, dir, { compressionDelayTurns: 0 }, () => { calls += 1; startedResolve() })
+  const view = captureEffective(session, 'run_code')
+  const [r1, r2] = view.transcript.closedRounds
+  ctl.state.compression.retry = { ...exhaustedRetryFor(effectiveDigests(view.transcript), r1), historyDigest: 'effective-v1:stale' }
+
+  const pending = enqueueTurnCompression(ctl, 2, r2.endSeq)
+  assert.ok(pending && typeof pending.then === 'function', 'digest mismatch must lift the pause')
+  await started
+  assert.equal(calls, 1)
+  assert.equal(ctl.worker.input?.targetSeq, r1.endSeq)
+  abortCompression(ctl)
+  await pending.catch(() => {})
+})
+
+test('paused failure notice: distinct id after ordinary dismissal, cleared by route switch and by coverage', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-notice-')
+  const sessionId = 's-paused-notice'
+  const session = makeSimpleSession([
+    { turn: 1, user: 'PN-Q1', assistant: 'PN-A1' },
+    { turn: 2, user: 'PN-Q2', assistant: 'PN-A2' },
+  ], sessionId)
+  const view = captureEffective(session, 'run_code')
+  const digests = effectiveDigests(view.transcript)
+  const [r1] = view.transcript.closedRounds
+  const hStore = new SlimHistoryStore(dir)
+  const sStore = new SlimStore(dir)
+  let route = { provider: 'fake', model: 'fake-1' }
+
+  const recorder = new CompressionHistoryRecorder(
+    hStore, sessionId, { warn() {} },
+    () => null, () => digests, () => null, () => [], () => view.transcript, () => null,
+  )
+  recorder.beginAttempt(1, r1.endSeq, 'turn', { inputChars: 100 }, 1000)
+  recorder.failAttempt(1, r1.endSeq, Object.assign(new Error('quota exceeded'), { code: 'RATE_LIMIT' }), true, {}, 1100)
+  await recorder.chain
+  recorder.dispose()
+
+  const svc = new SlimHistoryService(dir, () => digests, () => view.transcript, () => route)
+  const ordinary = svc.failureNotice(sessionId)
+  assert.ok(ordinary)
+  assert.equal(ordinary.paused, false)
+  assert.equal(ordinary.exhausted, false)
+  svc.dismissNotice(sessionId, ordinary.id)
+  assert.equal(svc.failureNotice(sessionId), null)
+
+  const retry = exhaustedRetryFor(digests, r1)
+  await sStore.save(sessionId, { ...emptyState(sessionId), compression: { last: null, retry } })
+  const paused = svc.failureNotice(sessionId)
+  assert.ok(paused, 'paused notice must reappear after the ordinary notice was dismissed')
+  assert.equal(paused.paused, true)
+  assert.equal(paused.exhausted, true)
+  assert.equal(paused.id, `${ordinary.id}:paused:fake:fake-1`)
+  assert.equal(paused.errorCode, 'RATE_LIMIT')
+  assert.equal(paused.startTurn, 1)
+  svc.dismissNotice(sessionId, paused.id)
+  assert.equal(svc.failureNotice(sessionId), null, 'dismissed paused notice must not repeat while the pause is unchanged')
+
+  route = { provider: 'fake', model: 'fake-2' }
+  const freshAfterSwitch = new SlimHistoryService(dir, () => digests, () => view.transcript, () => route)
+  const afterSwitch = freshAfterSwitch.failureNotice(sessionId)
+  assert.equal(afterSwitch, null, 'switching the compression route lifts the pause and the notice disappears instead of falling back to the ordinary failure notice')
+
+  await sStore.save(sessionId, {
+    ...emptyState(sessionId),
+    memory: {
+      coversThroughTurn: 1, coversThroughSeq: r1.endSeq,
+      historyDigest: digests.get(r1.endSeq), summary: '## Memory\nCOVERED',
+      updatedAt: 2000, generator: { provider: 'fake', model: 'fake-1' },
+    },
+    compression: { last: null, retry },
+  })
+  const freshAfterCover = new SlimHistoryService(dir, () => digests, () => view.transcript, () => ({ provider: 'fake', model: 'fake-1' }))
+  assert.equal(freshAfterCover.failureNotice(sessionId), null, 'covering the stuck unit clears the notice')
+})
+
+test('directed #25: overflow round with empty/reasoning-only/whitespace assistant reply still replaces long user input with placeholder', () => {
+  const longInput = 'OVERFLOW-LONG-' + 'x'.repeat(2100)
+  const joinedFor = (assistantEvents, id) => {
+    const events = [
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      makeTextEvent('user', 2, 1, longInput),
+      ...assistantEvents,
+      { seq: 9, type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'too big' } } } },
+    ]
+    const view = captureEffective(makeSession(events, { id }), 'run_code')
+    const state = { ...emptyState(id), compressionDelayTurns: 0 }
+    return buildSlimMessages({ view, state, sessionId: id, mode: 'ptc' })
+      .map(m => (m.content ?? []).map(b => b.text ?? '').join('')).join('\n')
+  }
+  const assistantEvent = content => [{
+    seq: 3, type: 'assistant/message', surfaceOp: 'append',
+    data: { turn: 1, step: 1, message: { id: 'a-3', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' }, content } },
+  }]
+  const cases = [
+    ['reasoning-only', assistantEvent([{ type: 'reasoning', text: 'thinking only' }]), 's-ovf25-r'],
+    ['empty', assistantEvent([]), 's-ovf25-e'],
+    ['whitespace', [makeTextEvent('assistant', 3, 1, '  \n\t ')], 's-ovf25-w'],
+  ]
+  for (const [name, events, id] of cases) {
+    const joined = joinedFor(events, id)
+    assert.match(joined, /超出上下文容量/, `${name}: long input must be replaced by the overflow placeholder`)
+    assert.doesNotMatch(joined, /OVERFLOW-LONG-/, `${name}: long input must not survive verbatim`)
+  }
+  const realJoined = joinedFor([makeTextEvent('assistant', 3, 1, 'REAL-VISIBLE-REPLY')], 's-ovf25-real')
+  assert.match(realJoined, /OVERFLOW-LONG-/, 'a round with a substantive visible reply keeps the user input verbatim')
+  assert.match(realJoined, /REAL-VISIBLE-REPLY/)
+  // Tool-call-only assistant message (no visible text) or recorded tool call events mean step 1 already entered the model.
+  const toolCallOnly = joinedFor(assistantEvent([{ type: 'tool-call', id: 'tc-1', name: 'read_file', arguments: '{}' }]), 's-ovf25-tc')
+  assert.match(toolCallOnly, /OVERFLOW-LONG-/, 'tool-call-only assistant message must not mark round as unsent overflow')
+  assert.doesNotMatch(toolCallOnly, /超出上下文容量/)
+  // Realistic anchored tool/call + tool/ptc-dispatch-start round through captureEffective.
+  const anchoredToolCall = joinedFor([
+    ...assistantEvent([{ type: 'tool-call', id: 'tc-2', name: 'run_code', arguments: '{}' }]),
+    { seq: 4, type: 'tool/call', data: { callId: 'tc-2', name: 'run_code', arguments: '{}', turn: 1, step: 1 } },
+    { seq: 5, type: 'tool/ptc-dispatch-start', data: { subCallId: 'sub-1', parentCallId: 'tc-2', name: 'read_file', arguments: {} } },
+  ], 's-ovf25-tool-event')
+  assert.match(anchoredToolCall, /OVERFLOW-LONG-/, 'anchored tool call round must not mark round as unsent overflow')
+  assert.doesNotMatch(anchoredToolCall, /超出上下文容量/)
+  // Direct synthetic transcript checks that bare tool/call or tool/ptc-dispatch-start events also disable overflow replacement.
+  for (const [label, extraEvent] of [
+    ['tool/call', { seq: 3, type: 'tool/call', data: { callId: 'tc-raw', name: 'read_file', arguments: '{}', turn: 1, step: 1 } }],
+    ['tool/ptc-dispatch-start', { seq: 3, type: 'tool/ptc-dispatch-start', data: { subCallId: 'sub-raw', name: 'read_file', arguments: {} } }],
+  ]) {
+    const userMsg = { id: 'u-2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: longInput }] }
+    const round = {
+      turn: 1, startSeq: 1, endSeq: 9, closed: true, effective: true,
+      endReason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'too big' } },
+      events: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 2, type: 'user/message', surfaceOp: 'append', data: userMsg },
+        extraEvent,
+        { seq: 9, type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED' } } } },
+      ],
+    }
+    round.operations = buildOperations(round)
+    const syntheticView = {
+      entries: [{ seq: 2, turn: 1, message: userMsg }],
+      transcript: { rounds: [round], closedRounds: [round], openRound: null, byTurn: new Map([[1, round]]) },
+    }
+    const out = buildSlimMessages({ view: syntheticView, state: { ...emptyState('s-syn'), compressionDelayTurns: 0 }, sessionId: 's-syn', mode: 'ptc' })
+      .map(m => (m.content ?? []).map(b => b.text ?? '').join('')).join('\n')
+    assert.match(out, /OVERFLOW-LONG-/, `${label}: must not mark round as unsent overflow`)
+    assert.doesNotMatch(out, /超出上下文容量/, `${label}: must not emit overflow placeholder`)
+  }
+})
+
+test('directed #1: paused failure notice uses live snapshot route for custom summarization model and scopes dismissal by route', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-route-')
+  const sessionId = 's-paused-route'
+  const session = makeSimpleSession([
+    { turn: 1, user: 'PR-Q1', assistant: 'PR-A1' },
+  ], sessionId)
+  const view = captureEffective(session, 'run_code')
+  const digests = effectiveDigests(view.transcript)
+  const [r1] = view.transcript.closedRounds
+  const hStore = new SlimHistoryStore(dir)
+  const sStore = new SlimStore(dir)
+
+  const recorder = new CompressionHistoryRecorder(
+    hStore, sessionId, { warn() {} },
+    () => null, () => digests, () => null, () => [], () => view.transcript, () => null,
+  )
+  recorder.beginAttempt(1, r1.endSeq, 'turn', { inputChars: 100 }, 1000)
+  recorder.failAttempt(1, r1.endSeq, Object.assign(new Error('quota exceeded'), { code: 'RATE_LIMIT' }), true, {}, 1100)
+  await recorder.chain
+
+  // Custom summarization route differs from the session's main model (fake/fake-1).
+  let liveRoute = { provider: 'sum-provider', model: 'sum-model-a' }
+  let retry = {
+    targetSeq: r1.endSeq,
+    historyDigest: digests.get(r1.endSeq),
+    provider: 'sum-provider',
+    model: 'sum-model-a',
+    exhausted: true,
+    attempts: 2,
+    nextAt: Infinity,
+  }
+  await sStore.save(sessionId, { ...emptyState(sessionId), compression: { last: null, retry } })
+
+  // Even when getRoute (empty-config fallback) returns the main model, live snapshot.route wins.
+  const svc = new SlimHistoryService(
+    dir,
+    () => digests,
+    () => view.transcript,
+    () => ({ provider: 'fake', model: 'fake-1' }),
+  )
+  svc.registerLive(sessionId, {
+    snapshot: () => ({
+      history: recorder.history,
+      memory: null,
+      compaction: null,
+      compactions: [],
+      retry,
+      transcript: view.transcript,
+      route: liveRoute,
+    }),
+  })
+
+  const noticeA = svc.failureNotice(sessionId)
+  assert.ok(noticeA, 'paused notice must stay visible when live route matches custom summarizationProvider/Model')
+  assert.equal(noticeA.paused, true)
+  assert.ok(noticeA.id.endsWith(':paused:sum-provider:sum-model-a'))
+
+  // Dismiss notice on model A.
+  svc.dismissNotice(sessionId, noticeA.id)
+  assert.equal(svc.failureNotice(sessionId), null)
+
+  // Switch live route to model B: pause lifts while retry still belongs to model A.
+  liveRoute = { provider: 'sum-provider', model: 'sum-model-b' }
+  assert.equal(svc.failureNotice(sessionId), null)
+
+  // Exhaust again on model B with the same unit & error code: new notice ID must appear.
+  retry = { ...retry, provider: 'sum-provider', model: 'sum-model-b' }
+  const noticeB = svc.failureNotice(sessionId)
+  assert.ok(noticeB, 'dismissing model A paused notice must not suppress model B paused notice')
+  assert.equal(noticeB.paused, true)
+  assert.notEqual(noticeB.id, noticeA.id)
+  assert.ok(noticeB.id.endsWith(':paused:sum-provider:sum-model-b'))
+
+  // Cold read through status.js does not guess main model with empty config and hide the custom-route paused notice.
+  const { Context } = await loadPackage('cordis')
+  const hostCtx = new Context()
+  hostCtx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+  hostCtx.provide('sessions', { get: id => (id === sessionId ? session : undefined) })
+  await hostCtx.plugin(applyStatus)
+  const coldHistory = hostCtx.get('slimHistory')
+  coldHistory.setDirectory(dir)
+  await sStore.save(sessionId, { ...emptyState(sessionId), compression: { last: null, retry: { ...retry, provider: 'sum-provider', model: 'sum-model-a' } } })
+  const coldNotice = coldHistory.failureNotice(sessionId)
+  assert.ok(coldNotice, 'cold read without preset config must not kill custom summarization route paused notice')
+  assert.equal(coldNotice.paused, true)
+  await hostCtx.fiber.dispose()
+  recorder.dispose()
 })

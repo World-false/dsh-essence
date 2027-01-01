@@ -3,7 +3,7 @@ name: session-inspection
 description: "按会话 ID 核查 Slim。收到 session-…、核对预设、实际出站请求、思考记录是否丢失、压缩分组与等待、记忆质量或工具原文时读。"
 metadata:
   type: reference
-  updated: 2026-12-23
+  updated: 2027-01-01
 ---
 
 # 按会话 ID 核查 Slim
@@ -12,7 +12,7 @@ metadata:
 
 1. 本机 `%USERPROFILE%\.dsh` 是指向 `E:\dev-data\dsh` 的目录联接。宿主根目录或 profile 可能变化。按给出的完整 ID 在 `$DSH_HOME/sessions/<工作区编码>/<session-id>/session.v4.jsonl.zstd` 定位，不要只按会话标题猜。活动会话先记下检查到的最后一个完整事件。
 2. 这是多帧 Zstandard 压缩的 JSONL。只解第一帧会漏掉后续轮次。使用支持串联帧的读取方式，分清头记录与事件。Node 24 的 `zstdDecompressSync` 与 `createZstdDecompress` 均默认在首帧停止，需按帧头魔数 `28 b5 2f fd` 切分逐帧解压，尾帧正在写入时重读。检查初始预设、最后有效的 `agent-preset/selected`、系统消息中的 Slim 规则和工具，不能从项目目录或模型的自我介绍推断预设。
-3. 默认状态目录为 `$DSH_HOME/storages/dsh-slim/sessions`。显式 `storageDir` 优先，另有宿主 `dshHomePath`，以 `src/storage-dir.js` 为准。键是完整 `session-…` 字符串 UTF-8 的 SHA-256 小写十六进制，包含前缀。`<键>.json` 是当前状态，`compression/<键>.json` 是索引。旧会话可能只有最新记忆，不能补造历史。
+3. 默认状态目录为 `$DSH_HOME/storages/dsh-slim/sessions`。显式 `storageDir` 优先，另有宿主 `dshHomePath`，以 `src/storage-dir.js` 为准。键是完整 `session-…` 字符串 UTF-8 的 SHA-256 小写十六进制，包含前缀。`<键>.json` 是当前状态，`compression/<键>.json` 存压缩记录索引与独立预览用量账本 `usageEvents`（2027-01-01 起）。旧会话可能只有最新记忆，不能补造历史。核对界面「Token 用量」时注意：`SlimUsagePill` 默认开启 `includeCompactionInUsage` 会把压缩用量合进界面数字（见 [[desktop-runtime]]），而原生 `session.v4.jsonl.zstd` 日志只含主对话事件。
 4. 先确认会话当时加载的实现。2026-12-23 本地改为按单位压缩，旧实现逐轮追补。按当时的有效历史和会话延迟还原到期范围，不能用压缩记录数与原生轮数是否相等判断漏压。
 5. 用原生轮号、`turn/end` 的 `seq`、记录 `kind` 和可用的 `recordId` 关联。核对 `memory`、`compactions[]`、`archive`、实际正文和后续引用。分段已生效时旧字段 `compaction` 仍可为空，见 [[memory-provenance]]。
 6. 对照新轮 `turn/start`、首次 `step/start`、到期单位的 `finishedAt` 和命令时间。新轮可以先被接纳，重点看首次请求前哪份记忆已经提交。分清排队、实际等待、用户停止和失败退避。

@@ -6,14 +6,14 @@
 - [补充记忆成功却混入错字和杂语](.agents/memory/summary-corruption.md) — 遇到摘要乱码、数字或链接损坏、模型误引旧记录时，先看实测证据与未决问题。
 - [原生历史、撤回与中断](.agents/memory/native-effective-history.md) — 排查撤回内容重现、插话、空轮、分叉或其他插件兼容性时读。
 - [角色、记忆标题与前缀缓存](.agents/memory/context-labels-and-cache.md) — 核对双模式上下文顺序、记忆位置、自动时间注入、标准模式的 PTC 提醒、环境位置、轮次标签或缓存回退时读。
-- [压缩单位、会话延迟与失败退避](.agents/memory/automatic-compression.md) — 排查异常轮保留、多轮延迟、首次请求等待、记忆压缩模式切换（tools/text）、伪文件编辑工具、压缩页真实统计、断连挂死超时、分段后漏压、超窗或反复重试时读。
+- [压缩单位、会话延迟与失败退避](.agents/memory/automatic-compression.md) — 排查异常轮保留、多轮延迟与上限、首次请求等待、记忆压缩模式切换（tools/text）、伪文件编辑工具、DeepSeek 思考模式报错、压缩页真实统计、断连挂死超时、分段后漏压、超窗、耗尽暂停提醒或反复重试时读。
 - [主动压缩的输入、替换与接管](.agents/memory/active-compaction.md) — 调整 /compact 的参考范围、分段或全量替换、递归摘要、预览提交及自动任务接管时读。
 - [主动压缩尺子与预览确认](.agents/memory/compaction-ruler-and-preview.md) — 调整刻度、重叠选区、收起恢复、默认勾选或排查小窗口误提交时读。
 - [两套记忆提示词的取舍](.agents/memory/compression-prompts.md) — 调整自动编辑工具提示词、分段参考与全量整合、比较输入成本、研究记忆长度、语言、重复信息、错误引用或模型路由时读。
 - [历史工具、全文读取与计数](.agents/memory/history-lookup.md) — 核对 read_chat_turn、read_tool_call、双模式回查、关键词搜索、PTC 父子编号或长返回时读。
 - [上下文超窗与安全裁剪](.agents/memory/context-pressure.md) — 核对 128K 输出预算、主请求或压缩超窗、误归档和回查循环时读。
 - [记忆有效性与跨实例写入](.agents/memory/memory-provenance.md) — 调查子代理或分叉继承、旧记忆回退、重启恢复、迟到写入、详情缺失或摘要整份重复时读。
-- [桌面端挂载、设置与压缩页](.agents/memory/desktop-runtime.md) — 核对 Essence 改名、安装或重载、隐藏预设仍被默认选中、双预设切换、普通与分叉子代理的预设、压缩页发送上下文视图、重复接管或压缩入口消失时读。
+- [桌面端挂载、设置与压缩页](.agents/memory/desktop-runtime.md) — 核对 Essence 改名、安装或重载、隐藏预设仍被默认选中、双预设切换与默认工具名、普通与分叉子代理的预设、输入框 Token 用量合并压缩与插槽覆盖、Windows Git Bash 缓存、压缩页发送上下文视图、重复接管或压缩入口消失时读。
 - [本机 SDK 验证与版本边界](.agents/memory/sdk-verification.md) — 运行隔离回归、复核云端结论、排查 DSH_HOME 隔离、Windows 测试目录或 DSH 升级兼容性时读。
 - [OpenCode 版 Essence 定位与宿主陷阱](.agents/memory/opencode-essence.md) — 改动 opencode-essence、处理免费网关形态、多目录重复压缩、回退、子代理回送、工具/图片超窗、fork 继承或排查 OpenCode 会话时读。
 <!-- memory-index:end -->

@@ -91,9 +91,7 @@ export function normalizeSlimSettings(input = {}) {
   }
   return {
     ...syncPresetFieldsFromHidden(hiddenPresetIds),
-    compressionDelayTurns: isValidDelay(raw.compressionDelayTurns)
-      ? raw.compressionDelayTurns
-      : DEFAULT_SLIM_SETTINGS.compressionDelayTurns,
+    compressionDelayTurns: normalizeLoadedDelay(raw.compressionDelayTurns),
     compressionMode: isValidCompressionMode(raw.compressionMode)
       ? raw.compressionMode
       : DEFAULT_SLIM_SETTINGS.compressionMode,
@@ -113,8 +111,16 @@ export function resolveSettingsPath(ctx, config = {}) {
   return join(dirname(resolveStorageDir(ctx, config)), 'settings.json')
 }
 
+export const MAX_COMPRESSION_DELAY_TURNS = 100
+
 export function isValidDelay(value) {
-  return Number.isSafeInteger(value) && value >= 0
+  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_COMPRESSION_DELAY_TURNS
+}
+
+export function normalizeLoadedDelay(value) {
+  if (isValidDelay(value)) return value
+  if (Number.isSafeInteger(value) && value > MAX_COMPRESSION_DELAY_TURNS) return MAX_COMPRESSION_DELAY_TURNS
+  return DEFAULT_SLIM_SETTINGS.compressionDelayTurns
 }
 
 export function isValidCompressionMode(value) {
