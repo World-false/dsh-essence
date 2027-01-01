@@ -1418,32 +1418,22 @@ test('delay 1 with an actively compacted group end keeps exhausted retry, failur
   const attemptsBeforeRetry = host.ctx.get('slimHistory').records(sessionId).records.find(row => row.endTurn === 4).attempts
   const callStart = host.adapter.calls.length
   await runNormalTurn(host, handle.agent, 'EC-Q6', { answer: 'EC-A6' })
-  await waitFor(() => {
-    const row = host.ctx.get('slimHistory').records(sessionId).records.find(record => record.endTurn === 4)
-    return row?.status === 'failed' && row.attempts > attemptsBeforeRetry
-  })
+  await sleep(150)
   const calls = host.adapter.calls.slice(callStart)
   const mainIndex = calls.findIndex(call => contentsOf(call).includes('EC-Q6'))
   const compressionIndex = calls.findIndex(call => call.purpose === 'compaction')
   assert.ok(mainIndex >= 0)
-  assert.ok(compressionIndex === -1 || mainIndex < compressionIndex,
-    'the exhausted unit must not be retried before the next main request')
+  assert.equal(compressionIndex, -1,
+    'the exhausted unit must not be retried after a later normal turn while paused')
   assert.match(contentsOf(calls[mainIndex]), /\[Slim 补充记忆 · 更新至第 1 轮\]/)
   assert.doesNotMatch(contentsOf(calls[mainIndex]), /更新至第 4 轮/)
-  assert.ok(autoCount > attemptsAtFailure)
-  const retryPrompts = autoPrompts.slice(attemptsAtFailure)
-  assert.ok(retryPrompts.length > 0)
-  for (const prompt of retryPrompts) {
-    assert.match(prompt, /\[New records · Turns 2–4 · Batch \d+\/\d+\]/)
-  }
-  const retryRecords = retryPrompts
-    .map(prompt => prompt.split('<new-records>\n')[1].split('\n</new-records>')[0])
-    .join('\n')
-    .replace(/\(continued, part \d+\)/g, '')
-  assert.match(retryRecords, /## Turn 2\nStatus: error \(NETWORK\)/)
-  assert.match(retryRecords, /EC-Q2/)
-  assert.doesNotMatch(retryRecords, /## Turn 4/)
-  assert.equal(host.ctx.get('slimHistory').failureNotice(sessionId)?.startTurn, 2)
+  assert.equal(autoCount, attemptsAtFailure, 'no automatic retry requests while the exhausted unit pauses compression')
+  const rowAfterTurn6 = host.ctx.get('slimHistory').records(sessionId).records.find(record => record.endTurn === 4)
+  assert.equal(rowAfterTurn6.status, 'failed')
+  assert.equal(rowAfterTurn6.attempts, attemptsBeforeRetry)
+  const pausedNotice = host.ctx.get('slimHistory').failureNotice(sessionId)
+  assert.equal(pausedNotice?.startTurn, 2)
+  assert.equal(pausedNotice?.paused, true, 'exhausted notice must report the paused state')
   assert.equal(new SlimStore(storageDir).load(sessionId).compression?.retry?.exhausted, true)
   assert.equal(new SlimStore(storageDir).load(sessionId).memory?.coversThroughTurn, 1)
 })

@@ -1,6 +1,6 @@
 {
   "name": "dsh-essence",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Essence presets for DeepSeek Harness: verbatim historical Q&A, per-turn compression memory, and a separate live work process.",
   "type": "module",

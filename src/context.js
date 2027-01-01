@@ -96,7 +96,11 @@ const OVERFLOW_PLACEHOLDER_MIN_CHARS = 2000
 function isOverflowRound(round) {
   return round?.endReason?.kind === 'error'
     && round.endReason.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
-    && !round.events.some(e => e.type === 'assistant/message')
+    && !round.events?.some(e =>
+      (e.type === 'assistant/message' && (hasMeaningfulBlocks(visibleBlocks(e.data?.message?.content)) || hasToolCall(e.data?.message)))
+      || e.type === 'tool/call'
+      || e.type === 'tool/ptc-dispatch-start',
+    )
 }
 
 function historyInfo(round) {

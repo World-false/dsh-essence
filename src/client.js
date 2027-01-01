@@ -541,6 +541,10 @@ window.__ModuleLoader__.load({
       'notice.autoFailedEmpty': '第 {turn} 轮自动压缩失败（{reason}）。尚无可用记忆，原文已保留。',
       'notice.autoFailedWithMemoryRange': '第 {start}～{end} 轮自动压缩失败（{reason}）。记忆覆盖至第 {covered} 轮，原文已保留。',
       'notice.autoFailedEmptyRange': '第 {start}～{end} 轮自动压缩失败（{reason}）。尚无可用记忆，原文已保留。',
+      'notice.autoPausedWithMemory': '第 {turn} 轮自动压缩已暂停（{reason}），请切更大模型或运行 /compact 恢复；记忆至第 {covered} 轮，原文已保留。',
+      'notice.autoPausedEmpty': '第 {turn} 轮自动压缩已暂停（{reason}），请切更大模型或运行 /compact 恢复；暂无记忆，原文已保留。',
+      'notice.autoPausedWithMemoryRange': '第 {start}～{end} 轮自动压缩已暂停（{reason}），请切更大模型或运行 /compact 恢复；记忆至第 {covered} 轮，原文已保留。',
+      'notice.autoPausedEmptyRange': '第 {start}～{end} 轮自动压缩已暂停（{reason}），请切更大模型或运行 /compact 恢复；暂无记忆，原文已保留。',
       'notice.contextLimit': '上下文过长，可尝试 /compact',
       'notice.outputLimit': '模型输出被截断',
       'notice.dismiss': '知道了',
@@ -593,8 +597,8 @@ window.__ModuleLoader__.load({
       'settings.reasoningMax': '最大（max）',
       'settings.delayLabel': '自动压缩延迟轮数',
       'settings.delayDesc': '按压缩单位保留最近指定组数的完整工具记录。一组从上次正常结束到下一次正常结束；中途报错、停止或中断的轮次会与后续正常结束轮一起压缩。填 0 表示正常结束后立即压缩。',
-      'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。',
-      'settings.delayError': '请输入有效的非负整数。',
+      'settings.delayNote': '仅对新建会话生效，手动 /compact 不受影响。合法范围：0–100 轮。',
+      'settings.delayError': '请输入 0 到 100 之间的整数。',
       'settings.delayMinus': '减少一轮',
       'settings.delayPlus': '增加一轮',
       'settings.includeCompactionUsageLabel': 'Token 用量统计包含压缩调用',
@@ -754,6 +758,7 @@ window.__ModuleLoader__.load({
       'compact.minimize': '暂时收起',
       'compact.cancelGeneration': '取消生成',
       'compact.footerValidating': '正在校验当前历史，请稍候…',
+      'compact.footerValidationFailed': '预览校验失败，请点重试，校验通过后再提交',
       'compact.footerCheckedPrefix': '已勾选 {checked} / {total} 项 · ',
       'compact.footerRelease': '预计释放约 ',
       'compact.footerIncrease': '预计增加约 ',
@@ -927,6 +932,10 @@ window.__ModuleLoader__.load({
       'notice.autoFailedEmpty': 'Turn {turn} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
       'notice.autoFailedWithMemoryRange': 'Turns {start}–{end} auto-compression failed ({reason}). Valid memory still covers through turn {covered}; raw history is intact. See the Compression tab for details.',
       'notice.autoFailedEmptyRange': 'Turns {start}–{end} auto-compression failed ({reason}). No memory committed yet; raw history is intact. See the Compression tab for details.',
+      'notice.autoPausedWithMemory': 'Turn {turn} auto-compression paused ({reason}); switch to a larger model or run /compact to resume. Memory through turn {covered}; originals kept.',
+      'notice.autoPausedEmpty': 'Turn {turn} auto-compression paused ({reason}); switch to a larger model or run /compact to resume. No memory yet; originals kept.',
+      'notice.autoPausedWithMemoryRange': 'Turns {start}–{end} auto-compression paused ({reason}); switch to a larger model or run /compact to resume. Memory through turn {covered}; originals kept.',
+      'notice.autoPausedEmptyRange': 'Turns {start}–{end} auto-compression paused ({reason}); switch to a larger model or run /compact to resume. No memory yet; originals kept.',
       'notice.contextLimit': 'context too long, try /compact',
       'notice.outputLimit': 'model output was truncated',
       'notice.dismiss': 'Dismiss',
@@ -979,8 +988,8 @@ window.__ModuleLoader__.load({
       'settings.reasoningMax': 'Max',
       'settings.delayLabel': 'Automatic compression delay (turns)',
       'settings.delayDesc': 'Keep full tool traces for this many recent compression units. A unit runs from the previous normal completion to the next normal completion, so failed, stopped or interrupted turns are compressed with the following normal turn. Use 0 to compress right after normal completion.',
-      'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected.',
-      'settings.delayError': 'Enter a valid non-negative integer.',
+      'settings.delayNote': 'Applies to new sessions only. Manual /compact is unaffected. Valid range: 0–100 turns.',
+      'settings.delayError': 'Enter an integer between 0 and 100.',
       'settings.delayMinus': 'Decrease by one turn',
       'settings.delayPlus': 'Increase by one turn',
       'settings.includeCompactionUsageLabel': 'Include compaction in token usage',
@@ -1140,6 +1149,7 @@ window.__ModuleLoader__.load({
       'compact.minimize': 'Minimize',
       'compact.cancelGeneration': 'Cancel',
       'compact.footerValidating': 'Validating current history…',
+      'compact.footerValidationFailed': 'Preview validation failed — retry and wait for it to pass before submitting',
       'compact.footerCheckedPrefix': '{checked} / {total} checked · ',
       'compact.footerRelease': 'Est. save ~',
       'compact.footerIncrease': 'Est. increase ~',
@@ -1802,6 +1812,18 @@ window.__ModuleLoader__.load({
       // Track active preset per session so commandUi.decorate('/compact') only
       // intercepts Slim sessions (slim / slim-standard) and never affects native presets.
       const sessionPresets = new Map()
+      const sessionPresetOwners = new Map()
+      // Host sessions passed to commandUi.decorate may carry the preset
+      // directly; prefer it over the overlay-fed cache when present.
+      function presetFromSession(session) {
+        if (!session || typeof session !== 'object') return undefined
+        for (const key of ['agentPreset', 'presetId', 'preset', 'agentPresetId']) {
+          const value = session[key]
+          if (typeof value === 'string' && value) return value
+          if (value && typeof value === 'object' && typeof value.id === 'string' && value.id) return value.id
+        }
+        return undefined
+      }
       const compactSessionStates = new Map()
       const compactStateListeners = new Map()
       let compactSeqFloor = 0
@@ -1999,7 +2021,11 @@ window.__ModuleLoader__.load({
           if (typeof scope?.commandUi?.decorate !== 'function') return
           scope.effect(() => scope.commandUi.decorate({
             name: 'compact',
-            available: session => isSlimPreset(sessionPresets.get(session?.sessionId)),
+            available: session => {
+              const directPreset = presetFromSession(session)
+              if (directPreset !== undefined) return isSlimPreset(directPreset)
+              return isSlimPreset(sessionPresets.get(session?.sessionId))
+            },
             ui: {
               kind: 'action',
               run: session => { openCompactDialog(session?.sessionId) },
@@ -2039,6 +2065,7 @@ window.__ModuleLoader__.load({
         const dragPointerXRef = React.useRef(null)
         const dragStateRef = React.useRef(null)
         dragStateRef.current = dragState
+        const startGenerationLockRef = React.useRef(false)
         const updateDragState = React.useCallback((updater) => {
           const next = typeof updater === 'function' ? updater(dragStateRef.current) : updater
           dragStateRef.current = next
@@ -2452,7 +2479,7 @@ window.__ModuleLoader__.load({
           info: describeTask(task),
         })).filter(entry => entry.info !== null)
 
-        const retainedTokens = ruler?.retainedEstimatedTokens ?? 0
+        const retainedTokens = ruler?.fixedRetainedEstimatedTokens ?? ((ruler?.retainedEstimatedTokens ?? 0) + (ruler?.headerEstimatedTokens ?? 0))
         const totalVisibleContextTokens = items.reduce((sum, it) => sum + (it.estimatedMainTokens ?? 0), 0)
           + (ruler?.hasMemory ? (ruler.memoryEstimatedTokens ?? 0) : 0)
           + retainedTokens
@@ -2463,6 +2490,9 @@ window.__ModuleLoader__.load({
 
         async function startGeneration() {
           if (describedTasks.length === 0) return
+          if (getCompactState(sessionId).phase !== 'select') return
+          if (startGenerationLockRef.current) return
+          startGenerationLockRef.current = true
           const mySeq = getCompactState(sessionId).launchSeq + 1
           setCompactState(sessionId, prev => ({
             ...prev,
@@ -2540,6 +2570,8 @@ window.__ModuleLoader__.load({
                   preview: null,
                 }
               : prev)
+          } finally {
+            startGenerationLockRef.current = false
           }
         }
 
@@ -3092,7 +3124,7 @@ window.__ModuleLoader__.load({
             ? h(LoadingLine, { label: t('compact.refreshingPreview') })
             : null,
 
-          phase === 'preview' && !refreshingPreview && preview
+          phase === 'preview' && preview && (!refreshingPreview || refreshError)
             ? h(React.Fragment, null,
               commitError ? h('div', { className: 'slim-cv-error', role: 'alert' }, commitError) : null,
               // Compact 3-column KPI summary strip for currently checked groups
@@ -3179,7 +3211,7 @@ window.__ModuleLoader__.load({
                     type: 'checkbox',
                     className: 'slim-cm-checkbox',
                     checked: isChecked,
-                    disabled: !isSuccess || commitPhase !== 'idle',
+                    disabled: !isSuccess || refreshingPreview || commitPhase !== 'idle',
                     'aria-label': t('compact.replaceAria', { label: g.label }),
                     onClick: e => e.stopPropagation(),
                     onChange: e => {
@@ -3306,8 +3338,10 @@ window.__ModuleLoader__.load({
                 )
               : h(React.Fragment, null,
                   h('div', { className: 'slim-cm-footer-info' },
-                    refreshingPreview
-                      ? t('compact.footerValidating')
+                    refreshingPreview && refreshError
+                      ? t('compact.footerValidationFailed')
+                      : refreshingPreview
+                        ? t('compact.footerValidating')
                       : checkedGroups.length > 0
                         ? h(React.Fragment, null,
                             t('compact.footerCheckedPrefix', { checked: checkedGroups.length, total: succeededGroups.length }),
@@ -3358,13 +3392,31 @@ window.__ModuleLoader__.load({
 
       function CompactDialogOverlay({ sessionId, useProjection }) {
         const preset = useProjection('agentPreset')
+        const validPreset = typeof preset === 'string' && preset ? preset : null
+        const latestPresetRef = React.useRef(null)
+        // Record synchronously during render so /compact availability never
+        // waits for a post-mount effect; a transient empty preset must not
+        // erase a known-good value.
+        if (sessionId && validPreset) {
+          latestPresetRef.current = { sessionId, preset: validPreset }
+          sessionPresets.set(sessionId, validPreset)
+        } else if (latestPresetRef.current?.sessionId !== sessionId) {
+          latestPresetRef.current = null
+        }
         React.useEffect(() => {
           if (!sessionId) return undefined
-          sessionPresets.set(sessionId, preset)
-          return () => {
-            if (sessionPresets.get(sessionId) === preset) sessionPresets.delete(sessionId)
+          const owner = {}
+          sessionPresetOwners.set(sessionId, owner)
+          if (latestPresetRef.current?.sessionId === sessionId && latestPresetRef.current.preset) {
+            sessionPresets.set(sessionId, latestPresetRef.current.preset)
           }
-        }, [sessionId, preset])
+          return () => {
+            if (sessionPresetOwners.get(sessionId) === owner) {
+              sessionPresetOwners.delete(sessionId)
+              sessionPresets.delete(sessionId)
+            }
+          }
+        }, [sessionId])
 
         const compactState = useCompactSessionState(sessionId)
 
@@ -3816,9 +3868,14 @@ window.__ModuleLoader__.load({
           : notice.errorCode === 'MAX_TOKENS' ? t('notice.outputLimit')
             : notice.errorMessage || notice.errorCode
         const ranged = Number.isInteger(notice.startTurn) && Number.isInteger(notice.endTurn) && notice.startTurn !== notice.endTurn
-        const textKey = ranged
-          ? (notice.coveredThroughTurn ? 'notice.autoFailedWithMemoryRange' : 'notice.autoFailedEmptyRange')
-          : (notice.coveredThroughTurn ? 'notice.autoFailedWithMemory' : 'notice.autoFailedEmpty')
+        const paused = notice.paused === true || notice.exhausted === true
+        const textKey = paused
+          ? (ranged
+            ? (notice.coveredThroughTurn ? 'notice.autoPausedWithMemoryRange' : 'notice.autoPausedEmptyRange')
+            : (notice.coveredThroughTurn ? 'notice.autoPausedWithMemory' : 'notice.autoPausedEmpty'))
+          : (ranged
+            ? (notice.coveredThroughTurn ? 'notice.autoFailedWithMemoryRange' : 'notice.autoFailedEmptyRange')
+            : (notice.coveredThroughTurn ? 'notice.autoFailedWithMemory' : 'notice.autoFailedEmpty'))
         const text = t(textKey, ranged
           ? { start: notice.startTurn, end: notice.endTurn, reason, covered: notice.coveredThroughTurn }
           : { turn: notice.turn, reason, covered: notice.coveredThroughTurn })
@@ -4724,6 +4781,7 @@ window.__ModuleLoader__.load({
         { value: 'max', labelKey: 'settings.reasoningMax' },
       ]
       const VALID_COMPRESSION_REASONING_EFFORTS = new Set(COMPRESSION_REASONING_EFFORT_OPTIONS.map(item => item.value))
+      const MAX_COMPRESSION_DELAY_TURNS = 100
 
       function normalizeClientSettings(raw) {
         const value = raw && typeof raw === 'object' ? raw : {}
@@ -4748,7 +4806,11 @@ window.__ModuleLoader__.load({
           enableSlimPtc: !hidden.has('slim'),
           enableSlimStandard: !hidden.has('slim-standard'),
           hiddenPresetIds,
-          compressionDelayTurns: value.compressionDelayTurns ?? 0,
+          compressionDelayTurns: Number.isSafeInteger(value.compressionDelayTurns)
+            && value.compressionDelayTurns >= 0
+            && value.compressionDelayTurns <= MAX_COMPRESSION_DELAY_TURNS
+            ? value.compressionDelayTurns
+            : 0,
           compressionMode: value.compressionMode === 'text' ? 'text' : 'tools',
           compressionReasoningEffort: VALID_COMPRESSION_REASONING_EFFORTS.has(value.compressionReasoningEffort)
             ? value.compressionReasoningEffort
@@ -4907,7 +4969,8 @@ window.__ModuleLoader__.load({
           const raw = (delayDraft ?? String(settings.compressionDelayTurns)).trim()
           const value = Number(raw)
           setDelayDraft(null)
-          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || !Number.isSafeInteger(value + step)) {
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || !Number.isSafeInteger(value + step)
+            || value > MAX_COMPRESSION_DELAY_TURNS || value + step < 0 || value + step > MAX_COMPRESSION_DELAY_TURNS) {
             setError(t('settings.delayError'))
             return
           }
@@ -5081,6 +5144,7 @@ window.__ModuleLoader__.load({
                   }, '−'),
                   h('input', {
                     type: 'text', inputMode: 'numeric', disabled: busy,
+                    min: 0, max: MAX_COMPRESSION_DELAY_TURNS,
                     'aria-label': t('settings.delayLabel'),
                     value: delayDraft ?? String(settings.compressionDelayTurns),
                     onChange: e => setDelayDraft(e.target.value),
@@ -5088,7 +5152,9 @@ window.__ModuleLoader__.load({
                     onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() } },
                   }),
                   h('button', {
-                    type: 'button', disabled: busy, 'aria-label': t('settings.delayPlus'),
+                    type: 'button',
+                    disabled: busy || (delayDraft === null && settings.compressionDelayTurns >= MAX_COMPRESSION_DELAY_TURNS),
+                    'aria-label': t('settings.delayPlus'),
                     onMouseDown: e => e.preventDefault(), onClick: () => commitDelay(1),
                   }, '+'),
                 ),

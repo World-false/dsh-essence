@@ -692,6 +692,7 @@ async function compressOnce(ctl, task, signal) {
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     assertCurrent()
+    const attemptUsageStart = { ...usageTotals }
     const currentSettings = ctx.get?.('slimSettings')?.get?.()
     const currentMode = currentSettings?.compressionMode
     const compressionMode = isValidCompressionMode(currentMode) ? currentMode : 'tools'
@@ -986,6 +987,20 @@ async function compressOnce(ctl, task, signal) {
           cacheReadTokens: usageTotals.cacheReadTokens, cacheWriteTokens: usageTotals.cacheWriteTokens,
         } : {}),
       }
+      // History records accumulate across triggers, so report only this
+      // attempt's delta; usageTotals itself already spans every attempt of
+      // this run and reporting it whole would double-count earlier retries.
+      const attemptDeltaDetails = {
+        totalInputChars: usageTotals.inputChars - attemptUsageStart.inputChars,
+        totalOutputChars: usageTotals.outputChars - attemptUsageStart.outputChars,
+        ...(usageTotals.hasTokens ? {
+          inputTokens: usageTotals.inputTokens - attemptUsageStart.inputTokens,
+          outputTokens: usageTotals.outputTokens - attemptUsageStart.outputTokens,
+          cacheReadTokens: usageTotals.cacheReadTokens - attemptUsageStart.cacheReadTokens,
+          cacheWriteTokens: usageTotals.cacheWriteTokens - attemptUsageStart.cacheWriteTokens,
+        } : {}),
+        accumulateUsage: true,
+      }
       Object.assign(diagnostic, totalCharsDetails)
       // Persisting the finished result is local work, kept apart from the
       // model work above: a disk failure retries only the save of this same
@@ -1054,7 +1069,7 @@ async function compressOnce(ctl, task, signal) {
         throw historyChangedError()
       }
       ctl.history?.succeed(targetTurn, targetSeq, workingMemory, {
-        kind: 'auto', inputChars: materialInputChars, ...totalCharsDetails, maxTokens, chunkCount, generator: route,
+        kind: 'auto', inputChars: materialInputChars, ...attemptDeltaDetails, maxTokens, chunkCount, generator: route,
         reasoningEffort: reasoningEffort ?? null,
         startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
       })
@@ -1096,14 +1111,17 @@ async function compressOnce(ctl, task, signal) {
       const final = isLocalSaveFailure || retry?.exhausted === true || attempt === attempts
       ctl.history?.failAttempt(targetTurn, targetSeq, error, final, {
         kind: 'auto', inputChars: materialInputChars,
-        totalInputChars: usageTotals.inputChars > 0 ? usageTotals.inputChars : null,
-        totalOutputChars: usageTotals.outputChars > 0 ? usageTotals.outputChars : null,
+        totalInputChars: usageTotals.inputChars - attemptUsageStart.inputChars > 0
+          ? usageTotals.inputChars - attemptUsageStart.inputChars : null,
+        totalOutputChars: usageTotals.outputChars - attemptUsageStart.outputChars > 0
+          ? usageTotals.outputChars - attemptUsageStart.outputChars : null,
         ...(usageTotals.hasTokens ? {
-          inputTokens: usageTotals.inputTokens,
-          outputTokens: usageTotals.outputTokens,
-          cacheReadTokens: usageTotals.cacheReadTokens,
-          cacheWriteTokens: usageTotals.cacheWriteTokens,
+          inputTokens: usageTotals.inputTokens - attemptUsageStart.inputTokens,
+          outputTokens: usageTotals.outputTokens - attemptUsageStart.outputTokens,
+          cacheReadTokens: usageTotals.cacheReadTokens - attemptUsageStart.cacheReadTokens,
+          cacheWriteTokens: usageTotals.cacheWriteTokens - attemptUsageStart.cacheWriteTokens,
         } : {}),
+        accumulateUsage: true,
         maxTokens, chunkCount: diagnostic.chunkCount,
         reasoningEffort: reasoningEffort ?? null,
       })
@@ -2804,6 +2822,7 @@ export async function runActiveCompaction(ctl, signal) {
             inputChars,
             totalInputChars: inputChars,
             totalOutputChars,
+            accumulateUsage: true,
             ...tokenDetails,
             maxTokens,
             reasoningEffort: reasoningEffort ?? null,
@@ -2836,7 +2855,12 @@ export async function runActiveCompaction(ctl, signal) {
               }
             : {}
           if (combinedSignal.aborted || ctl.disposed) {
-            ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active', failTokenDetails)
+            ctl.history?.cancel(targetTurn, targetSeq, '主动压缩已取消', Date.now(), 'active', {
+              totalInputChars: inputChars,
+              ...(totalOutputChars != null ? { totalOutputChars } : {}),
+              ...failTokenDetails,
+              accumulateUsage: true,
+            })
             throw activeCancelledError(combinedSignal)
           }
           ctl.history?.failAttempt(targetTurn, targetSeq, error, true, {
@@ -2844,6 +2868,7 @@ export async function runActiveCompaction(ctl, signal) {
             inputChars,
             totalInputChars: inputChars,
             ...(totalOutputChars != null ? { totalOutputChars } : {}),
+            accumulateUsage: true,
             ...failTokenDetails,
             maxTokens,
             reasoningEffort: reasoningEffort ?? null,
@@ -2988,6 +3013,26 @@ function noteWorkerFailure(ctl, error, cancelled, target = null, cancelMessage =
   }
 }
 
+// The oldest eligible uncovered unit has exhausted its bounded retries on
+// the current compression route and history digest: automatic compression
+// is paused for it (compressOnce would only burn one more doomed request
+// per later turn). Switching the compression route/model, covering the
+// unit via active compaction, or a history-digest change lifts the pause.
+function retryDigestMatches(ctl, view, seq, digest) {
+  if (typeof ctl.digests !== 'function') return true
+  return matchesDigest(ctl.digests(view), seq, digest)
+}
+
+function oldestUncoveredUnitExhausted(ctl, view) {
+  const retry = ctl.state.compression?.retry
+  if (retry?.exhausted !== true) return false
+  const closedRounds = view.transcript.closedRounds
+  const eligible = autoEligibleUnits(closedRounds, ctl.state.compressionDelayTurns)
+  const unit = nextUncoveredUnit(ctl.state, eligible, closedRounds)
+  if (!unit || !matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) return false
+  return retryDigestMatches(ctl, view, unit.endSeq, retry.historyDigest)
+}
+
 /**
  * A normally completed turn closes an automatic-compression unit. Interrupted,
  * failed or blocked turns stay pending until the next normal completion, then
@@ -3006,6 +3051,11 @@ export function enqueueTurnCompression(ctl, turn, targetSeq) {
   if (!closedRounds.some(r => r.turn === turn && r.endSeq === targetSeq)) return null
   const endedUnit = compressionUnitForEnd(closedRounds, targetSeq)
   if (!endedUnit || endedUnit.endTurn !== turn) return null
+  // compressOnce always starts from the oldest uncovered unit, which may be
+  // far older than the unit that just ended (delay 0 enqueues the ended
+  // unit). When that oldest unit is exhausted on the current route/digest,
+  // pause instead of re-queueing it on every later turn.
+  if (oldestUncoveredUnitExhausted(ctl, view)) return null
   if (!ctl.state.compressionDelayTurns) {
     enqueueTask(ctl, {
       targetTurn: endedUnit.endTurn,
@@ -3043,7 +3093,8 @@ export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
   if (!unit || (throughSeq !== undefined && unit.endSeq > throughSeq)) return 0
   const retry = ctl.state.compression?.retry
   if (reason !== 'manual' && retry?.exhausted &&
-    matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) return 0
+    matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view)) &&
+    retryDigestMatches(ctl, view, unit.endSeq, retry.historyDigest)) return 0
   return Number(enqueueTask(ctl, {
     targetTurn: unit.endTurn, targetSeq: unit.endSeq,
     startTurn: unit.startTurn, startSeq: unit.startSeq,
@@ -3217,13 +3268,7 @@ export function memoryIsCurrent(ctl) {
 }
 
 export function isCurrentUnitExhausted(ctl, view = ctl.view()) {
-  const retry = ctl.state.compression?.retry
-  if (retry?.exhausted !== true) return false
-  const closedRounds = view.transcript.closedRounds
-  const eligible = autoEligibleUnits(closedRounds, ctl.state.compressionDelayTurns)
-  const unit = nextUncoveredUnit(ctl.state, eligible, closedRounds)
-  if (!unit) return false
-  return matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))
+  return oldestUncoveredUnitExhausted(ctl, view)
 }
 
 function extendRunningBacklog(ctl) {

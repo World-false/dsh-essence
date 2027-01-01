@@ -120,6 +120,7 @@ function createClientHarness(rpcImpl, { mockRulerRect = null, mockTickCells = nu
       const slot = inst.hooks[i] ??= {}
       if (slot.deps && deps.length === slot.deps.length && deps.every((d, idx) => Object.is(d, slot.deps[idx]))) return
       slot.deps = deps
+      slot.effect = effect
       inst.effects.push(() => {
         slot.cleanup?.()
         slot.cleanup = effect()
@@ -1277,6 +1278,7 @@ test('batch3 #19: ruler total visible context and share percent include retained
         hasMemory: false,
         memoryEstimatedTokens: 0,
         retainedEstimatedTokens: 1000,
+        headerEstimatedTokens: 999,
         fixedRetainedEstimatedTokens: 1200,
         mainEstimatedTokens: 2200,
         compressionDelayTurns: 0,
@@ -1297,12 +1299,272 @@ test('batch3 #19: ruler total visible context and share percent include retained
   ov = await h.settle('ov', Overlay, p)
   modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
   const text = textOf(modal.tree)
-  assert.match(text, /当前可见上下文约\s+2,000\s+tokens/)
+  // fixedRetainedEstimatedTokens (1200) wins over retained+header (1000+999):
+  // total visible = 400 + 600 + 1200 = 2200 tokens -> share = 1000/2200 = 45%.
+  assert.match(text, /当前可见上下文约\s+2,200\s+tokens/)
   assert.match(text, /~1,000/)
   const animated = collectNodes(modal.tree).filter(n => typeof n.tag === 'function' && typeof n.props?.value === 'number')
   assert.ok(animated.some(n => n.props.value === 1000), `expected selected AnimatedNumber(1000), got ${animated.map(n => n.props.value)}`)
   const shareNode = animated.find(n => typeof n.props.format === 'function')
   assert.ok(shareNode, 'expected share percent AnimatedNumber')
-  assert.equal(shareNode.props.value, 50)
-  assert.equal(shareNode.props.format(shareNode.props.value), '50%')
+  assert.equal(shareNode.props.value, 45)
+  assert.equal(shareNode.props.format(shareNode.props.value), '45%')
+})
+
+test('paused FailureNotice (zh): explains the pause, data safety and recovery, and dismisses by paused id', async () => {
+  const notice = {
+    id: 'seq20:digest:MAX_TOKENS:paused', paused: true, exhausted: true,
+    turn: 4, seq: 20, startTurn: 2, endTurn: 4,
+    errorCode: 'MAX_TOKENS', errorMessage: 'output cap', coveredThroughTurn: 1, updatedAt: 2000,
+  }
+  const h = createClientHarness(method => (method === 'compressionNotice' ? ok({ notice }) : ok(true)))
+  const Notice = h.slots.get('slim-failure-notice')
+  const props = { sessionId: 'sess-paused-zh', useSession: sel => sel({ running: false }), useProjection: () => 'slim-standard' }
+  let inst = await h.settle('notice', Notice, props)
+  const text = textOf(inst.tree)
+  assert.match(text, /第 2～4 轮自动压缩已暂停/)
+  assert.match(text, /请切更大模型或运行 \/compact 恢复/)
+  assert.match(text, /记忆至第 1 轮，原文已保留/)
+
+  const dismissBtn = collectNodes(inst.tree).find(n => n.tag === 'button' && /知道了/.test(textOf(n)))
+  assert.ok(dismissBtn, 'paused notice should expose the dismiss button')
+  dismissBtn.props.onClick()
+  inst = await h.settle('notice', Notice, props)
+  assert.equal(inst.tree, null, 'dismissed paused notice must disappear')
+  assert.ok(
+    h.calls.some(c => c.method === 'dismissCompressionNotice' && c.payload?.id === notice.id),
+    'dismissal must be reported with the paused notice id',
+  )
+})
+
+test('paused FailureNotice (en): explains the pause, data safety and recovery in English', async () => {
+  const notice = {
+    id: 'seq10:digest:CONTEXT_WINDOW_EXCEEDED:paused', paused: true, exhausted: true,
+    turn: 1, seq: 10, startTurn: 1, endTurn: 1,
+    errorCode: 'CONTEXT_WINDOW_EXCEEDED', errorMessage: 'too long', coveredThroughTurn: 0, updatedAt: 1000,
+  }
+  const h = createClientHarness(method => (method === 'compressionNotice' ? ok({ notice }) : ok(true)), { lang: 'en' })
+  const Notice = h.slots.get('slim-failure-notice')
+  const props = { sessionId: 'sess-paused-en', useSession: sel => sel({ running: false }), useProjection: () => 'slim' }
+  const inst = await h.settle('notice', Notice, props)
+  const text = textOf(inst.tree)
+  assert.match(text, /Turn 1 auto-compression paused/)
+  assert.match(text, /switch to a larger model or run \/compact to resume/)
+  assert.match(text, /No memory yet; originals kept/)
+  assert.equal(/[\u4e00-\u9fff]/.test(text), false, `unexpected Chinese text in EN mode: ${text}`)
+})
+
+test('directed #2: ruler share falls back to retained+header when fixedRetainedEstimatedTokens is absent', async () => {
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [
+          { id: 'r1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', preview: 'q1', estimatedMainTokens: 400 },
+          { id: 'r2', kind: 'round', startTurn: 2, endTurn: 2, label: '第 2 轮', shortLabel: '2', preview: 'q2', estimatedMainTokens: 600 },
+        ],
+        totalClosedRounds: 2,
+        hasMemory: false,
+        memoryEstimatedTokens: 0,
+        retainedEstimatedTokens: 1000,
+        headerEstimatedTokens: 200,
+        compressionDelayTurns: 0,
+        busy: false,
+      })
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-retained-fallback', useProjection: () => 'slim' }
+  await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-retained-fallback' })
+  let ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const text = textOf(modal.tree)
+  // Total visible = 400 + 600 + (1000 retained + 200 header) = 2200 -> share 45%.
+  assert.match(text, /当前可见上下文约\s+2,200\s+tokens/)
+  const shareNode = collectNodes(modal.tree).filter(n => typeof n.tag === 'function' && typeof n.props?.value === 'number').find(n => typeof n.props.format === 'function')
+  assert.ok(shareNode, 'expected share percent AnimatedNumber')
+  assert.equal(shareNode.props.value, 45)
+})
+
+test('directed #3: /compact available prefers preset on session; overlay records synchronously and survives transient empty preset', async () => {
+  const h = createClientHarness(async () => ok(true))
+  const Overlay = h.slots.get('slim-compact-dialog')
+  // Direct-field sessions are available before any overlay mounts or cache fills.
+  assert.equal(h.commandDecorator.available({ sessionId: 'd1', agentPreset: 'slim' }), true)
+  assert.equal(h.commandDecorator.available({ sessionId: 'd2', presetId: 'slim-standard' }), true)
+  assert.equal(h.commandDecorator.available({ sessionId: 'd3', agentPreset: 'native-default' }), false)
+  assert.equal(h.commandDecorator.available({ sessionId: 'unknown' }), false)
+  // First render records the preset synchronously, before effects flush.
+  h.renderOnce('ov3', Overlay, { sessionId: 'sess-sync', useProjection: () => 'slim' })
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-sync' }), true, 'preset must be recorded during render, before useEffect')
+  // A direct field on the session wins over the cache.
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-sync', agentPreset: 'other' }), false)
+  h.flushEffects(h.instances.get('ov3'))
+  // A transient empty preset must not erase the known-good cache entry.
+  h.renderOnce('ov3', Overlay, { sessionId: 'sess-sync', useProjection: () => '' })
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-sync' }), true, 'transient empty preset must not clear the cached preset')
+  // Genuine unmount cleanup removes the cache entry.
+  h.unmountInstance('ov3')
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-sync' }), false, 'unmount cleanup must clear the cached preset')
+})
+
+test('directed #6: rapid double-click on start sends exactly one compactGenerate RPC', async () => {
+  const preview = {
+    previewId: 'pv-dbl',
+    status: 'ready',
+    completedCount: 1,
+    totalCount: 1,
+    succeededCount: 1,
+    failedCount: 0,
+    groups: [{
+      id: 'g1', label: '1', status: 'success', stale: false, defaultChecked: true,
+      beforeTokens: 200, afterTokens: 80, savedTokens: 120, savedPercent: 60,
+      beforeContent: 'BEFORE', afterContent: 'AFTER',
+    }],
+  }
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }],
+        hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1,
+      })
+    }
+    if (method === 'compactGenerate' || method === 'compactProgress') return ok(preview)
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const p = { sessionId: 'sess-dbl', useProjection: () => 'slim-standard' }
+  let ov = await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-dbl' })
+  ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const genBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩')
+  assert.ok(genBtn)
+  // Two clicks in the same tick, before React re-renders to the generating phase.
+  genBtn.props.onClick()
+  genBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.equal(h.calls.filter(c => c.method === 'compactGenerate').length, 1, 'double-click must send exactly one compactGenerate RPC')
+  assert.equal(h.calls.some(c => c.method === 'compactCancel' || c.method === 'compactDiscard'), false, 'the single generation must not be cancelled/discarded by a second click')
+})
+
+test('directed #10: minimized preview restore with failed validation keeps preview visible, footer exits validating, commit stays disabled until retry succeeds', async () => {
+  const snapshot = {
+    previewId: 'pv-restore',
+    status: 'ready',
+    completedCount: 1,
+    totalCount: 1,
+    succeededCount: 1,
+    failedCount: 0,
+    groups: [{
+      id: 'g1', label: '1', status: 'success', stale: false, defaultChecked: true,
+      beforeTokens: 200, afterTokens: 80, savedTokens: 120, savedPercent: 60,
+      beforeContent: 'BEFORE', afterContent: 'AFTER',
+    }],
+  }
+  let progressFails = false
+  const h = createClientHarness(async (method) => {
+    if (method === 'compactInspect') {
+      return ok({
+        items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }],
+        hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1,
+      })
+    }
+    if (method === 'compactGenerate') return ok(snapshot)
+    if (method === 'compactProgress') {
+      return progressFails
+        ? { ok: false, error: { code: 'PROVIDER_ERROR', message: '校验服务暂不可用' } }
+        : ok(snapshot)
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const Dock = h.slots.get('slim-compact-dock')
+  const p = { sessionId: 'sess-restore10', useProjection: () => 'slim-standard' }
+  let ov = await h.settle('ov', Overlay, p)
+  h.commandDecorator.ui.run({ sessionId: 'sess-restore10' })
+  ov = await h.settle('ov', Overlay, p)
+  let modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '一键全选').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  assert.ok(collectNodes(modal.tree).some(n => n.props?.className === 'slim-cm-preview-row'), 'preview rows visible before minimize')
+  // Minimize the preview, then restore it while validation RPCs fail.
+  collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '暂时收起').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  assert.equal(ov.tree, null, 'modal minimized')
+  h.unmountInstance('modal') // overlay returning null unmounts the modal in React; mirror that here
+  progressFails = true
+  let dock = await h.settle('dock', Dock, p)
+  collectNodes(dock.tree).find(n => n.tag === 'button' && textOf(n) === '恢复预览').props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  // Failed validation: preview stays visible, footer no longer stuck on validating, commit locked.
+  assert.ok(collectNodes(modal.tree).some(n => n.props?.className === 'slim-cm-preview-row'), 'preview rows must remain visible after validation failure')
+  assert.match(textOf(modal.tree), /校验当前历史失败：校验服务暂不可用/)
+  assert.match(textOf(modal.tree), /预览校验失败/)
+  assert.doesNotMatch(textOf(modal.tree), /正在校验当前历史，请稍候/, 'footer must not stay on validating after failure')
+  const commitBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && /替换已勾选内容/.test(textOf(n)))
+  assert.ok(commitBtn)
+  assert.equal(commitBtn.props.disabled, true, 'commit must stay disabled until validation passes')
+  const checkbox = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-checkbox')
+  assert.equal(checkbox.props.disabled, true, 'preview stays read-only while unvalidated')
+  // Retry with a healthy backend: validation passes and commit unlocks.
+  progressFails = false
+  const retryBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '重试')
+  assert.ok(retryBtn, 'failed validation must offer retry')
+  retryBtn.props.onClick()
+  ov = await h.settle('ov', Overlay, p)
+  modal = await h.settle('modal', ov.tree.tag, ov.tree.props)
+  const textAfter = textOf(modal.tree)
+  assert.doesNotMatch(textAfter, /校验当前历史失败/, 'error bar clears after successful retry')
+  assert.doesNotMatch(textAfter, /正在校验当前历史，请稍候/)
+  const commitBtnAfter = collectNodes(modal.tree).find(n => n.tag === 'button' && /替换已勾选内容/.test(textOf(n)))
+  assert.equal(commitBtnAfter.props.disabled, false, 'commit re-enables after successful revalidation')
+  assert.ok(collectNodes(modal.tree).some(n => n.props?.className === 'slim-cm-preview-row'), 'preview rows still visible after retry')
+})
+
+test('directed #3: CompactDialogOverlay keeps session preset cache across React StrictMode double-mount and concurrent instances', async () => {
+  const h = createClientHarness(() => ok(true))
+  const Overlay = h.slots.get('slim-compact-dialog')
+
+  // Case 1: StrictMode cleanup -> re-setup without re-render keeps preset cache alive.
+  let currentPreset = ''
+  const propsA = { sessionId: 'sess-strict', useProjection: () => currentPreset }
+  let inst = await h.settle('ov-strict-1', Overlay, propsA)
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), false)
+
+  // Preset arrives on a subsequent render without changing sessionId (so effect does not re-run).
+  currentPreset = 'slim-standard'
+  inst = await h.settle('ov-strict-1', Overlay, propsA)
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), true)
+
+  const effectSlot = inst.hooks.find(slot => typeof slot?.cleanup === 'function' && typeof slot?.effect === 'function')
+  assert.ok(effectSlot, 'expected CompactDialogOverlay effect slot')
+  // Simulate React StrictMode: cleanup -> setup with NO re-render in between.
+  effectSlot.cleanup()
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), false)
+  effectSlot.cleanup = effectSlot.effect()
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), true, 'StrictMode re-setup must restore sessionPresets cache without re-render')
+
+  // Case 2: Second instance mounts for the same sessionId; unmounting the first must not delete the newer entry.
+  await h.settle('ov-strict-2', Overlay, { sessionId: 'sess-strict', useProjection: () => 'slim' })
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), true)
+  h.unmountInstance('ov-strict-1')
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), true, 'older instance unmount must not evict newer owner entry')
+
+  // Unmounting the active owner clears the cache.
+  h.unmountInstance('ov-strict-2')
+  assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), false)
 })

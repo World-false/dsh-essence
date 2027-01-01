@@ -634,6 +634,7 @@ function streamText(output) {
 export function renderBashResult(result) {
   const out = streamText(result.stdout)
   const err = streamText(result.stderr)
+  const exitCode = result.exitCode ?? null
   let body = out
   if (err.length > 0) {
     if (body.length > 0 && !body.endsWith('\n')) body += '\n'
@@ -646,8 +647,8 @@ export function renderBashResult(result) {
   if (result.stopped !== undefined) markers.push(`[stopped: ${result.stopped}]`)
   if (result.signal !== null && result.signal !== undefined) {
     markers.push(`[killed by signal: ${result.signal}]`)
-  } else if (result.exitCode !== 0) {
-    markers.push(`[exit code: ${result.exitCode}]`)
+  } else if (exitCode !== 0) {
+    markers.push(`[exit code: ${exitCode}]`)
   }
   if (markers.length === 0) return body
   if (!body.endsWith('\n')) body += '\n'
@@ -680,10 +681,12 @@ function ringDelta(chunks) {
 }
 
 export function parseExitStatus(text) {
-  const signal = /\n\[killed by signal: ([^\]\n]+)\]$/.exec(text)
+  const signal = /(?:^|\n)\[killed by signal: ([^\]\n]+)\]\s*$/.exec(text)
   if (signal?.[1] !== undefined) return { body: text.slice(0, signal.index), signal: signal[1] }
-  const exit = /\n\[exit code: (\d+)\]$/.exec(text)
-  if (exit?.[1] !== undefined) return { body: text.slice(0, exit.index), exitCode: Number(exit[1]) }
+  const exit = /(?:^|\n)\[exit code: (-?\d+|null)\]\s*$/.exec(text)
+  if (exit?.[1] !== undefined) {
+    return { body: text.slice(0, exit.index), exitCode: exit[1] === 'null' ? null : Number(exit[1]) }
+  }
   return { body: text, exitCode: 0 }
 }
 
@@ -777,7 +780,7 @@ function bashDescription(promote) {
     + 'Each call runs in a fresh process; pass `workdir` instead of using `cd`. '
     + 'File read/write tools use native Windows paths (`C:\\...`); Git Bash uses POSIX-style paths where needed (convert with `cygpath -w <path>` when passing paths to native Windows tools). '
     + '`MSYS_NO_PATHCONV=1` and UTF-8 Python settings are injected by default unless overridden. '
-    + 'Non-zero exits are reported as `[exit code: N]`. '
+    + 'Non-zero exits are reported as `[exit code: N]`; an aborted command with no exit code is reported as `[exit code: null]`. '
     + 'Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. '
     + timeoutClause + ' '
     + 'Pass `run_in_background: true` to start a background job immediately and manage it with `job_output`, `job_kill`, and `job_list`. '
@@ -803,7 +806,11 @@ function validateBashArgs(args, hasBackground) {
   }
 }
 
-function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMode, platform, jobs, pidTracker, killPidTree }) {
+function isMissingExecutableError(error) {
+  return error?.code === 'ENOENT' || error?.cause?.code === 'ENOENT'
+}
+
+function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMode, platform, jobs, pidTracker, killPidTree, invalidateBashInfo = () => {} }) {
   const background = jobs !== undefined
   const promote = background
   const properties = {
@@ -981,8 +988,8 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
               }
               return {
                 status: 'completed',
-                detail: `exit code: ${outcome.exitCode ?? 0}`,
-                exitCode: outcome.exitCode ?? 0,
+                detail: outcome.exitCode == null ? 'exit code: unknown (aborted)' : `exit code: ${outcome.exitCode}`,
+                exitCode: outcome.exitCode ?? null,
               }
             } finally {
               guard.settle()
@@ -990,6 +997,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
           })().catch((error) => {
             guard.settle()
             spawnError = error
+            if (isMissingExecutableError(error)) invalidateBashInfo()
             return { status: 'failed', detail: String(error?.message ?? error) }
           })
           return {
@@ -1126,6 +1134,7 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
       }
     } catch (error) {
       if (exec.signal?.aborted && !timedOut) throw toolAborted()
+      if (isMissingExecutableError(error)) invalidateBashInfo()
       throw error
     } finally {
       guard.settle()
@@ -1228,6 +1237,9 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
 export function createGitBashManager(ctx, options = {}) {
   const platform = options.platform ?? process.platform
   const detect = options.detect ?? (() => detectGitBash({ platform }))
+  const now = options.now ?? (() => Date.now())
+  const positiveTtlMs = options.positiveTtlMs ?? DEFAULT_DETECT_CACHE_TTL_MS
+  const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_DETECT_NEGATIVE_TTL_MS
   const isEnabled = options.isEnabled ?? (() => ctx.get?.('slimSettings')?.get?.()?.useGitBashInFullAccess === true)
   const resolveSandboxMode = options.resolveSandboxMode
     ?? (session => ctx.get?.('sandboxPolicy')?.resolve?.({ session })?.mode)
@@ -1242,11 +1254,22 @@ export function createGitBashManager(ctx, options = {}) {
   const pidTracker = createPidTracker(platform)
 
   let cachedBashInfo = null
-  const getBashInfo = () => {
-    if (cachedBashInfo?.available) return cachedBashInfo
+  const getBashInfo = ({ refresh = false } = {}) => {
+    if (!refresh && cachedBashInfo && now() < cachedBashInfo.expiresAt) {
+      return cachedBashInfo.value
+    }
     const probed = detect()
-    if (probed?.available) cachedBashInfo = probed
-    return probed
+    const normalized = probed && typeof probed === 'object'
+      ? probed
+      : { available: false, path: null, kind: null, rootDir: null, reason: 'not-found' }
+    cachedBashInfo = {
+      value: normalized,
+      expiresAt: now() + (normalized.available ? positiveTtlMs : negativeTtlMs),
+    }
+    return normalized
+  }
+  const invalidateBashInfo = () => {
+    cachedBashInfo = null
   }
 
   let activeJobs = options.jobs !== undefined ? options.jobs : ctx.get?.('jobs')
@@ -1262,6 +1285,7 @@ export function createGitBashManager(ctx, options = {}) {
         jobs: activeJobs,
         pidTracker,
         killPidTree,
+        invalidateBashInfo,
       })
     }
     return toolDef
@@ -1345,6 +1369,7 @@ export function createGitBashManager(ctx, options = {}) {
     platform,
     registry,
     getBashInfo,
+    invalidateBashInfo,
     shouldUseGitBash,
     syncAgent,
     releaseAgent,

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { enqueueTurnCompression, isCurrentUnitExhausted, maybeStartCatchup, resolveCompressionRoute } from '../src/compression.js'
+import { enqueueTurnCompression, enqueueUncoveredRounds, isCurrentUnitExhausted, maybeStartCatchup, resolveCompressionRoute, startCompressionWorker } from '../src/compression.js'
 import { makeController, normalizeState } from '../src/controller.js'
 import { normalizeConfig } from '../src/index.js'
 import { appendOnlySession, proofsFor } from './helpers/memory-fixture.mjs'
@@ -154,12 +154,17 @@ test('large material stops at six conditions and resumes with the saved reduced 
   assert.ok(retry.plan.chunkBudget < 6000)
   const resumed = restart(() => 'stop')
   assert.deepEqual(resumed.state.compression.retry, retry)
-  await enqueueTurnCompression(resumed, 2, appendTurn(2))
+  // A fresh normal turn no longer re-queues the exhausted unit on the same
+  // route/digest; only an explicit manual catch-up resumes its saved plan.
+  assert.equal(enqueueTurnCompression(resumed, 2, appendTurn(2)), null)
+  assert.equal(calls.length, 6, 'exhausted unit must not burn another model request per turn')
+  assert.equal(enqueueUncoveredRounds(resumed, 'manual'), 1)
+  await startCompressionWorker(resumed)
   assert.equal(promptText(calls[6]), promptText(calls[5]))
   assert.equal(resumed.state.memory.coversThroughTurn, 2)
 })
 
-test('exhaustion stops background polling, a fresh turn recovers the backlog automatically', async () => {
+test('exhaustion stops background polling and fresh turns; switching the compression route recovers the backlog', async () => {
   const { appendTurn, calls, restart } = recoveryFixture({ compressionRetries: 8 })
   appendTurn(1)
   const ctl = restart(() => 'max-tokens')
@@ -168,11 +173,18 @@ test('exhaustion stops background polling, a fresh turn recovers the backlog aut
   assert.equal(ctl.state.compression.retry.exhausted, true)
   const resumed = restart(() => 'stop')
   assert.equal(maybeStartCatchup(resumed, { ignoreThrottle: true }), null)
-  await enqueueTurnCompression(resumed, 2, appendTurn(2))
+  const turn2EndSeq = appendTurn(2)
+  assert.equal(enqueueTurnCompression(resumed, 2, turn2EndSeq), null, 'a fresh normal turn must not re-queue the exhausted unit')
+  assert.equal(calls.length, 3, 'no further model requests while paused on the same route')
+  assert.equal(resumed.state.memory, null)
+  // Switching the compression model/route lifts the pause: the backlog
+  // compresses in order from a fresh plan on the new route.
+  const switched = restart(() => 'stop', { summarizationProvider: 'fake', summarizationModel: 'new' })
+  await enqueueTurnCompression(switched, 2, turn2EndSeq)
   assert.deepEqual(calls.slice(3).map(roundsIn), [[1], [2]])
-  assert.deepEqual(calls.slice(3).map(o => o.maxTokens), [16384, 4096])
-  assert.equal(resumed.state.memory.coversThroughTurn, 2)
-  assert.equal(resumed.state.compression.retry, null)
+  assert.deepEqual(calls.slice(3).map(o => o.maxTokens), [4096, 4096])
+  assert.equal(switched.state.memory.coversThroughTurn, 2)
+  assert.equal(switched.state.compression.retry, null)
 })
 
 test('a retry is bound to the original history and model route', async () => {
@@ -617,8 +629,8 @@ test('CONTEXT_WINDOW_EXCEEDED persists bounded retry plan, stops on exhaustion w
   const turn3Main = mainCalls(host).at(-1).messages.map(textOf).join('\n')
   assert.match(turn3Main, /VALID-TURN-1-MEMORY/)
   assert.match(turn3Main, /第三轮正常问题/)
-  // At most 1 background probe on turn/end (never repeated pre-step catch-up retries).
+  // No background probe on turn/end while the exhausted unit pauses auto-compression.
   await sleep(60)
-  assert.ok(compCalls.length - callsBeforeTurn3 <= 1, `expected at most 1 probe, got ${compCalls.length - callsBeforeTurn3}`)
+  assert.equal(compCalls.length - callsBeforeTurn3, 0, `expected no probe while paused, got ${compCalls.length - callsBeforeTurn3}`)
   assert.equal(store.load(sessionId).memory.coversThroughTurn, 1)
 })
