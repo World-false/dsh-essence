@@ -47,6 +47,7 @@ const CONFIG_DEFAULTS = {
   summaryMaxTokens: undefined,
   compressionMaxOutputTokens: undefined,
   maxMemoryChars: undefined,
+  memoryConsolidationThresholdChars: 24000,
   compressionRetries: 1,
   compressionRetryDelayMs: 500,
   catchupBackoffMs: 15000,
@@ -94,6 +95,15 @@ export function normalizeConfig(input = {}, logger = undefined) {
   config.maxMemoryChars = integerOr(config.maxMemoryChars, CONFIG_DEFAULTS.maxMemoryChars, 4000)
   if (raw.maxMemoryChars !== undefined && config.maxMemoryChars === CONFIG_DEFAULTS.maxMemoryChars) {
     warnInvalid('maxMemoryChars', 'must be an integer >= 4000')
+  }
+  config.memoryConsolidationThresholdChars = integerOr(
+    config.memoryConsolidationThresholdChars,
+    CONFIG_DEFAULTS.memoryConsolidationThresholdChars,
+    0,
+  )
+  if (raw.memoryConsolidationThresholdChars !== undefined
+    && raw.memoryConsolidationThresholdChars !== config.memoryConsolidationThresholdChars) {
+    warnInvalid('memoryConsolidationThresholdChars', 'must be an integer >= 0')
   }
   config.compressionRetries = integerOr(config.compressionRetries, CONFIG_DEFAULTS.compressionRetries, 0)
   config.compressionRetryDelayMs = integerOr(config.compressionRetryDelayMs, CONFIG_DEFAULTS.compressionRetryDelayMs, 0)

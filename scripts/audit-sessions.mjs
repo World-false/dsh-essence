@@ -56,6 +56,8 @@ const SURFACE_APPEND_TYPES = new Set([
 const PROJECTION_EVENT_TYPES = new Set(['image/offload'])
 const ACTIVE_GRACE_MS = 2 * 60 * 1000
 const MEMORY_BLOAT_CHARS = 35_000
+const REDUNDANT_REWRITE_NOOP_MAX_CHARS = 300
+const REDUNDANT_REWRITE_MIN_CHARS = 1500
 const CACHE_DROP_PREV_INPUT_MIN = 50_000
 const CACHE_DROP_HIT_RATE_MAX = 0.3
 const HIGH_LATENCY_MS = 60_000
@@ -1821,20 +1823,41 @@ export function auditSession({
     const prev = autoSuccessAsc[i - 1]
     const curr = autoSuccessAsc[i]
     if (prev.summaryDigest !== curr.summaryDigest) continue
+    const summaryText = loadedSummaryTextByRec.get(curr)
+    if (typeof summaryText === 'string' && isEmptyMemory(summaryText)) continue
+    const memChars = curr.memoryChars ?? (typeof summaryText === 'string' ? summaryText.length : 0)
     const billed = billedInputTokens(curr)
     const outTok = curr.outputTokens ?? 0
-    const outChars = curr.totalOutputChars ?? curr.outputChars ?? 0
     const inChars = curr.totalInputChars ?? curr.inputChars ?? 0
-    const substantial = outTok >= 500
-      || outChars >= 1500
-      || (billed >= 30_000 && outTok >= 200)
-      || (billed === 0 && outChars >= 1500 && inChars >= 20_000)
+    const hasStreamedOutputChars = Number.isSafeInteger(curr.totalOutputChars)
+    let substantial = false
+    let outLabel = ''
+    if (hasStreamedOutputChars) {
+      const streamedChars = curr.totalOutputChars
+      // Small streamed output (e.g. tools-mode finish_memory({}) with high hidden reasoning tokens)
+      // or output far smaller than memory is a clean no-op / lightweight check, not a redundant rewrite.
+      const tinyComparedToMemory = memChars > 0
+        && streamedChars < Math.min(REDUNDANT_REWRITE_MIN_CHARS, Math.floor(memChars * 0.5))
+      if (streamedChars > REDUNDANT_REWRITE_NOOP_MAX_CHARS && !tinyComparedToMemory) {
+        substantial = streamedChars >= REDUNDANT_REWRITE_MIN_CHARS
+          || (memChars >= 500 && streamedChars >= Math.floor(memChars * 0.8))
+      }
+      outLabel = `${streamedChars} chars${outTok > 0 ? ` / ${outTok} tok` : ''}`
+    } else {
+      // Legacy records predate totalOutputChars (always full text-mode output).
+      const legacyOutChars = curr.outputChars ?? 0
+      substantial = legacyOutChars >= REDUNDANT_REWRITE_MIN_CHARS
+        || outTok >= 500
+        || (billed >= 30_000 && outTok >= 200)
+        || (billed === 0 && legacyOutChars >= REDUNDANT_REWRITE_MIN_CHARS && inChars >= 20_000)
+      outLabel = outTok > 0 ? `${outTok} tok` : `${legacyOutChars} chars`
+    }
     if (substantial) {
       findings.push({
         severity: 'warn',
         ruleId: 'memory.redundant_rewrite',
-        summary: `连续自动压缩摘要 SHA-256 完全一致却消耗较大输入/输出（in=${billed || inChars}, out=${outTok || outChars}）`,
-        clue: `turn=${prev.turn}->${curr.turn}, seq=${curr.seq}`,
+        summary: `连续自动压缩摘要 SHA-256 完全一致却生成了大量重写输出（in=${billed || inChars}, out=${outLabel}）`,
+        clue: `turn=${prev.turn}->${curr.turn}, seq=${curr.seq}${curr.compressionMode ? `, mode=${curr.compressionMode}` : ''}`,
       })
     }
   }

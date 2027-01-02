@@ -57,7 +57,7 @@ Nothing to retain.`
 ${DATA_LANGUAGE_RULES}
 Edit the virtual file /memory.md with the provided tools (read, write, edit, finish_memory). Organize it to suit the content, starting with "## Memory".
 - The user message below already contains the complete current content of /memory.md in its [Current /memory.md] section (with line numbers, or an empty-file notice when memory is empty). You do not need to call read before editing; call read anytime to get the latest full content after your own edits.
-- edit replaces old_string with new_string (by default old_string must match uniquely; pass replace_all: true to replace every occurrence; pass new_string: "" to delete). Line numbers in read output are for locating only — never copy them into old_string. For targeted updates, use edit with a small, minimal unique anchor — do not put whole sections or most of the existing file into old_string. Use write only for an empty file or when roughly more than half the content needs reordering or rewriting.
+- edit replaces old_string with new_string (by default old_string must match uniquely; pass replace_all: true to replace every occurrence; pass new_string: "" to delete). Line numbers in read output are for locating only — never copy them into old_string. For targeted updates, use edit with a small, minimal unique anchor — do not put whole sections or most of the existing file into old_string. Use write for an empty file, when roughly more than half the content needs reordering or rewriting, or when /memory.md has accumulated noticeable obsolete items, cross-section duplicates, or overgrown trailing-update lines and needs reorganization into a clean topic-based current state.
 - Make all needed edits in one batch and call finish_memory. If any tool call fails (for example old_string not found or not unique), your successful edits in that batch are kept and you will get an extra round with the error details — fix only the failed calls and call finish_memory.
 - If /memory.md already accurately reflects all valid current facts — including when it already holds the two-line empty memory below and nothing new needs recording — call finish_memory directly without editing or rewriting it.
 - Never reply with raw memory text or status chatter. Only use tool calls.
@@ -76,6 +76,9 @@ User messages and delivered replies in the new records normally remain visible v
 Consider what the assistant would miss after reading the summaries and dialogue, and how that would affect understanding, answers, further work or verification. Avoid repeating facts clear from the summaries or dialogue. Include context when needed to connect scattered evidence, explain decisions and their conditions, track unfinished work or retain important early constraints.
 Keep consequential changes, verification scope, lessons from failures, risks and blockers. Include transient states, investigative steps or intermediate figures only when they affect conclusions or future work. Identical results may share one reference, but assess each call's status separately.
 Keep memory concise: do NOT only append. When long static reference material (such as source-code or mechanism notes already written into project documents/files) is no longer needed for the active task, replace the long block with a short pointer containing the file path (and turn number if helpful).
+Organize memory by topic as a single source of truth: do NOT write turn-by-turn diary headings or entries (such as "## Turn N", "### Turn N", or "- Turn N:"), and do NOT record the same item in two places (for example both a current-task section and an evidence log).
+Update state changes in place: when status advances, an error is fixed, an approach is abandoned, or a task is resolved, replace or delete the outdated wording directly (especially stale "awaiting", "pending", or "superseded" trails) instead of appending "Turn X supersedes ..." chains onto existing bullets.
+Collapse finished or abandoned side-tracks: for completed upgrade or troubleshooting trials, superseded research branches, and old drafts, keep only a single sentence with the final outcome or decision plus a turn pointer (the main model can look up details with read_chat_turn or read_tool_call).
 ${updateMemoryLines}
 
 ${TOOL_LOOKUP_GUIDANCE}
@@ -171,6 +174,7 @@ export function buildCompressionUserPrompt({
   batchIndex,
   batchCount,
   mode = 'tools',
+  consolidationNudge = false,
 }) {
   const isTextMode = mode === 'text'
   const embeddedMemory = !isTextMode && typeof currentMemoryRead === 'string' && currentMemoryRead.length > 0
@@ -239,13 +243,16 @@ export function buildCompressionUserPrompt({
           : 'This is the last batch of this turn. Return the complete memory ready to save.',
     ] : [
       embeddedMemory
-        ? 'Use the background and dialogue to interpret the new records. The complete current /memory.md content is already provided in this message (see [Current /memory.md] above, with line numbers for locating only); you do not need to call read before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write only when empty or roughly more than half needs reordering or rewriting), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.'
-        : 'Use the background and dialogue to interpret the new records. Call read to get the complete current /memory.md content (with line numbers) before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write only when empty or roughly more than half needs reordering or rewriting), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.',
+        ? 'Use the background and dialogue to interpret the new records. The complete current /memory.md content is already provided in this message (see [Current /memory.md] above, with line numbers for locating only); you do not need to call read before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write when empty, roughly more than half needs reordering or rewriting, or /memory.md has accumulated obsolete items, duplicates, or overgrown trailing-update lines that need clean topic-based reorganization), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.'
+        : 'Use the background and dialogue to interpret the new records. Call read to get the complete current /memory.md content (with line numbers) before editing. If /memory.md already accurately reflects all valid current facts (including when it already holds the two-line empty memory and nothing new needs recording), call finish_memory directly with no edit or write. Otherwise update it in English using small targeted edit calls (or write when empty, roughly more than half needs reordering or rewriting, or /memory.md has accumulated obsolete items, duplicates, or overgrown trailing-update lines that need clean topic-based reorganization), then call finish_memory. Successful edits stay applied; if any tool call errors, you will get an extra round to fix only the failed calls. Reply only with tool calls, never raw memory text.',
       batchIndex < batchCount
         ? 'More batches follow. Defer uncertain conclusions until later evidence arrives. Call finish_memory after updating for this batch.'
         : multiTurn
           ? 'This is the last batch of this group. Call finish_memory when /memory.md is ready to save.'
           : 'This is the last batch of this turn. Call finish_memory when /memory.md is ready to save.',
+      ...(consolidationNudge
+        ? ['Consolidation reminder: /memory.md has grown large without shrinking across recent updates. While applying this update, review the whole /memory.md and use write or batched deletions to merge or remove obsolete turn logs, duplicate sections, finished/abandoned side-tracks, and overgrown single lines. Preserve all still-valid facts; there is no hard length quota.']
+        : []),
     ]),
   )
   return sections.join('\n')

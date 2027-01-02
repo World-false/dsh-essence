@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHost, tempDir, textChunks, toolCallChunks } from './helpers/host.mjs'
-import { SlimHistoryStore } from '../src/compression-history.js'
+import { normalizeHistory, SlimHistoryStore } from '../src/compression-history.js'
+import { shouldConsolidateMemory } from '../src/compression.js'
 import { SlimStore } from '../src/store.js'
 import { SlimSettingsStore } from '../src/settings.js'
 import { collectMemoryStream, runMemoryEditTool, MEMORY_EDIT_TOOLS, formatMemoryReadResult } from '../src/memory-editor.js'
@@ -703,4 +704,146 @@ test('tools multi-round preserves whitespace reasoning blocks and replayState fo
   assert.ok(replayed, 'round-1 assistant message replayed in round 2')
   assert.ok((replayed.content ?? []).some(b => b.type === 'reasoning' && b.text === '  '), 'whitespace reasoning block preserved')
   assert.deepEqual(replayed.source.replayState, { blocks: [{ type: 'reasoning' }, { type: 'tool-call' }] })
+})
+
+test('shouldConsolidateMemory: threshold, streak, shrink reset, modulo throttling, fullAnchor & digest reset', () => {
+  const makeRecs = (lengths, startSeq = 10) => lengths.map((len, idx) => ({
+    kind: 'auto',
+    status: 'success',
+    turn: idx + 1,
+    seq: startSeq + idx * 10,
+    memoryChars: len,
+    historyDigest: `d-${startSeq + idx * 10}`,
+  }))
+  const digestsFor = (recs) => new Map(recs.map(r => [r.seq, r.historyDigest]))
+  const big = '## Memory\n' + 'x'.repeat(24100)
+  const small = '## Memory\n' + 'x'.repeat(5000)
+
+  // Below threshold never triggers even with 6 non-shrinking runs.
+  const recs6 = makeRecs([1000, 2000, 3000, 4000, 5000, 5000])
+  assert.equal(shouldConsolidateMemory({ workingMemory: small, records: recs6, thresholdChars: 24000 }), false)
+
+  // Threshold 0 disables nudge.
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs6, thresholdChars: 0 }), false)
+
+  // Empty memory never triggers even with tiny threshold.
+  assert.equal(shouldConsolidateMemory({ workingMemory: '## Memory\nNothing to retain.', records: recs6, thresholdChars: 5 }), false)
+
+  // 5 non-shrinking runs -> not yet.
+  const recs5 = makeRecs([10000, 15000, 20000, 22000, 24200])
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs5, thresholdChars: 24000 }), false)
+
+  // 6 non-shrinking runs over threshold -> triggers.
+  const recs6Big = makeRecs([10000, 15000, 20000, 22000, 24100, 24110])
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs6Big, thresholdChars: 24000 }), true)
+
+  // Shrink resets streak immediately (even if still > threshold).
+  const recsShrank = makeRecs([10000, 15000, 20000, 22000, 25000, 25500, 24500])
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recsShrank, thresholdChars: 24000 }), false)
+
+  // If 7th run still did not shrink, modulo throttling prevents back-to-back trigger until 12th run.
+  const recs7 = makeRecs([10000, 15000, 20000, 22000, 24100, 24200, 24300])
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs7, thresholdChars: 24000 }), false)
+  const recs12 = makeRecs([10000, 12000, 14000, 16000, 18000, 20000, 22000, 24100, 24200, 24300, 24400, 24500])
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs12, thresholdChars: 24000 }), true)
+
+  // Full compaction anchor truncates earlier records so streak resets.
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs6Big, fullAnchor: 20, thresholdChars: 24000 }), false)
+
+  // Invalid history digest resets streak.
+  const digests = digestsFor(recs6Big)
+  digests.set(recs6Big[2].seq, 'different-digest')
+  assert.equal(shouldConsolidateMemory({ workingMemory: big, records: recs6Big, digests, thresholdChars: 24000 }), false)
+})
+
+test('auto compression: consolidation nudge triggers after 6 non-shrinking turns over threshold, stops after shrink, no hard truncation, and persists compressionMode', async t => {
+  const dir = tempDir(t, 'dsh-slim-consolidation-nudge-')
+  const sessionId = 'session-consolidation-nudge'
+  const settings = new SlimSettingsStore(dir + '/settings.json')
+  const host = await createHost({
+    slimConfig: {
+      storageDir: dir,
+      compressionRetries: 0,
+      compressionDelayTurns: 0,
+      memoryConsolidationThresholdChars: 200,
+    },
+  })
+  t.after(() => host.dispose())
+  host.ctx.provide('slimSettings', settings)
+
+  const seenPrompts = []
+  let callIndex = 0
+  host.adapter.compressionHandler = async options => {
+    callIndex += 1
+    const userPrompt = textOf(options.messages[1])
+    seenPrompts.push({ callIndex, mode: options.tools ? 'tools' : 'text', hasNudge: userPrompt.includes('Consolidation reminder:') })
+    if (!options.tools) {
+      return { kind: 'text', text: `## Memory\nText mode update turn ${callIndex}.` }
+    }
+    if (callIndex === 1) {
+      return { kind: 'chunks', chunks: toolCallChunks([
+        { id: 'w1', name: 'write', args: { content: `## Memory\n- Item 1 ${'a'.repeat(180)}\n` } },
+      ]) }
+    }
+    if (callIndex <= 6) {
+      // Grow slightly every turn (crossing 200 chars on turn 2, never shrinking through turn 6).
+      return { kind: 'chunks', chunks: toolCallChunks([
+        { id: `e${callIndex}`, name: 'edit', args: { old_string: `Item ${callIndex - 1}`, new_string: `Item ${callIndex - 1} + extra\n- Item ${callIndex}` } },
+      ]) }
+    }
+    if (callIndex === 7) {
+      // Turn 7 receives consolidation nudge; rewrite into a shorter clean memory (still allowed even if >200 — no hard truncation).
+      return { kind: 'chunks', chunks: toolCallChunks([
+        { id: 'w7', name: 'write', args: { content: `## Memory\n- Consolidated clean summary at turn 7 ${'b'.repeat(210)}\n` } },
+      ]) }
+    }
+    return { kind: 'chunks', chunks: toolCallChunks([
+      { id: `f${callIndex}`, name: 'finish_memory', args: {} },
+    ]) }
+  }
+
+  const handle = await host.ctx.agents.create({ sessionId, agentOptions: { provider: 'fake', model: 'fake-1' } })
+  t.after(async () => { await handle.dispose() })
+
+  for (let turn = 1; turn <= 8; turn += 1) {
+    host.adapter.pending.push({ kind: 'text', text: `A${turn}` })
+    host.followup(handle.agent, `Q${turn}`)
+    await handle.agent.whenIdle()
+    await waitForRecords(dir, sessionId, turn)
+  }
+
+  // Turns 1..6: no nudge. Turn 7: nudge injected! Turn 8 (after shrink at turn 7): nudge stopped!
+  assert.deepEqual(seenPrompts.slice(0, 6).map(x => x.hasNudge), [false, false, false, false, false, false])
+  assert.equal(seenPrompts[6].hasNudge, true, 'turn 7 must receive consolidation nudge after 6 non-shrinking runs over threshold')
+  assert.equal(seenPrompts[7].hasNudge, false, 'turn 8 must stop nudging after turn 7 shrank memory')
+
+  // No hard truncation: turn 7 memory is >200 chars and committed intact.
+  const committedAfter7 = new SlimStore(dir).load(sessionId).memory.summary
+  assert.ok(committedAfter7.length > 200, 'threshold is soft — no hard truncation')
+  assert.match(committedAfter7, /Consolidated clean summary at turn 7/)
+
+  // Verify compressionMode persisted as 'tools' on turns 1..8, then switch to 'text' on turn 9.
+  const toolsRecords = await waitForRecords(dir, sessionId, 8)
+  for (const rec of toolsRecords) {
+    assert.equal(rec.compressionMode, 'tools')
+  }
+
+  settings.update({ compressionMode: 'text' })
+  host.adapter.pending.push({ kind: 'text', text: 'A9' })
+  host.followup(handle.agent, 'Q9')
+  await handle.agent.whenIdle()
+  const allRecords = await waitForRecords(dir, sessionId, 9)
+  const turn9Rec = allRecords.find(r => r.turn === 9)
+  assert.equal(turn9Rec.compressionMode, 'text')
+  assert.equal(seenPrompts[8].mode, 'text')
+  assert.equal(seenPrompts[8].hasNudge, false)
+
+  // Legacy records without compressionMode normalize cleanly to null.
+  const legacyNorm = normalizeHistory({
+    schema: 1,
+    sessionId: 'legacy-s',
+    revision: 1,
+    records: [{ kind: 'auto', turn: 1, seq: 5, status: 'success', updatedAt: 100 }],
+  }, 'legacy-s')
+  assert.equal(legacyNorm.records[0].compressionMode, null)
 })

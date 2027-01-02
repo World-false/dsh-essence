@@ -1,0 +1,151 @@
+name: Release dsh-essence
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches package.json version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG#v}"
+          PKG_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")"
+          echo "Tag: ${TAG} (version: ${TAG_VERSION}), package.json version: ${PKG_VERSION}"
+          if [[ "${TAG_VERSION}" != "${PKG_VERSION}" ]]; then
+            echo "::error::Tag version (${TAG_VERSION}) does not match package.json version (${PKG_VERSION})"
+            exit 1
+          fi
+
+      - name: Verify no private dev files are present
+        run: |
+          set -euo pipefail
+          FORBIDDEN=(".agents" "AGENTS.md" ".tmp-analysis" ".codegraph")
+          for item in "${FORBIDDEN[@]}"; do
+            if [[ -e "${item}" ]] || [[ -n "$(git ls-files -- "${item}")" ]]; then
+              echo "::error::Forbidden private dev path detected: ${item}"
+              exit 1
+            fi
+          done
+          echo "Private dev path check passed."
+
+      - name: Build and verify dsh-essence.zip
+        id: pack
+        run: |
+          set -euo pipefail
+          STAGE_ROOT="${RUNNER_TEMP}/essence-stage"
+          PKG_DIR="${STAGE_ROOT}/dsh-essence"
+          ZIP_PATH="${RUNNER_TEMP}/dsh-essence.zip"
+
+          rm -rf "${STAGE_ROOT}" "${ZIP_PATH}"
+          mkdir -p "${PKG_DIR}"
+
+          for required in package.json cordis.patch.yml README.md src; do
+            if [[ ! -e "${required}" ]]; then
+              echo "::error::Required package path missing: ${required}"
+              exit 1
+            fi
+          done
+
+          cp package.json cordis.patch.yml README.md "${PKG_DIR}/"
+          cp -R src "${PKG_DIR}/src"
+
+          (
+            cd "${STAGE_ROOT}"
+            zip -r -q "${ZIP_PATH}" dsh-essence
+          )
+
+          node - "${ZIP_PATH}" <<'EOF'
+          const { execFileSync } = require('node:child_process')
+          const zipPath = process.argv[2]
+          const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
+            .split(/\r?\n/)
+            .map(s => s.trim())
+            .filter(Boolean)
+
+          if (entries.length === 0) {
+            throw new Error('dsh-essence.zip is empty')
+          }
+          const allowedTop = new Set(['package.json', 'cordis.patch.yml', 'README.md', 'src'])
+          const seenTop = new Set()
+          for (const entry of entries) {
+            if (!entry.startsWith('dsh-essence/')) {
+              throw new Error(`Unexpected top-level entry outside dsh-essence/: ${entry}`)
+            }
+            const rest = entry.slice('dsh-essence/'.length)
+            if (!rest) continue
+            const top = rest.split('/')[0]
+            if (!allowedTop.has(top)) {
+              throw new Error(`Unexpected entry inside dsh-essence/: ${entry}`)
+            }
+            seenTop.add(top)
+          }
+          for (const req of allowedTop) {
+            if (!seenTop.has(req)) {
+              throw new Error(`Required entry missing from dsh-essence.zip: dsh-essence/${req}`)
+            }
+          }
+          console.log(`Verified dsh-essence.zip (${entries.length} entries)`)
+          EOF
+
+          SHA256="$(sha256sum "${ZIP_PATH}" | awk '{print $1}')"
+          echo "dsh-essence.zip SHA-256: ${SHA256}"
+          echo "zip_path=${ZIP_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "sha256=${SHA256}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          ZIP_PATH: ${{ steps.pack.outputs.zip_path }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          TITLE="Essence ${TAG} · 让长对话更轻盈"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          COMMIT_BODY="$(git log -1 --format=%b "${TAG}" | sed -e 's/[[:space:]]*$//')"
+          if [[ -z "${COMMIT_BODY}" ]]; then
+            COMMIT_BODY="$(git log -1 --format=%s "${TAG}")"
+          fi
+
+          {
+            printf '%s\n\n' "${COMMIT_BODY}"
+            cat <<EOF
+          ## 快速安装
+
+          适用于 DeepSeek Harness（DSH）0.4.0-rc.1 及以上。
+
+          1. 下载下方附件 **dsh-essence.zip**，解压到固定位置，确认解压出的 \`dsh-essence\` 文件夹内有 \`package.json\` 和 \`cordis.patch.yml\`。
+          2. 在支持本地插件的桌面端，通过插件管理器选择这个文件夹；或使用 DSH 命令行在该文件夹的上一级目录运行（将 \`web\` 替换为实际使用的 profile）：
+
+             \`\`\`sh
+             dsh plugin --profile web add ./dsh-essence
+             \`\`\`
+
+          3. 重载插件或重启 DSH，新建空白会话并在预设列表里选择 **Essence-标准** 或 **Essence-PTC**。
+
+          ## 校验信息
+
+          - \`dsh-essence.zip\` SHA-256: \`${SHA256}\`
+          EOF
+          } > "${NOTES_FILE}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file "${NOTES_FILE}"
+            gh release upload "${TAG}" "${ZIP_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP_PATH}" --title "${TITLE}" --notes-file "${NOTES_FILE}"
+          fi

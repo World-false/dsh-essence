@@ -4,7 +4,7 @@
 
 [下载安装包](https://github.com/World-false/dsh-essence/releases/latest/download/dsh-essence.zip) · [安装指南](#安装) · [完整演示（1080p，含旁白，46 秒）](https://github.com/World-false/dsh-essence/releases/download/v0.1.1/dsh_essence_launch_1080p30.mp4)
 
-[![Essence 演示：自动整理历史工具记录，拖选对话并预览压缩结果](https://raw.githubusercontent.com/World-false/dsh-essence/v0.2.2/essence.gif)](https://github.com/World-false/dsh-essence/releases/download/v0.1.1/dsh_essence_launch_1080p30.mp4)
+[![Essence 演示：自动整理历史工具记录，拖选对话并预览压缩结果](https://raw.githubusercontent.com/World-false/dsh-essence/v0.2.3/essence.gif)](https://github.com/World-false/dsh-essence/releases/download/v0.1.1/dsh_essence_launch_1080p30.mp4)
 
 ## 安装
 
@@ -23,7 +23,7 @@
 
 ## 日常使用
 
-- **自动整理**。正常聊天即可。默认每轮结束后在后台更新工作记忆。打开会话顶部的「压缩」页可查看摘要、记忆和各轮状态。
+- **自动整理**。正常聊天即可。默认每轮结束后在后台更新工作记忆；长会话下会自动防止记忆流水账膨胀，并支持在持续增长时触发按主题的软整理（无硬字数截断）。打开会话顶部的「压缩」页可查看摘要、记忆和各轮状态。
 - **失败不空转**。自动压缩多次失败后会暂停重试，对话上方明确提醒你切换更大的模型或用 `/compact` 恢复；已覆盖的记忆和原文都保留，不会每轮重复发出一次注定失败的请求。
 - **手动精简**。在桌面端输入 `/compact`，点选或拖选轮次，可临时选择本次压缩使用的模型或思考档位，对照原文、摘要和预计变化，确认后再替换。预计变长的部分默认不勾选。
 - **回查细节**。需要复核时，直接请模型查找早先的对话或工具输出。模型可用 `read_chat_turn` 和 `read_tool_call` 读取有效历史。插件不会改写原始会话日志。
