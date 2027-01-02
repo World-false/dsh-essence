@@ -361,7 +361,7 @@ test('client settings UI and compression record detail render reasoningEffort cl
     {
       kind: 'auto', recordId: null, turn: 2, seq: 20, status: 'success', reason: 'turn',
       attempts: 1, durationMs: 1200, inputChars: 500, outputChars: 100, chunkCount: 1,
-      reasoningEffort: 'low', updatedAt: 1000, finishedAt: 2200, revision: 2,
+      reasoningEffort: 'low', generator: { provider: 'prov-x', model: 'model-y' }, updatedAt: 1000, finishedAt: 2200, revision: 2,
     },
     {
       // Legacy record without reasoningEffort field
@@ -533,6 +533,7 @@ test('client settings UI and compression record detail render reasoningEffort cl
     expandNew.props.onClick()
     viewTree = await viewHarness.settle(renderView)
     assert.match(textContent(viewTree), new RegExp(`${t('record.reasoningEffortLabel')}\\s+low`))
+    assert.match(textContent(viewTree), new RegExp(`${t('record.generatorLabel')}\\s+prov-x / model-y`))
 
     const expandOld = nodes(viewTree).find(n => n.props?.['aria-label'] === t('record.toggleExpand', { turn: 1 }))
     assert.ok(expandOld)
@@ -541,6 +542,8 @@ test('client settings UI and compression record detail render reasoningEffort cl
     // Label should appear exactly once (only for turn 2, not legacy turn 1)
     const occurrences = textContent(viewTree).split(t('record.reasoningEffortLabel')).length - 1
     assert.equal(occurrences, 1)
+    const generatorOccurrences = textContent(viewTree).split(t('record.generatorLabel')).length - 1
+    assert.equal(generatorOccurrences, 1)
   }
 
   // Backward-compatible history normalization for legacy record without reasoningEffort

@@ -293,6 +293,15 @@ function normalizeCompression(raw, events, state, digests, transcript = null) {
       exhausted: retry.exhausted === true,
       provider: retry.provider,
       model: retry.model,
+      // Pause identity includes the requested effort normalized from the
+      // setting (before model-info matching), the same口径 comparisons
+      // recompute live. Legacy records without the field keep
+      // reasoningEffortKnown === false so matchesRetry can treat them as
+      // paused only under the default setting (see compression.js).
+      reasoningEffort: typeof retry.reasoningEffort === 'string' && retry.reasoningEffort.length > 0
+        ? retry.reasoningEffort
+        : null,
+      reasoningEffortKnown: retry.reasoningEffortKnown === true || typeof retry.reasoningEffort === 'string',
     }
   }
   const last = raw.last

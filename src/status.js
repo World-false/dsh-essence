@@ -6,6 +6,136 @@ import { captureEffective, hasNativeSource } from './effective.js'
 import { effectiveDigests } from './store.js'
 import { hasPresetVisibilityPatch, resolveSettingsPath, SlimSettingsStore } from './settings.js'
 import { createGitBashDetector } from './git-bash.js'
+import { staticCompressionRoute } from './compression.js'
+
+function failureMessage(error) {
+  if (error && typeof error.message === 'string' && error.message.trim().length > 0) return error.message.trim()
+  return String(error ?? 'unknown error')
+}
+
+function reasoningSummaryOf(info) {
+  const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : []
+  if (efforts.length === 0) return undefined
+  const normalized = []
+  for (const item of efforts) {
+    const id = typeof item === 'string'
+      ? item.trim()
+      : (typeof item?.id === 'string' ? item.id.trim() : '')
+    if (!id) continue
+    const entry = { id }
+    if (item && typeof item === 'object') {
+      if (typeof item.name === 'string' && item.name.trim()) entry.name = item.name.trim()
+      if (typeof item.description === 'string' && item.description.trim()) entry.description = item.description.trim()
+    }
+    normalized.push(entry)
+  }
+  if (normalized.length === 0) return undefined
+  const summary = { efforts: normalized }
+  if (typeof info.reasoning.defaultEffort === 'string' && info.reasoning.defaultEffort.trim()) {
+    summary.defaultEffort = info.reasoning.defaultEffort.trim()
+  }
+  return summary
+}
+
+/**
+ * Aggregate the host model catalog for the settings/dialog model pickers.
+ * A provider or single-model failure is recorded in `failures` and never
+ * aborts the whole listing; without an llm service the catalog is empty.
+ */
+export async function buildModelCatalog(llm, signal) {
+  const empty = { groups: [], failures: [] }
+  if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') return empty
+  const failures = []
+  let rawProviders
+  try {
+    rawProviders = await llm.listProviders()
+  } catch (error) {
+    failures.push({ message: failureMessage(error) })
+    return { groups: [], failures }
+  }
+  const providers = []
+  const seenProviders = new Set()
+  for (const item of Array.isArray(rawProviders) ? rawProviders : []) {
+    const id = typeof item === 'string' ? item.trim()
+      : (typeof item?.id === 'string' ? item.id.trim() : '')
+    if (!id || seenProviders.has(id)) continue
+    seenProviders.add(id)
+    const name = item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim() : id
+    providers.push({ id, name })
+  }
+  const groups = []
+  for (const provider of providers) {
+    let rawModels
+    try {
+      rawModels = await llm.listModels(provider.id)
+    } catch (error) {
+      failures.push({ provider: provider.id, message: failureMessage(error) })
+      continue
+    }
+    const bases = []
+    const seenModels = new Set()
+    for (const item of Array.isArray(rawModels) ? rawModels : []) {
+      const id = typeof item === 'string' ? item.trim()
+        : (typeof item?.id === 'string' ? item.id.trim() : '')
+      if (!id || seenModels.has(id)) continue
+      seenModels.add(id)
+      const entry = {
+        id,
+        name: item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim() : id,
+      }
+      if (item && typeof item === 'object' && typeof item.description === 'string' && item.description.trim()) {
+        entry.description = item.description.trim()
+      }
+      bases.push(entry)
+    }
+    const settled = typeof llm.resolveModelInfo === 'function'
+      ? await Promise.allSettled(bases.map(base => Promise.resolve().then(() => llm.resolveModelInfo(provider.id, base.id, signal))))
+      : bases.map(() => ({ status: 'rejected', reason: new Error('llm.resolveModelInfo unavailable') }))
+    const models = bases.map((base, index) => {
+      const outcome = settled[index]
+      if (outcome?.status !== 'fulfilled') {
+        failures.push({ provider: provider.id, model: base.id, message: failureMessage(outcome?.reason) })
+        return { ...base, reasoningUnknown: true }
+      }
+      const reasoning = reasoningSummaryOf(outcome.value)
+      return reasoning ? { ...base, reasoning } : base
+    })
+    groups.push({ id: provider.id, name: provider.name, models })
+  }
+  return { groups, failures }
+}
+
+function parseModelOverride(payload) {
+  const value = payload?.modelOverride
+  if (value === undefined) return { ok: true, value: undefined }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, error: failure('invalid-request', '模型覆盖参数格式无效') }
+  }
+  if (value.mode === 'follow') {
+    if ('provider' in value || 'model' in value) {
+      return { ok: false, error: failure('invalid-request', '跟随当前会话模式不能同时携带 provider/model') }
+    }
+    return { ok: true, value: { mode: 'follow' } }
+  }
+  if (value.mode !== 'custom') return { ok: false, error: failure('invalid-request', '模型覆盖模式必须是 follow 或 custom') }
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+  const model = typeof value.model === 'string' ? value.model.trim() : ''
+  if (!provider || !model) return { ok: false, error: failure('invalid-request', '自定义压缩模型必须同时包含 provider 与 model') }
+  return { ok: true, value: { mode: 'custom', provider, model } }
+}
+
+const VALID_REASONING_OVERRIDES = new Set(['default', 'follow', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+function parseReasoningEffortOverride(payload) {
+  const value = payload?.reasoningEffortOverride
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value !== 'string' || !VALID_REASONING_OVERRIDES.has(value)) {
+    return { ok: false, error: failure('invalid-request', '思考努力程度覆盖值无效') }
+  }
+  return { ok: true, value }
+}
 
 export function apply(ctx, config = {}) {
   const waiting = new Map()
@@ -117,6 +247,19 @@ export function apply(ctx, config = {}) {
     deriveDefaultProgramToolName()
   }
   history.getProgramToolName = (sessionId) => programToolNameFor(sessionId)
+  // Effective static-config fallback route, reported alongside the
+  // persisted settings by both getSettings and updateSettings so the
+  // client's normalize never strips it on save. Not persisted.
+  const staticRouteFields = () => {
+    let staticRoute = null
+    try { staticRoute = staticCompressionRoute(config) } catch { staticRoute = null }
+    return {
+      staticCompressionRoute: staticRoute
+        ? { provider: staticRoute.provider, model: staticRoute.model }
+        : null,
+      hasStaticCompressionRoute: Boolean(staticRoute),
+    }
+  }
   history.clearProgramToolName = (sourceKey) => {
     const source = typeof sourceKey === 'string' && sourceKey.trim() ? sourceKey.trim() : ''
     if (!globalProgramToolNames.delete(source)) return
@@ -135,7 +278,17 @@ export function apply(ctx, config = {}) {
       }
       if (!owner) return failure('forbidden', '仅会话所有者可以查看或修改 Essence 设置与压缩记录')
       if (method === 'getSettings') {
-        return { ok: true, value: settings.get() }
+        const value = settings.get()
+        // Report the effective static-config fallback so the settings page
+        // and the compaction dialog can say "old static config in effect"
+        // instead of misleadingly showing "follow current session" when
+        // the settings-page route is blank. Not persisted in settings.json.
+        return { ok: true, value: { ...value, ...staticRouteFields() } }
+      }
+      if (method === 'listModels') {
+        let llm
+        try { llm = ctx.get?.('llm') } catch { llm = undefined }
+        return { ok: true, value: await buildModelCatalog(llm, signal) }
       }
       if (method === 'getShellInfo') {
         const isWindows = process.platform === 'win32'
@@ -197,7 +350,11 @@ export function apply(ctx, config = {}) {
               }
             },
           } : undefined)
-          return { ok: true, value: result.settings }
+          // Same static-fallback fields as getSettings: the client feeds
+          // this response through normalizeClientSettings, which would
+          // otherwise reset a missing static route to null/false and make
+          // the settings-page fallback note vanish until the next reload.
+          return { ok: true, value: { ...result.settings, ...staticRouteFields() } }
         } catch (error) {
           if (error?.code === 'invalid-request') {
             return failure('invalid-request', error.message)
@@ -246,11 +403,17 @@ export function apply(ctx, config = {}) {
           case 'compactGenerate': {
             const bridge = compactControllers.get(sessionId)
             if (!bridge) return failure('not-slim', '当前会话未启用 Essence 预设，无法执行主动压缩')
+            const modelOverride = parseModelOverride(payload)
+            if (!modelOverride.ok) return modelOverride.error
+            const reasoningEffortOverride = parseReasoningEffortOverride(payload)
+            if (!reasoningEffortOverride.ok) return reasoningEffortOverride.error
             return {
               ok: true,
               value: bridge.generate({
                 groups: Array.isArray(payload?.groups) ? payload.groups : undefined,
                 selectAll: payload?.selectAll === true,
+                modelOverride: modelOverride.value,
+                reasoningEffortOverride: reasoningEffortOverride.value,
               }),
             }
           }

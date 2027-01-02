@@ -268,6 +268,14 @@ window.__ModuleLoader__.load({
       // Body
       '.slim-cm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 16px; display: flex; flex-direction: column; gap: 14px; }',
       '.slim-cm-body > * { flex-shrink: 0; }',
+      '.slim-cm-modelbar { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; padding: 7px 10px; border: 0.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.2)); border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-layer-2, #f8fafc); }',
+      '.slim-cm-modelbar-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }',
+      '.slim-cm-modelbar-label { font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); white-space: nowrap; }',
+      '.slim-cm-modelbar-select { flex: none; box-sizing: border-box; height: 26px; max-width: min(300px, 62vw); padding: 0 24px 0 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.32)); border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxs-12, 12px/1 system-ui); cursor: pointer; }',
+      '.slim-cm-modelbar-select:focus { border-color: var(--dsw-alias-brand-primary, #2563eb); outline: none; }',
+      '.slim-cm-modelbar-select:disabled { opacity: .45; cursor: default; }',
+      '.slim-cm-modelbar-hint { font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-label-tertiary, #94a3b8); }',
+      '.slim-cm-diff-meta { padding: 5px 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); font: var(--dsw-font-xxs-12, 11.5px/1.4 system-ui); color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }',
       '.slim-cm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
       '.slim-cm-toolbar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
       '.slim-cm-legend { display: inline-flex; align-items: center; gap: 14px; font: var(--dsw-font-xxs-12, 12px/1.4 system-ui); color: var(--dsw-alias-label-secondary); }',
@@ -519,6 +527,7 @@ window.__ModuleLoader__.load({
       'record.cacheReadTokensLabel': '缓存读取 token',
       'record.cacheWriteTokensLabel': '缓存写入 token',
       'record.reasoningEffortLabel': '思考努力程度',
+      'record.generatorLabel': '压缩模型',
       'record.updatedLabel': '最近更新',
       'record.finishedLabel': '完成时间',
       'record.errorLabel': '失败原因',
@@ -583,9 +592,15 @@ window.__ModuleLoader__.load({
       'settings.modeText': '直接输出（旧版）',
       'settings.modeDesc': '工具编辑：通过内存编辑工具只改动记忆变化的部分，减少重复输出；直接输出：每次让模型一次性输出整份新记忆。两者只影响自动压缩。',
       'settings.modeNote': '全局即时生效，切换后下一次自动压缩立即使用新模式，无需重开会话；手动 /compact 不受影响。',
-      'settings.reasoningLabel': '压缩思考努力程度',
-      'settings.reasoningDesc': '控制压缩请求发给模型的思考档位，同时作用于自动压缩和主动 /compact。不同模型支持的档位不同：若所选档位不受支持，会自动就近匹配其支持的思考档位；若选择关闭（off）而模型不支持关闭，则改用其支持的最低档位；非推理模型会忽略该项，不会导致压缩失败。',
-      'settings.reasoningNote': '全局即时生效，下一次自动压缩或主动 /compact 立即按新设置执行，无需重开会话。',
+      'settings.modelLabel': '自动压缩模型',
+      'settings.modelDesc': '用于自动压缩（记忆提取）的模型；同时作为打开主动压缩弹窗时的初始默认模型，以及无界面执行 /compact 时的默认模型。选择「跟随当前会话」时使用当前会话选中的模型。',
+      'settings.modelNote': '全局即时生效，切换后下一次自动压缩立即改用新模型；曾因旧模型失败而暂停（耗尽重试）的轮次会自动解除暂停。主动压缩弹窗内可临时改选其他模型，仅影响当次压缩，不会修改此处设置。',
+      'settings.modelSavedUnavailable': '已保存：{name}（未在当前列表）',
+      'settings.staticFallbackNote': '此处留空时，实际生效的是旧静态配置（summarizationProvider/summarizationModel）：{name}，并非跟随当前会话。如需改为跟随当前会话，请删除该静态配置（仅在插件配置/预设配置中）或在此处选择具体模型。',
+      'settings.reasoningLabel': '自动压缩思考努力程度',
+      'settings.reasoningDesc': '控制自动压缩请求发给模型的思考档位，同时作为主动压缩弹窗打开时的默认档位与无界面 /compact 的默认档位。不同模型支持的档位不同：选中目录中的具体模型后仅列出其实际支持的档位，切换模型时若原档位不受新模型支持会自动就近调整；若选择关闭（off）而模型不支持关闭，则改用其支持的最低档位；非推理模型会忽略该项，不会导致压缩失败。',
+      'settings.reasoningNote': '全局即时生效，下一次自动压缩立即按新设置执行，无需重开会话；主动压缩弹窗与无界面 /compact 以此为默认，可在弹窗内临时覆盖。',
+      'settings.reasoningUnsupported': '该模型不支持调节思考档位',
       'settings.reasoningDefault': '模型默认',
       'settings.reasoningFollow': '跟随当前会话',
       'settings.reasoningOff': '关闭（off）',
@@ -620,6 +635,10 @@ window.__ModuleLoader__.load({
       'settings.saveError': '保存 Essence 设置失败，请稍后重试。',
       'settings.retry': '重试',
       'compact.retry': '重试',
+      'compact.modelLabel': '模型',
+      'compact.reasoningLabel': '思考努力程度',
+      'compact.settingsDefault': '沿用设置页默认',
+      'compact.settingsLoadFailed': '默认设置读取失败，将沿用设置页配置，或手动选择。',
       'compact.titleSelect': '主动压缩 · 选择轮次',
       'compact.subtitleSelect': '单击独立压缩，拖选合并。模型默认参考全部精简历史和补充记忆，确认后只替换选中内容。',
       'compact.titleGenerating': '正在生成压缩摘要',
@@ -910,6 +929,7 @@ window.__ModuleLoader__.load({
       'record.cacheReadTokensLabel': 'Cache read tokens',
       'record.cacheWriteTokensLabel': 'Cache write tokens',
       'record.reasoningEffortLabel': 'Reasoning effort',
+      'record.generatorLabel': 'Compression model',
       'record.updatedLabel': 'Last updated',
       'record.finishedLabel': 'Finished',
       'record.errorLabel': 'Failure reason',
@@ -974,9 +994,15 @@ window.__ModuleLoader__.load({
       'settings.modeText': 'Direct output (legacy)',
       'settings.modeDesc': 'Tool editing: update only changed parts of memory through in-memory edit tools to cut repeated output. Direct output: have the model rewrite the entire memory text each time. Applies to automatic compression only.',
       'settings.modeNote': 'Global and applied immediately: the next automatic compression uses the new mode without reopening sessions. Manual /compact is unaffected.',
-      'settings.reasoningLabel': 'Compression reasoning effort',
-      'settings.reasoningDesc': 'Controls the reasoning effort sent to the compression model for both automatic compression and active /compact. Supported levels vary by model: unsupported levels match the closest supported thinking level; if Off is unsupported, the lowest supported level is used instead. Non-reasoning models ignore this setting without failing compression.',
-      'settings.reasoningNote': 'Global and applied immediately: the next automatic compression or active /compact uses the new setting without reopening sessions.',
+      'settings.modelLabel': 'Automatic compression model',
+      'settings.modelDesc': 'Model used for automatic compression (memory extraction); also the initial default when the active-compaction dialog opens and when /compact runs without a UI. Follow current session uses the model selected for this session.',
+      'settings.modelNote': 'Applies immediately: the next automatic compression uses the new model, and units paused after exhausting retries on the previous model resume automatically. The active-compaction dialog can temporarily pick another model for that run only; this setting stays unchanged.',
+      'settings.modelSavedUnavailable': 'Saved: {name} (not in current list)',
+      'settings.staticFallbackNote': 'This field is blank, so the legacy static config (summarizationProvider/summarizationModel) is currently in effect: {name} — not "follow current session". Remove that static config (plugin/preset config only) or pick a model here to change this.',
+      'settings.reasoningLabel': 'Automatic compression reasoning effort',
+      'settings.reasoningDesc': 'Controls the reasoning effort sent with automatic compression requests, and is also the default when the active-compaction dialog opens or /compact runs without a UI. Supported levels vary by model: with a catalog model selected only its supported levels are listed, and switching models auto-adjusts an unsupported level to the closest match; if Off is unsupported, the lowest supported level is used instead. Non-reasoning models ignore this setting without failing compression.',
+      'settings.reasoningNote': 'Global and applied immediately: the next automatic compression uses the new setting without reopening sessions. The active-compaction dialog and headless /compact start from this default and can override it per run.',
+      'settings.reasoningUnsupported': 'This model does not support reasoning effort levels',
       'settings.reasoningDefault': 'Model default',
       'settings.reasoningFollow': 'Follow current session',
       'settings.reasoningOff': 'Off',
@@ -1011,6 +1037,10 @@ window.__ModuleLoader__.load({
       'settings.saveError': 'Could not save Essence settings. Please try again.',
       'settings.retry': 'Retry',
       'compact.retry': 'Retry',
+      'compact.modelLabel': 'Model',
+      'compact.reasoningLabel': 'Reasoning effort',
+      'compact.settingsDefault': 'Use settings page default',
+      'compact.settingsLoadFailed': 'Could not load default settings; the settings page configuration will be used, or choose manually.',
       'compact.titleSelect': 'Active Compaction · Select Turns',
       'compact.subtitleSelect': 'Click a turn to compact it alone, or drag to merge a range. The model sees all condensed history and memory, and only replaces what you confirm.',
       'compact.titleGenerating': 'Generating Compaction Summaries',
@@ -1805,6 +1835,148 @@ window.__ModuleLoader__.load({
     }
 
 
+    const CLIENT_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    const CLIENT_EFFORT_LABEL_KEYS = {
+      default: 'settings.reasoningDefault',
+      follow: 'settings.reasoningFollow',
+      off: 'settings.reasoningOff',
+      minimal: 'settings.reasoningMinimal',
+      low: 'settings.reasoningLow',
+      medium: 'settings.reasoningMedium',
+      high: 'settings.reasoningHigh',
+      xhigh: 'settings.reasoningXhigh',
+      max: 'settings.reasoningMax',
+    }
+    const CLIENT_ALL_EFFORT_OPTIONS = ['default', 'follow', 'off', ...CLIENT_REASONING_LEVELS]
+      .map(value => ({ value, labelKey: CLIENT_EFFORT_LABEL_KEYS[value] }))
+    const CLIENT_VALID_EFFORTS = new Set(CLIENT_ALL_EFFORT_OPTIONS.map(option => option.value))
+    // Sentinel <option> value for "defer to the settings page"; it is never
+    // sent over RPC (an untouched override stays null and is omitted).
+    const CLIENT_SETTINGS_DEFAULT_VALUE = '__settingsDefault__'
+
+    function catalogEffortIds(modelEntry) {
+      const raw = Array.isArray(modelEntry?.reasoning?.efforts) ? modelEntry.reasoning.efforts : []
+      const out = []
+      const seen = new Set()
+      for (const item of raw) {
+        const id = typeof item === 'string' ? item.trim()
+          : (typeof item?.id === 'string' ? item.id.trim() : '')
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        out.push(id)
+      }
+      return out
+    }
+
+    function normalizeModelCatalog(rawValue) {
+      const groups = []
+      const seenGroups = new Set()
+      for (const group of Array.isArray(rawValue?.groups) ? rawValue.groups : []) {
+        const groupId = typeof group?.id === 'string' ? group.id.trim() : ''
+        if (!groupId || seenGroups.has(groupId)) continue
+        seenGroups.add(groupId)
+        const models = []
+        const seenModels = new Set()
+        for (const model of Array.isArray(group.models) ? group.models : []) {
+          const modelId = typeof model?.id === 'string' ? model.id.trim() : ''
+          if (!modelId || seenModels.has(modelId)) continue
+          seenModels.add(modelId)
+          const entry = {
+            id: modelId,
+            name: typeof model?.name === 'string' && model.name.trim() ? model.name.trim() : modelId,
+          }
+          if (typeof model?.description === 'string' && model.description.trim()) {
+            entry.description = model.description.trim()
+          }
+          if (model?.reasoningUnknown === true) entry.reasoningUnknown = true
+          const effortIds = catalogEffortIds(model)
+          if (effortIds.length > 0) entry.reasoning = { efforts: effortIds }
+          models.push(entry)
+        }
+        groups.push({
+          id: groupId,
+          name: typeof group?.name === 'string' && group.name.trim() ? group.name.trim() : groupId,
+          models,
+        })
+      }
+      return groups
+    }
+
+    function findCatalogModel(groups, provider, model) {
+      if (!provider || !model) return null
+      for (const group of groups || []) {
+        if (group.id !== provider) continue
+        return (group.models || []).find(entry => entry.id === model) ?? null
+      }
+      return null
+    }
+
+    function modelOptionKey(provider, model) {
+      return JSON.stringify([provider || '', model || ''])
+    }
+
+    function parseModelOptionKey(key) {
+      try {
+        const parsed = JSON.parse(String(key ?? ''))
+        if (Array.isArray(parsed) && parsed.length === 2) {
+          return {
+            provider: typeof parsed[0] === 'string' ? parsed[0] : '',
+            model: typeof parsed[1] === 'string' ? parsed[1] : '',
+          }
+        }
+      } catch {}
+      return { provider: '', model: '' }
+    }
+
+    // Mirror of the backend matchReasoningEffort rule for picker display and
+    // atomic settings saves. Unknown/follow models keep the requested level;
+    // known non-reasoning models keep it too (the picker is disabled there).
+    function adjustClientReasoningEffort(target, modelEntry) {
+      const value = CLIENT_VALID_EFFORTS.has(target) ? target : 'default'
+      if (value === 'default' || value === 'follow') return value
+      if (!modelEntry) return value
+      if (modelEntry.reasoningUnknown) return value
+      const supported = catalogEffortIds(modelEntry)
+      if (supported.length === 0) return value
+      const supportedSet = new Set(supported)
+      if (supportedSet.has(value)) return value
+      if (value === 'off') {
+        return CLIENT_REASONING_LEVELS.find(level => supportedSet.has(level)) || 'default'
+      }
+      const targetIndex = CLIENT_REASONING_LEVELS.indexOf(value)
+      if (targetIndex === -1) return 'default'
+      let best
+      let bestDistance = Infinity
+      CLIENT_REASONING_LEVELS.forEach((level, index) => {
+        if (!supportedSet.has(level)) return
+        const distance = Math.abs(index - targetIndex)
+        if (distance < bestDistance) {
+          bestDistance = distance
+          best = level
+        }
+      })
+      return best || 'default'
+    }
+
+    function clientEffortOptions(modelEntry, currentValue) {
+      if (!modelEntry || modelEntry.reasoningUnknown) return { options: CLIENT_ALL_EFFORT_OPTIONS, disabled: false }
+      const supported = new Set(catalogEffortIds(modelEntry))
+      if (supported.size === 0) {
+        const options = CLIENT_ALL_EFFORT_OPTIONS.slice(0, 2)
+        if (currentValue && !options.some(option => option.value === currentValue)) {
+          options.push({ value: currentValue, labelKey: CLIENT_EFFORT_LABEL_KEYS[currentValue] || 'settings.reasoningDefault' })
+        }
+        return { options, disabled: true }
+      }
+      const options = [
+        ...CLIENT_ALL_EFFORT_OPTIONS.slice(0, 2),
+        ...['off', ...CLIENT_REASONING_LEVELS]
+          .filter(value => supported.has(value))
+          .map(value => ({ value, labelKey: CLIENT_EFFORT_LABEL_KEYS[value] })),
+      ]
+      return { options, disabled: false }
+    }
+
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'dsh-slim: compression view locale')
       const t = ctx.locale.bind(NS)
@@ -1847,6 +2019,9 @@ window.__ModuleLoader__.load({
           pollError: null,
           pollNonce: 0,
           commitError: null,
+          modelOverride: null,
+          reasoningEffortOverride: null,
+          settingsLoadFailed: false,
         }
       }
 
@@ -2043,16 +2218,53 @@ window.__ModuleLoader__.load({
         return entry.sessionId === sessionId ? entry.state : getCompactState(sessionId)
       }
 
+      function renderModelSelect({ groups, provider, model, disabled, label, className, style, onChange, settingsDefault = false }) {
+        const children = []
+        if (settingsDefault) {
+          children.push(h('option', {
+            key: 'settings-default',
+            value: CLIENT_SETTINGS_DEFAULT_VALUE,
+          }, t('compact.settingsDefault')))
+        }
+        children.push(h('option', { key: 'follow', value: modelOptionKey('', '') }, t('settings.reasoningFollow')))
+        for (const group of groups || []) {
+          const options = (group.models || []).map(entry =>
+            h('option', {
+              key: modelOptionKey(group.id, entry.id),
+              value: modelOptionKey(group.id, entry.id),
+            }, entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id),
+          )
+          if (options.length > 0) children.push(h('optgroup', { key: `group:${group.id}`, label: group.name }, ...options))
+        }
+        if (provider && model && !findCatalogModel(groups, provider, model)) {
+          children.push(h('option', {
+            key: 'saved',
+            value: modelOptionKey(provider, model),
+          }, t('settings.modelSavedUnavailable', { name: `${provider} / ${model}` })))
+        }
+        return h('select', {
+          className: className || 'slim-mode-select',
+          style,
+          disabled: Boolean(disabled),
+          'aria-label': label,
+          value: settingsDefault ? CLIENT_SETTINGS_DEFAULT_VALUE : modelOptionKey(provider, model),
+          onChange,
+        }, ...children)
+      }
+
       function CompactDialogModal({ sessionId, compactState }) {
         const {
           open, phase, commitStatus, tasks, previewId, preview,
           checkedIds, userToggledIds, expandedIds, refreshingPreview, error, pollError, commitError, focusNonce,
+          modelOverride, reasoningEffortOverride, settingsLoadFailed,
         } = compactState
         const [loading, setLoading] = React.useState(() => Boolean(open && sessionId && phase === 'select'))
         const [inspectNonce, setInspectNonce] = React.useState(0)
         const [refreshError, setRefreshError] = React.useState(null)
         const [refreshNonce, setRefreshNonce] = React.useState(0)
         const [ruler, setRuler] = React.useState(null)
+        const [modelGroups, setModelGroups] = React.useState([])
+        const [modelSeedReady, setModelSeedReady] = React.useState(false)
         const [hoveredIdx, setHoveredIdx] = React.useState(null)
         const [dragState, setDragState] = React.useState(null) // { anchorIdx, currentIdx }
         const [dense, setDense] = React.useState(false)
@@ -2180,6 +2392,90 @@ window.__ModuleLoader__.load({
           }
         }, [open, sessionId, phase, inspectNonce, updateDragState])
 
+        // Load the model catalog and (only for a fresh select-phase opening
+        // that has no dialog-local override yet) seed the pickers from the
+        // settings-page automatic compression defaults. Minimized/cancelled
+        // runs keep their stored overrides untouched.
+        React.useEffect(() => {
+          if (!open || !sessionId || phase !== 'select') return undefined
+          // (Re-)entering select re-runs this load; keep the pickers and the
+          // start button locked until it settles (its finally re-enables).
+          setModelSeedReady(false)
+          const controller = new AbortController()
+          let active = true
+          async function load() {
+            try {
+              // A recorded settings-load failure sticks to this run: after a
+              // cancel back to select, do not silently reseed the still-null
+              // fields from a now-reachable settings read. Full close resets
+              // the flag (fresh state) and the next open reads settings again.
+              const currentState = getCompactState(sessionId)
+              const needSettings = currentState.modelOverride == null && !currentState.settingsLoadFailed
+              const [modelsRes, settingsRes] = await Promise.all([
+                ctx.connection.rpc.call('/dsh-slim', 'listModels', {}, controller.signal).catch(() => null),
+                needSettings
+                  ? ctx.connection.rpc.call('/dsh-slim', 'getSettings', {}, controller.signal).catch(() => null)
+                  : Promise.resolve(null),
+              ])
+              if (!active || controller.signal.aborted) return
+              const groups = normalizeModelCatalog(modelsRes?.ok ? modelsRes.value : null)
+              setModelGroups(groups)
+              if (settingsRes?.ok && settingsRes.value) {
+                const provider = typeof settingsRes.value.compressionProvider === 'string'
+                  ? settingsRes.value.compressionProvider.trim() : ''
+                const model = typeof settingsRes.value.compressionModel === 'string'
+                  ? settingsRes.value.compressionModel.trim() : ''
+                const pair = provider && model ? { provider, model } : { provider: '', model: '' }
+                // Static-config fallback (summarizationProvider/Model): when
+                // the settings page is blank the backend route is dialog >
+                // settings > STATIC > session, so the dialog must not seed
+                // a follow override that skips the static route. Seed the
+                // static pair as the default custom pick (accurately
+                // displayed) instead; only an explicit user pick of
+                // "follow current session" sends { mode: 'follow' }.
+                const staticRoute = settingsRes.value.staticCompressionRoute
+                const staticPair = staticRoute
+                  && typeof staticRoute.provider === 'string' && staticRoute.provider.trim()
+                  && typeof staticRoute.model === 'string' && staticRoute.model.trim()
+                  ? { provider: staticRoute.provider.trim(), model: staticRoute.model.trim() }
+                  : null
+                const seededPair = pair.provider ? pair : (staticPair ?? pair)
+                const entry = findCatalogModel(groups, seededPair.provider, seededPair.model)
+                const effort = adjustClientReasoningEffort(settingsRes.value.compressionReasoningEffort, entry)
+                setCompactState(sessionId, prev => {
+                  if (prev.modelOverride != null || prev.settingsLoadFailed) return prev
+                  return {
+                    ...prev,
+                    modelOverride: seededPair.provider
+                      ? { mode: 'custom', provider: seededPair.provider, model: seededPair.model }
+                      : { mode: 'follow' },
+                    reasoningEffortOverride: prev.reasoningEffortOverride ?? effort,
+                    settingsLoadFailed: false,
+                  }
+                })
+              } else if (needSettings) {
+                // Settings could not be read: keep both overrides null so the
+                // pickers show "use settings page default" (per-field, while
+                // the override stays null) instead of follow/default, even
+                // though starting later omits the overrides and the backend
+                // runs with the settings-page configuration.
+                setCompactState(sessionId, prev => {
+                  if (prev.modelOverride != null && prev.reasoningEffortOverride != null) return prev
+                  if (prev.settingsLoadFailed === true) return prev
+                  return { ...prev, settingsLoadFailed: true }
+                })
+              }
+            } finally {
+              if (active && !controller.signal.aborted) setModelSeedReady(true)
+            }
+          }
+          void load()
+          return () => {
+            active = false
+            controller.abort()
+          }
+        }, [open, sessionId, phase])
+
         // Refresh live token estimates & stale flags when preview is open & idle (pauses immediately on commit!)
         React.useEffect(() => {
           if (!open || !sessionId || phase !== 'preview' || !previewId || commitPhase !== 'idle') return undefined
@@ -2200,6 +2496,14 @@ window.__ModuleLoader__.load({
               if (!pr?.ok) {
                 if (isPreviewGone(pr)) {
                   shouldContinue = false
+                  setModelSeedReady(false)
+                  // Returning to select re-runs the settings seed load (the
+                  // select-phase effect refetches settings and re-seeds the
+                  // pickers). Re-lock the seed gate first and let that load
+                  // re-enable it in its finally, so the pickers and the
+                  // start button stay disabled during the refetch instead
+                  // of acting on the stale (still-enabled) values.
+                  setModelSeedReady(false)
                   setCompactState(sessionId, prev => {
                     if (prev.previewId !== previewId || prev.phase !== 'preview' || prev.commitStatus !== 'idle') return prev
                     return {
@@ -2488,8 +2792,62 @@ window.__ModuleLoader__.load({
           ? Math.min(100, Math.round((totalSelectedTokens / totalVisibleContextTokens) * 100))
           : 0
 
+        const effectiveModelOverride = modelOverride ?? { mode: 'follow' }
+        const effectiveProvider = effectiveModelOverride.mode === 'custom' ? (effectiveModelOverride.provider ?? '') : ''
+        const effectiveModel = effectiveModelOverride.mode === 'custom' ? (effectiveModelOverride.model ?? '') : ''
+        const selectedModelEntry = findCatalogModel(modelGroups, effectiveProvider, effectiveModel)
+        const effortInfo = clientEffortOptions(selectedModelEntry, reasoningEffortOverride ?? 'default')
+        // Per-field "uninitialized" display after a failed settings load: an
+        // untouched (null) override shows the settings-page default, while a
+        // manual pick makes that field an explicit override.
+        const showSettingsDefaultModel = Boolean(settingsLoadFailed) && modelOverride == null
+        const showSettingsDefaultEffort = Boolean(settingsLoadFailed) && reasoningEffortOverride == null
+        const effectiveEffort = showSettingsDefaultEffort
+          ? CLIENT_SETTINGS_DEFAULT_VALUE
+          : (effortInfo.disabled
+            ? (reasoningEffortOverride ?? 'default')
+            : (effortInfo.options.some(option => option.value === (reasoningEffortOverride ?? 'default'))
+              ? (reasoningEffortOverride ?? 'default')
+              : adjustClientReasoningEffort(reasoningEffortOverride ?? 'default', selectedModelEntry)))
+
+        function handleModalModelChange(e) {
+          if (e.target.value === CLIENT_SETTINGS_DEFAULT_VALUE) {
+            setCompactState(sessionId, prev => ({ ...prev, modelOverride: null }))
+            return
+          }
+          const { provider, model } = parseModelOptionKey(e.target.value)
+          const entry = findCatalogModel(modelGroups, provider, model)
+          const nextModelOverride = provider ? { mode: 'custom', provider, model } : { mode: 'follow' }
+          setCompactState(sessionId, prev => {
+            // Keep an untouched effort untouched (settings-page default) when
+            // the settings load failed; otherwise adjust it for the new model.
+            const nextEffort = prev.reasoningEffortOverride == null && prev.settingsLoadFailed
+              ? null
+              : adjustClientReasoningEffort(prev.reasoningEffortOverride ?? 'default', entry)
+            return {
+              ...prev,
+              modelOverride: nextModelOverride,
+              reasoningEffortOverride: nextEffort,
+              settingsLoadFailed: nextEffort != null ? false : prev.settingsLoadFailed,
+            }
+          })
+        }
+
+        function handleModalEffortChange(e) {
+          if (e.target.value === CLIENT_SETTINGS_DEFAULT_VALUE) {
+            setCompactState(sessionId, prev => ({ ...prev, reasoningEffortOverride: null }))
+            return
+          }
+          setCompactState(sessionId, prev => ({
+            ...prev,
+            reasoningEffortOverride: e.target.value,
+            settingsLoadFailed: prev.modelOverride != null ? false : prev.settingsLoadFailed,
+          }))
+        }
+
         async function startGeneration() {
           if (describedTasks.length === 0) return
+          if (!modelSeedReady) return
           if (getCompactState(sessionId).phase !== 'select') return
           if (startGenerationLockRef.current) return
           startGenerationLockRef.current = true
@@ -2511,9 +2869,14 @@ window.__ModuleLoader__.load({
               itemIds: entry.info.itemIds,
               isFull: entry.info.isAll,
             }))
+            const stateBeforeGenerate = getCompactState(sessionId)
             const res = await ctx.connection.rpc.call('/dsh-slim', 'compactGenerate', {
               sessionId,
               groups: groupsPayload,
+              ...(stateBeforeGenerate.modelOverride ? { modelOverride: stateBeforeGenerate.modelOverride } : {}),
+              ...(stateBeforeGenerate.reasoningEffortOverride
+                ? { reasoningEffortOverride: effectiveEffort }
+                : {}),
             })
             const cur = getCompactState(sessionId)
             if (cur.launchSeq !== mySeq || cur.phase !== 'generating') {
@@ -2806,6 +3169,44 @@ window.__ModuleLoader__.load({
 
           phase === 'select' && !loading && items.length > 0
             ? h(React.Fragment, null,
+              h('div', { className: 'slim-cm-modelbar' },
+                h('div', { className: 'slim-cm-modelbar-field' },
+                  h('label', { className: 'slim-cm-modelbar-label' }, t('compact.modelLabel')),
+                  renderModelSelect({
+                    groups: modelGroups,
+                    provider: effectiveProvider,
+                    model: effectiveModel,
+                    disabled: loading || !modelSeedReady,
+                    label: t('compact.modelLabel'),
+                    className: 'slim-cm-modelbar-select',
+                    onChange: handleModalModelChange,
+                    settingsDefault: showSettingsDefaultModel,
+                  }),
+                ),
+                h('div', { className: 'slim-cm-modelbar-field' },
+                  h('label', { className: 'slim-cm-modelbar-label' }, t('compact.reasoningLabel')),
+                  h('select', {
+                    className: 'slim-cm-modelbar-select',
+                    disabled: loading || !modelSeedReady || effortInfo.disabled,
+                    'aria-label': t('compact.reasoningLabel'),
+                    value: effectiveEffort,
+                    onChange: handleModalEffortChange,
+                  },
+                    ...(showSettingsDefaultEffort
+                      ? [h('option', { key: CLIENT_SETTINGS_DEFAULT_VALUE, value: CLIENT_SETTINGS_DEFAULT_VALUE }, t('compact.settingsDefault'))]
+                      : []),
+                    ...effortInfo.options.map(option =>
+                      h('option', { key: option.value, value: option.value }, t(option.labelKey)),
+                    ),
+                  ),
+                ),
+                effortInfo.disabled
+                  ? h('span', { className: 'slim-cm-modelbar-hint' }, t('settings.reasoningUnsupported'))
+                  : null,
+                settingsLoadFailed && (modelOverride == null || reasoningEffortOverride == null)
+                  ? h('span', { className: 'slim-cm-modelbar-hint' }, t('compact.settingsLoadFailed'))
+                  : null,
+              ),
               h('div', { className: 'slim-cm-toolbar' },
                 h('div', { className: 'slim-cm-toolbar-group' },
                   h('button', {
@@ -3294,6 +3695,13 @@ window.__ModuleLoader__.load({
                                     isSuccess && g.afterContent ? h(CopyButton, { text: g.afterContent, t }) : null,
                                   ),
                                 ),
+                                !g.stale && (g.generator || g.reasoningEffort)
+                                  ? h('div', { className: 'slim-cm-diff-meta' },
+                                      g.generator ? `${t('compact.modelLabel')}: ${g.generator.provider} / ${g.generator.model}` : null,
+                                      g.generator && g.reasoningEffort ? ' · ' : null,
+                                      g.reasoningEffort ? `${t('compact.reasoningLabel')}: ${g.reasoningEffort}` : null,
+                                    )
+                                  : null,
                                 h('div', { className: 'slim-cm-diff-content' },
                                   isSuccess ? g.afterContent : (g.errorMessage || t('compact.failedSummaryFallback'))),
                               ),
@@ -3323,7 +3731,7 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'button',
                     className: 'slim-cm-btn slim-cm-btn-primary',
-                    disabled: loading || describedTasks.length === 0,
+                    disabled: loading || !modelSeedReady || describedTasks.length === 0,
                     onClick: () => void startGeneration(),
                   }, t('compact.start')),
                 ),
@@ -4215,6 +4623,9 @@ window.__ModuleLoader__.load({
               record.outputTokens != null ? h(Detail, { label: t('record.outputTokensLabel'), value: formatNumber(record.outputTokens) }) : null,
               record.cacheReadTokens != null ? h(Detail, { label: t('record.cacheReadTokensLabel'), value: formatNumber(record.cacheReadTokens) }) : null,
               record.cacheWriteTokens != null ? h(Detail, { label: t('record.cacheWriteTokensLabel'), value: formatNumber(record.cacheWriteTokens) }) : null,
+              record.generator?.provider && record.generator?.model
+                ? h(Detail, { label: t('record.generatorLabel'), value: `${record.generator.provider} / ${record.generator.model}` })
+                : null,
               record.reasoningEffort ? h(Detail, { label: t('record.reasoningEffortLabel'), value: record.reasoningEffort }) : null,
               record.status === 'success' && record.summarySaved === false
                 ? h(Detail, { label: t('record.summaryLabel'), value: t('record.summarySaveFailed') })
@@ -4812,11 +5223,32 @@ window.__ModuleLoader__.load({
             ? value.compressionDelayTurns
             : 0,
           compressionMode: value.compressionMode === 'text' ? 'text' : 'tools',
+          compressionProvider: (() => {
+            const provider = typeof value.compressionProvider === 'string' ? value.compressionProvider.trim() : ''
+            const model = typeof value.compressionModel === 'string' ? value.compressionModel.trim() : ''
+            return provider && model ? provider : ''
+          })(),
+          compressionModel: (() => {
+            const provider = typeof value.compressionProvider === 'string' ? value.compressionProvider.trim() : ''
+            const model = typeof value.compressionModel === 'string' ? value.compressionModel.trim() : ''
+            return provider && model ? model : ''
+          })(),
           compressionReasoningEffort: VALID_COMPRESSION_REASONING_EFFORTS.has(value.compressionReasoningEffort)
             ? value.compressionReasoningEffort
             : 'default',
           useGitBashInFullAccess: value.useGitBashInFullAccess === true,
           includeCompactionInUsage: value.includeCompactionInUsage !== false,
+          // Server-reported static-config fallback (present only on
+          // getSettings responses; absent on optimistic local patches,
+          // where updateSettings responses refresh it).
+          staticCompressionRoute: (() => {
+            const route = value.staticCompressionRoute
+            if (!route || typeof route !== 'object') return null
+            const provider = typeof route.provider === 'string' ? route.provider.trim() : ''
+            const model = typeof route.model === 'string' ? route.model.trim() : ''
+            return provider && model ? { provider, model } : null
+          })(),
+          hasStaticCompressionRoute: value.hasStaticCompressionRoute === true,
         }
       }
 
@@ -4884,10 +5316,13 @@ window.__ModuleLoader__.load({
           hiddenPresetIds: [],
           compressionDelayTurns: 0,
           compressionMode: 'tools',
+          compressionProvider: '',
+          compressionModel: '',
           compressionReasoningEffort: 'default',
           useGitBashInFullAccess: false,
           includeCompactionInUsage: true,
         })
+        const [modelGroups, setModelGroups] = React.useState([])
         const [presets, setPresets] = React.useState(FALLBACK_PRESETS)
         const [shellInfo, setShellInfo] = React.useState(null)
         const [shellRefreshing, setShellRefreshing] = React.useState(false)
@@ -4919,9 +5354,13 @@ window.__ModuleLoader__.load({
             const shellInfoPromise = Promise.resolve()
               .then(() => ctx.connection.rpc.call('/dsh-slim', 'getShellInfo', refreshShell ? { refresh: true } : {}, controller.signal))
               .catch(() => null)
+            const modelsPromise = Promise.resolve()
+              .then(() => ctx.connection.rpc.call('/dsh-slim', 'listModels', {}, controller.signal))
+              .catch(() => null)
             try {
-              const [result, presetsResult, shellResult] = await Promise.all([settingsPromise, presetsPromise, shellInfoPromise])
+              const [result, presetsResult, shellResult, modelsResult] = await Promise.all([settingsPromise, presetsPromise, shellInfoPromise, modelsPromise])
               if (!active || controller.signal.aborted) return
+              setModelGroups(normalizeModelCatalog(modelsResult?.ok ? modelsResult.value : null))
               setPresets(normalizePresetList(presetsResult))
               setShellInfo(shellResult?.ok && shellResult.value && typeof shellResult.value === 'object' ? shellResult.value : null)
               if (result?.ok && result.value) {
@@ -4982,9 +5421,10 @@ window.__ModuleLoader__.load({
         async function saveSetting(key, nextValue = !settings[key]) {
           if (loading || loadFailed || savingKey) return
           const previous = settings
-          const optimisticPatch = { [key]: nextValue }
+          const isPatch = key && typeof key === 'object' && !Array.isArray(key)
+          const optimisticPatch = isPatch ? key : { [key]: nextValue }
           setSettings(normalizeClientSettings({ ...previous, ...optimisticPatch }))
-          setSavingKey(key)
+          setSavingKey(isPatch ? 'compressionModel' : key)
           setError(null)
           try {
             const result = await ctx.connection.rpc.call('/dsh-slim', 'updateSettings', optimisticPatch)
@@ -5019,6 +5459,13 @@ window.__ModuleLoader__.load({
           return saveSetting('hiddenPresetIds', nextHidden)
         }
 
+        const settingsModelEntry = findCatalogModel(modelGroups, settings.compressionProvider, settings.compressionModel)
+        const settingsEffortInfo = clientEffortOptions(settingsModelEntry, settings.compressionReasoningEffort)
+        const settingsEffortValue = settingsEffortInfo.disabled
+          ? settings.compressionReasoningEffort
+          : (settingsEffortInfo.options.some(option => option.value === settings.compressionReasoningEffort)
+            ? settings.compressionReasoningEffort
+            : adjustClientReasoningEffort(settings.compressionReasoningEffort, settingsModelEntry))
         const busy = loading || loadFailed || savingKey !== null
         return h('div', { className: 'slim-settings' },
           h('style', null, SETTINGS_STYLES),
@@ -5111,19 +5558,59 @@ window.__ModuleLoader__.load({
               h('div', { className: 'slim-settings-row' },
                 h('div', { className: 'slim-settings-row-text' },
                   h('div', { className: 'slim-settings-row-head' },
+                    h('div', { className: 'slim-settings-row-label' }, t('settings.modelLabel')),
+                  ),
+                  h('div', { className: 'slim-settings-row-desc' }, t('settings.modelDesc')),
+                  h('div', { className: 'slim-settings-row-note' }, t('settings.modelNote')),
+                  !settings.compressionProvider && !settings.compressionModel
+                    && (settings.hasStaticCompressionRoute === true || settings.staticCompressionRoute)
+                    ? h('div', { className: 'slim-settings-row-note' },
+                        t('settings.staticFallbackNote', {
+                          name: settings.staticCompressionRoute
+                            ? `${settings.staticCompressionRoute.provider} / ${settings.staticCompressionRoute.model}`
+                            : '',
+                        }),
+                      )
+                    : null,
+                ),
+                renderModelSelect({
+                  groups: modelGroups,
+                  provider: settings.compressionProvider,
+                  model: settings.compressionModel,
+                  disabled: busy,
+                  label: t('settings.modelLabel'),
+                  style: { maxWidth: 'min(340px, 58vw)' },
+                  onChange: e => {
+                    const { provider, model } = parseModelOptionKey(e.target.value)
+                    if (provider === settings.compressionProvider && model === settings.compressionModel) return
+                    const entry = findCatalogModel(modelGroups, provider, model)
+                    void saveSetting({
+                      compressionProvider: provider,
+                      compressionModel: model,
+                      compressionReasoningEffort: adjustClientReasoningEffort(settings.compressionReasoningEffort, entry),
+                    })
+                  },
+                }),
+              ),
+              h('div', { className: 'slim-settings-row' },
+                h('div', { className: 'slim-settings-row-text' },
+                  h('div', { className: 'slim-settings-row-head' },
                     h('div', { className: 'slim-settings-row-label' }, t('settings.reasoningLabel')),
                   ),
                   h('div', { className: 'slim-settings-row-desc' }, t('settings.reasoningDesc')),
+                  settingsEffortInfo.disabled && settingsModelEntry
+                    ? h('div', { className: 'slim-settings-row-note' }, t('settings.reasoningUnsupported'))
+                    : null,
                   h('div', { className: 'slim-settings-row-note' }, t('settings.reasoningNote')),
                 ),
                 h('select', {
                   className: 'slim-mode-select',
-                  disabled: busy,
+                  disabled: busy || settingsEffortInfo.disabled,
                   'aria-label': t('settings.reasoningLabel'),
-                  value: settings.compressionReasoningEffort,
+                  value: settingsEffortValue,
                   onChange: e => { if (e.target.value !== settings.compressionReasoningEffort) void saveSetting('compressionReasoningEffort', e.target.value) },
                 },
-                  ...COMPRESSION_REASONING_EFFORT_OPTIONS.map(option =>
+                  ...settingsEffortInfo.options.map(option =>
                     h('option', { key: option.value, value: option.value }, t(option.labelKey)),
                   ),
                 ),
@@ -5260,6 +5747,12 @@ window.__ModuleLoader__.load({
         cacheHitPercentForPill: slimCacheHitPercent,
         formatTokensForPill: formatSlimTokens,
         formatExactTokensForPill: formatSlimExactTokens,
+        normalizeModelCatalog,
+        findCatalogModel,
+        adjustClientReasoningEffort,
+        clientEffortOptions,
+        catalogEffortIds,
+        CLIENT_SETTINGS_DEFAULT_VALUE,
       },
     }
   },

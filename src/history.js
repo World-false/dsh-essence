@@ -326,7 +326,8 @@ export function buildCompressionMaterial(rounds, { includedSeqs, delimited = fal
         continue
       }
       if (item.kind === 'user') {
-        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${body(textOf(item.message) || '(No text, possibly attachments only)')}\n`)
+        const userText = delimited ? messageBodyText(item.message, { compression: true }) : textOf(item.message)
+        fragments.push(`${item.first ? '### User (verbatim)' : '### User follow-up (verbatim, same turn)'}\n${body(userText || '(No text, possibly attachments only)')}\n`)
       } else if (item.kind === 'replacement-context') {
         fragments.push(`### Native replacement context (not user text)\n${body(formatResultBlocks(item.message.content, { compression: true }))}\n`)
       } else if (item.kind === 'interim') {

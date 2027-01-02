@@ -123,6 +123,14 @@ function optionalReasoningEffort(value) {
   return text.length > 0 ? text : null
 }
 
+function normalizeGenerator(value) {
+  if (!value || typeof value !== 'object') return null
+  const provider = typeof value.provider === 'string' ? value.provider : ''
+  const model = typeof value.model === 'string' ? value.model : ''
+  if (!provider || !model) return null
+  return { provider, model }
+}
+
 function failureCodeOf(error) {
   return typeof error?.code === 'string' && ERROR_CODE.test(error.code) ? error.code : 'COMPRESSION_FAILED'
 }
@@ -527,6 +535,9 @@ export class SlimHistoryService {
         transcript: snapshot.transcript ?? null,
         hasLiveRoute,
         liveRoute: hasLiveRoute ? (snapshot.route ?? null) : undefined,
+        hasLiveEffort: snapshot !== null && typeof snapshot === 'object'
+          && Object.prototype.hasOwnProperty.call(snapshot, 'currentReasoningEffort'),
+        liveEffort: snapshot?.currentReasoningEffort ?? null,
       }
     }
     const digests = this.getDigests(sessionId)
@@ -818,7 +829,7 @@ export class SlimHistoryService {
   failureNotice(sessionId) {
     const {
       history, memory, compaction, compactions, transcript: readTranscript, retry,
-      live, hasLiveRoute, liveRoute,
+      live, hasLiveRoute, liveRoute, hasLiveEffort, liveEffort,
     } = this._read(sessionId)
     const transcript = readTranscript ?? this.getTranscript?.(sessionId) ?? null
     const closedRounds = transcript?.closedRounds
@@ -885,9 +896,20 @@ export class SlimHistoryService {
         && (route.provider !== retry.provider || route.model !== retry.model)) {
         return null
       }
+      // Effort is part of the pause identity: a changed (or newly lowered)
+      // effort lifts the pause, matching matchesRetry in compression.js.
+      if (live && hasLiveEffort) {
+        const storedEffort = retry.reasoningEffort ?? null
+        const effortMatches = storedEffort === null
+          ? (liveEffort ?? null) === null
+          : storedEffort === (liveEffort ?? null)
+        if (!effortMatches) return null
+      }
     }
     const baseId = `${failed.seq}:${failed.historyDigest ?? ''}:${failed.errorCode ?? 'COMPRESSION_FAILED'}`
-    const id = paused ? `${baseId}:paused:${retry.provider ?? ''}:${retry.model ?? ''}` : baseId
+    const id = paused
+      ? `${baseId}:paused:${retry.provider ?? ''}:${retry.model ?? ''}${retry.reasoningEffort ? `:${retry.reasoningEffort}` : ''}`
+      : baseId
     if (this.dismissedNotices.get(sessionId)?.has(id)) return null
     return {
       id,
@@ -1354,6 +1376,7 @@ export class CompressionHistoryRecorder {
           startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
           endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
           durationMs, activeStartedAt: now, attempts: existing.attempts + 1,
+          generator: normalizeGenerator(details.generator) ?? existing.generator ?? null,
           inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
           chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
           maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
@@ -1380,6 +1403,7 @@ export class CompressionHistoryRecorder {
           mode: null, generation: null,
           historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: now, attempts: 1,
+          generator: normalizeGenerator(details.generator),
           inputChars: optionalInteger(details.inputChars), outputChars: null,
           totalInputChars: optionalInteger(details.totalInputChars, 1),
           totalOutputChars: optionalInteger(details.totalOutputChars, 1),
@@ -1422,6 +1446,7 @@ export class CompressionHistoryRecorder {
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
       ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
+      ...(details.generator !== undefined ? { generator: normalizeGenerator(details.generator) ?? existing.generator ?? null } : {}),
       ...(details.totalInputChars !== undefined ? { totalInputChars: accumulatedUsageField(existing, details, 'totalInputChars') } : {}),
       ...(details.totalOutputChars !== undefined ? { totalOutputChars: accumulatedUsageField(existing, details, 'totalOutputChars') } : {}),
       ...(details.inputTokens !== undefined ? { inputTokens: accumulatedUsageField(existing, details, 'inputTokens') } : {}),
@@ -1465,7 +1490,8 @@ export class CompressionHistoryRecorder {
       endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
       mode: details.mode === 'full' || details.mode === 'partial' ? details.mode : existing.mode,
       generation: optionalInteger(details.generation, 1) ?? existing.generation,
-      summaryDigest: summaryDigestFor(summary), summarySaved: null, generator: details.generator ?? null,
+      summaryDigest: summaryDigestFor(summary), summarySaved: null,
+      generator: normalizeGenerator(details.generator) ?? existing.generator ?? null,
       durationMs, finishedAt: now, outputChars: summary.length, memoryChars: summary.length,
       coversThroughTurn: turn, coversThroughSeq: seq,
       inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,

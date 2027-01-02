@@ -17,6 +17,8 @@ export const DEFAULT_SLIM_SETTINGS = Object.freeze({
   hiddenPresetIds: Object.freeze([]),
   compressionDelayTurns: 0,
   compressionMode: 'tools',
+  compressionProvider: '',
+  compressionModel: '',
   compressionReasoningEffort: 'default',
   useGitBashInFullAccess: false,
   includeCompactionInUsage: true,
@@ -29,6 +31,8 @@ function cloneSettings(settings) {
     hiddenPresetIds: [...settings.hiddenPresetIds],
     compressionDelayTurns: settings.compressionDelayTurns,
     compressionMode: settings.compressionMode,
+    compressionProvider: typeof settings.compressionProvider === 'string' ? settings.compressionProvider : '',
+    compressionModel: typeof settings.compressionModel === 'string' ? settings.compressionModel : '',
     compressionReasoningEffort: settings.compressionReasoningEffort,
     useGitBashInFullAccess: settings.useGitBashInFullAccess === true,
     includeCompactionInUsage: settings.includeCompactionInUsage !== false,
@@ -89,12 +93,15 @@ export function normalizeSlimSettings(input = {}) {
     if (!legacyPtc) hiddenPresetIds.push(PRESET_ID_PTC)
     if (!legacyStandard) hiddenPresetIds.push(PRESET_ID_STANDARD)
   }
+  const compressionRoute = normalizeCompressionRouteFields(raw.compressionProvider, raw.compressionModel)
   return {
     ...syncPresetFieldsFromHidden(hiddenPresetIds),
     compressionDelayTurns: normalizeLoadedDelay(raw.compressionDelayTurns),
     compressionMode: isValidCompressionMode(raw.compressionMode)
       ? raw.compressionMode
       : DEFAULT_SLIM_SETTINGS.compressionMode,
+    compressionProvider: compressionRoute.provider,
+    compressionModel: compressionRoute.model,
     compressionReasoningEffort: isValidCompressionReasoningEffort(raw.compressionReasoningEffort)
       ? raw.compressionReasoningEffort
       : DEFAULT_SLIM_SETTINGS.compressionReasoningEffort,
@@ -105,6 +112,24 @@ export function normalizeSlimSettings(input = {}) {
       ? raw.includeCompactionInUsage
       : DEFAULT_SLIM_SETTINGS.includeCompactionInUsage,
   }
+}
+
+function trimmedRouteField(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** Loaded settings keep a route only as a complete pair; an incomplete value falls back to following the session. */
+export function normalizeCompressionRouteFields(provider, model) {
+  const normalizedProvider = trimmedRouteField(provider)
+  const normalizedModel = trimmedRouteField(model)
+  if (!normalizedProvider || !normalizedModel) return { provider: '', model: '' }
+  return { provider: normalizedProvider, model: normalizedModel }
+}
+
+export function invalidCompressionRouteError(message) {
+  const error = new Error(message)
+  error.code = 'invalid-request'
+  return error
 }
 
 export function resolveSettingsPath(ctx, config = {}) {
@@ -253,6 +278,26 @@ export class SlimSettingsStore {
     if (isValidCompressionMode(patch.compressionMode) && patch.compressionMode !== next.compressionMode) {
       next.compressionMode = patch.compressionMode
       changed = true
+    }
+    const hasProvider = Object.prototype.hasOwnProperty.call(patch, 'compressionProvider')
+    const hasModel = Object.prototype.hasOwnProperty.call(patch, 'compressionModel')
+    if (hasProvider || hasModel) {
+      if (!hasProvider || !hasModel) {
+        throw invalidCompressionRouteError('自动压缩服务商与模型必须同时设置：只传其中一个无效，请同时传入 compressionProvider 与 compressionModel')
+      }
+      if (typeof patch.compressionProvider !== 'string' || typeof patch.compressionModel !== 'string') {
+        throw invalidCompressionRouteError('自动压缩服务商与模型必须是字符串')
+      }
+      const provider = patch.compressionProvider.trim()
+      const model = patch.compressionModel.trim()
+      if (Boolean(provider) !== Boolean(model)) {
+        throw invalidCompressionRouteError('自动压缩服务商与模型必须同时填写或同时留空（留空表示跟随当前会话）')
+      }
+      if (provider !== next.compressionProvider || model !== next.compressionModel) {
+        next.compressionProvider = provider
+        next.compressionModel = model
+        changed = true
+      }
     }
     if (isValidCompressionReasoningEffort(patch.compressionReasoningEffort)
       && patch.compressionReasoningEffort !== next.compressionReasoningEffort) {

@@ -2017,3 +2017,64 @@ test('directed #1: paused failure notice uses live snapshot route for custom sum
   await hostCtx.fiber.dispose()
   recorder.dispose()
 })
+
+test('paused failure notice: effort change lifts pause and re-scopes dismissal by effort', async t => {
+  const dir = tempDir(t, 'dsh-slim-paused-effort-')
+  const sessionId = 's-paused-effort'
+  const session = makeSimpleSession([
+    { turn: 1, user: 'PE-Q1', assistant: 'PE-A1' },
+  ], sessionId)
+  const view = captureEffective(session, 'run_code')
+  const digests = effectiveDigests(view.transcript)
+  const [r1] = view.transcript.closedRounds
+  const hStore = new SlimHistoryStore(dir)
+  const sStore = new SlimStore(dir)
+  let liveEffort = 'high'
+  let retry = {
+    targetSeq: r1.endSeq,
+    targetTurn: 1,
+    historyDigest: digests.get(r1.endSeq),
+    provider: 'fake', model: 'fake-1',
+    reasoningEffort: 'high', reasoningEffortKnown: true,
+    exhausted: true,
+    plan: { level: 6, maxTokens: null, chunkBudget: null, omitHistory: false },
+  }
+  const recorder = new CompressionHistoryRecorder(
+    hStore, sessionId, { warn() {} },
+    () => null, () => digests, () => null, () => [], () => view.transcript, () => null,
+  )
+  recorder.beginAttempt(1, r1.endSeq, 'turn', { inputChars: 100 }, 1000)
+  recorder.failAttempt(1, r1.endSeq, Object.assign(new Error('quota exceeded'), { code: 'RATE_LIMIT' }), true, {}, 1100)
+  await recorder.chain
+  await sStore.save(sessionId, { ...emptyState(sessionId), compression: { last: null, retry } })
+  const svc = new SlimHistoryService(dir, () => digests, () => view.transcript, () => ({ provider: 'fake', model: 'fake-1' }))
+  svc.registerLive(sessionId, {
+    snapshot: () => ({
+      history: recorder.history,
+      memory: null,
+      compaction: null,
+      compactions: [],
+      retry,
+      transcript: view.transcript,
+      route: { provider: 'fake', model: 'fake-1' },
+      currentReasoningEffort: liveEffort,
+    }),
+  })
+  const noticeHigh = svc.failureNotice(sessionId)
+  assert.ok(noticeHigh?.paused, 'same route+effort stays paused')
+  assert.ok(noticeHigh.id.endsWith(':paused:fake:fake-1:high'))
+  svc.dismissNotice(sessionId, noticeHigh.id)
+  assert.equal(svc.failureNotice(sessionId), null)
+
+  // Lower the effort: pause lifts (notice disappears, no ordinary fallback).
+  liveEffort = 'low'
+  assert.equal(svc.failureNotice(sessionId), null, 'effort change must lift the paused notice')
+
+  // Exhaust again at the new effort: distinct id, dismissal is effort-scoped.
+  retry = { ...retry, reasoningEffort: 'low' }
+  const noticeLow = svc.failureNotice(sessionId)
+  assert.ok(noticeLow?.paused, 'new-effort exhausted retry shows its own paused notice')
+  assert.ok(noticeLow.id.endsWith(':paused:fake:fake-1:low'))
+  assert.notEqual(noticeLow.id, noticeHigh.id)
+  recorder.dispose()
+})

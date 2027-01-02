@@ -1,6 +1,6 @@
 {
   "name": "dsh-essence",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Essence presets for DeepSeek Harness: verbatim historical Q&A, per-turn compression memory, and a separate live work process.",
   "type": "module",
@@ -37,7 +37,8 @@
   "scripts": {
     "test": "node ./scripts/run-tests.mjs",
     "test:native": "node ./scripts/integration-native.mjs",
-    "test:integration": "node ./scripts/run-tests.mjs ./scripts/integration-sdk.mjs"
+    "test:integration": "node ./scripts/run-tests.mjs ./scripts/integration-sdk.mjs",
+    "audit:sessions": "node ./scripts/audit-sessions.mjs"
   },
   "keywords": [
     "deepseek-harness",

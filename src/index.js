@@ -12,6 +12,7 @@ import {
   maybeStartCatchup,
   memoryIsCurrent,
   resolveCompressionRoute,
+  currentCompressionReasoningEffort,
   runActiveCompaction,
   startCompactionPreview,
 } from './compression.js'
@@ -251,6 +252,33 @@ export function apply(ctx, inputConfig = {}) {
     })
   }
 
+  // When the settings-page automatic compression route changes, lift the
+  // old route's failure backoff on every live controller (mirroring the
+  // model/selection handler) so paused exhausted units can retry at once
+  // on the new route instead of staying throttled.
+  ctx.inject(['slimSettings'], (settingsCtx) => {
+    const store = settingsCtx.slimSettings
+    if (typeof store?.subscribe !== 'function') return
+    const routeKeyOf = snapshot => `${snapshot?.compressionProvider ?? ''}\u0000${snapshot?.compressionModel ?? ''}\u0000${snapshot?.compressionReasoningEffort ?? ''}`
+    let lastRouteKey = routeKeyOf(store.get?.())
+    const unsub = store.subscribe(snapshot => {
+      const nextKey = routeKeyOf(snapshot)
+      if (nextKey === lastRouteKey) return
+      lastRouteKey = nextKey
+      for (const ctl of controllers.values()) {
+        if (!ctl || ctl.disposed) continue
+        ctl.worker.lastFailureAt = 0
+        try {
+          ctl.refresh()
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not refresh state after compression route change for ${ctl.session?.id ?? '?'}: ${String(error)}`)
+        }
+        scheduleCatchup(ctl, { ignoreThrottle: true })
+      }
+    })
+    settingsCtx.effect(() => () => { unsub?.() }, 'dsh-slim.compression-route-settings')
+  })
+
   const getController = session => session ? bySession.get(session) ?? controllers.get(session.id) : undefined
 
   async function rollbackOverflowTrial(ctl) {
@@ -375,8 +403,17 @@ export function apply(ctx, inputConfig = {}) {
         snapshot: () => {
           const snap = ctl.history.snapshot()
           let route = null
-          try { route = resolveCompressionRoute(ctl.session, ctl.config, ctl.view()) ?? null } catch { route = null }
-          return { ...snap, route }
+          let currentReasoningEffort = null
+          try {
+            const liveView = ctl.view()
+            const resolved = resolveCompressionRoute(ctl.session, ctl.config, liveView, { ctx }) ?? null
+            route = resolved
+            if (resolved) {
+              const setting = ctx.get?.('slimSettings')?.get?.()?.compressionReasoningEffort
+              currentReasoningEffort = currentCompressionReasoningEffort(ctl, liveView, setting)
+            }
+          } catch { route = null; currentReasoningEffort = null }
+          return { ...snap, route, currentReasoningEffort }
         },
         contextSnapshot: () => {
           const view = ctl.view()
@@ -559,6 +596,12 @@ export function apply(ctx, inputConfig = {}) {
       }
       if (event.type === 'model/selection') {
         ctl.worker.lastFailureAt = 0
+        try {
+          ctl.refresh()
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-slim: could not refresh state after model selection for session ${session?.id ?? '?'}: ${String(error)}`)
+        }
+        scheduleCatchup(ctl, { ignoreThrottle: true })
       } else if (event.type === 'assistant/message') {
         ctl.overflowRetries = 0
         ctl.overflowTrial = null

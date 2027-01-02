@@ -53,6 +53,8 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionProvider: '',
+    compressionModel: '',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
     includeCompactionInUsage: true,
@@ -74,6 +76,8 @@ test('SlimSettingsStore persists settings atomically, normalizes invalid fields,
     hiddenPresetIds: ['slim'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionProvider: '',
+    compressionModel: '',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
     includeCompactionInUsage: true,
@@ -247,19 +251,31 @@ test('status RPC serves getSettings/updateSettings to owner only and persists ch
   const ownerPeer = { principal: { kind: 'owner' } }
   const initial = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
   assert.equal(initial.ok, true)
-  assert.deepEqual(initial.value, DEFAULT_SLIM_SETTINGS)
+  // getSettings additionally reports the (here absent) static-config
+  // fallback route; the persisted settings themselves stay unchanged.
+  assert.deepEqual(initial.value, {
+    ...DEFAULT_SLIM_SETTINGS,
+    staticCompressionRoute: null,
+    hasStaticCompressionRoute: false,
+  })
 
   const updated = await rpcHandler('updateSettings', { enableSlimStandard: false, compressionDelayTurns: 1 }, new AbortController().signal, ownerPeer)
   assert.equal(updated.ok, true)
+  // updateSettings carries the same static-fallback fields as getSettings,
+  // so the client's normalize-on-save cannot strip them.
   assert.deepEqual(updated.value, {
     enableSlimPtc: true,
     enableSlimStandard: false,
     hiddenPresetIds: ['slim-standard'],
     compressionDelayTurns: 1,
     compressionMode: 'tools',
+    compressionProvider: '',
+    compressionModel: '',
     compressionReasoningEffort: 'default',
     useGitBashInFullAccess: false,
     includeCompactionInUsage: true,
+    staticCompressionRoute: null,
+    hasStaticCompressionRoute: false,
   })
 
   const reread = await rpcHandler('getSettings', {}, new AbortController().signal, ownerPeer)
@@ -1627,4 +1643,51 @@ test('directed #28: legacy session state with compressionDelayTurns > 100 is cap
   } finally {
     await host.dispose()
   }
+})
+
+test('status RPC getSettings reports effective static fallback route only for a complete pair', async (t) => {
+  const dir = tempDir(t, 'dsh-slim-static-route-rpc-')
+  const { Context } = await loadPackage('cordis')
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const signal = new AbortController().signal
+
+  async function handlerFor(config) {
+    const ctx = new Context()
+    let rpcHandler = null
+    ctx.provide('dshHomePath', (...parts) => join(dir, ...parts))
+    ctx.provide('connection', { rpc: { handle(ch, h) { if (ch === '/dsh-slim') rpcHandler = h } } })
+    ctx.provide('webServer', {})
+    await ctx.plugin(statusPlugin, config)
+    t.after(async () => { await ctx.fiber.dispose().catch(() => {}) })
+    return rpcHandler
+  }
+
+  const complete = await handlerFor({ summarizationProvider: ' static-p ', summarizationModel: 'static-m' })
+  const withStatic = await complete('getSettings', {}, signal, ownerPeer)
+  assert.equal(withStatic.ok, true)
+  assert.deepEqual(withStatic.value.staticCompressionRoute, { provider: 'static-p', model: 'static-m' })
+  assert.equal(withStatic.value.hasStaticCompressionRoute, true)
+
+  // updateSettings must report the same static fallback: the client runs
+  // the save response through normalizeClientSettings, which resets absent
+  // fields to null/false and would erase the settings-page note until reload.
+  const saved = await complete('updateSettings', { compressionDelayTurns: 1 }, signal, ownerPeer)
+  assert.equal(saved.ok, true)
+  assert.deepEqual(saved.value.staticCompressionRoute, { provider: 'static-p', model: 'static-m' })
+  assert.equal(saved.value.hasStaticCompressionRoute, true)
+  assert.equal(saved.value.compressionProvider, '', 'persisted settings stay blank; the static route is report-only')
+
+  const half = await handlerFor({ summarizationProvider: 'static-p', summarizationModel: '' })
+  const halfRes = await half('getSettings', {}, signal, ownerPeer)
+  assert.equal(halfRes.value.staticCompressionRoute, null)
+  assert.equal(halfRes.value.hasStaticCompressionRoute, false)
+
+  const none = await handlerFor({})
+  const noneRes = await none('getSettings', {}, signal, ownerPeer)
+  assert.equal(noneRes.value.staticCompressionRoute, null)
+  assert.equal(noneRes.value.hasStaticCompressionRoute, false)
+  const savedNone = await none('updateSettings', { compressionDelayTurns: 2 }, signal, ownerPeer)
+  assert.equal(savedNone.ok, true)
+  assert.equal(savedNone.value.staticCompressionRoute, null)
+  assert.equal(savedNone.value.hasStaticCompressionRoute, false)
 })
