@@ -37,7 +37,8 @@
   "scripts": {
     "test": "node ./scripts/run-tests.mjs",
     "test:native": "node ./scripts/integration-native.mjs",
-    "test:integration": "node ./scripts/run-tests.mjs ./scripts/integration-sdk.mjs"
+    "test:integration": "node ./scripts/run-tests.mjs ./scripts/integration-sdk.mjs",
+    "audit:sessions": "node ./scripts/audit-sessions.mjs"
   },
   "keywords": [
     "deepseek-harness",
