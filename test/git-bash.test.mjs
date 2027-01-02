@@ -1558,3 +1558,182 @@ test('directed #12: runtime plugin subscribes to slimSettings.onShellRefresh and
   await fiber.dispose()
   assert.equal(listeners.size, 0, 'disposing runtime must remove its onShellRefresh listener')
 })
+
+test('background job: external signal is killed (not completed), spawn-throw after cancel is killed, lingering child keeps guard live until waitForExit', async () => {
+  const makeAgent = (id) => ({ id, session: { id: `sess-${id}` }, ctx: { tools: { restrict: () => () => {} } } })
+  const makeFakeJobs = () => {
+    const entries = new Map()
+    let seq = 0
+    return {
+      entries,
+      start(opts) {
+        const id = `bash-${++seq}`
+        const run = opts.run()
+        entries.set(id, { opts, run })
+        return id
+      },
+      kill(id, _owner, reason) { entries.get(id)?.run.cancel(reason) },
+      async wait(id) {
+        const entry = entries.get(id)
+        const result = await entry.run.done
+        return { id, status: result.status, detail: result.detail }
+      },
+      read() { return { chunks: [], lossy: false, job: { output: { spillPaths: [] } } } },
+      remove(id) { entries.delete(id) },
+      detach() {},
+    }
+  }
+  const setup = (spawn) => {
+    const jobs = makeFakeJobs()
+    const killCalls = []
+    const ctx = { get(name) { return name === 'subprocess' ? { spawn } : undefined } }
+    const mgr = createGitBashManager(ctx, {
+      platform: 'win32',
+      jobs,
+      isEnabled: () => true,
+      resolveSandboxMode: () => 'danger-full-access',
+      detect: () => ({ available: true, path: 'D:\Git\bin\bash.exe', kind: 'bin', rootDir: 'D:\Git', reason: 'detected' }),
+      killPidTree(info) { killCalls.push(info.winpid) },
+    })
+    return { jobs, killCalls, mgr }
+  }
+  const startBg = async (mgr, jobs, agent) => {
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    return tool.execute(
+      { command: 'sleep 5', description: 'bg probe', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'bg1', rootCallId: 'bg1' },
+    )
+  }
+
+  // External SIGKILL with no cancel: must be killed, not completed.
+  {
+    let resolveDone
+    const { jobs, mgr } = setup(spec => {
+      writeFileSync(spec.env.__DSH_SLIM_BASH_PID_FILE, 'winpid=8101\nmsysPid=500\nmsysPgid=500\n', 'utf8')
+      return {
+        done: new Promise(r => { resolveDone = r }),
+        waitForExit: async () => {},
+        terminate() {},
+        collected: {},
+      }
+    })
+    const res = await startBg(mgr, jobs, makeAgent('bg-sigkill'))
+    resolveDone({ exitCode: null, signal: 'SIGKILL' })
+    const final = await jobs.wait(res.jobId)
+    assert.equal(final.status, 'killed')
+    assert.equal(final.detail, 'signal: SIGKILL')
+    mgr.dispose()
+  }
+
+  // Cancel before spawn completes, then spawn throws: killed, not failed.
+  // The fake registry assigns bash-1 before run() executes spawn into it,
+  // so the in-spawn cancel can target that id directly.
+  {
+    let capturedPidFile = null
+    const { jobs, killCalls, mgr } = setup(spec => {
+      capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
+      writeFileSync(capturedPidFile, 'winpid=8102\nmsysPid=501\nmsysPgid=501\n', 'utf8')
+      // Cancel fires synchronously inside spawn, before the throw propagates.
+      // Registry entry is stored only after run() returns, so defer the
+      // cancel by one microtask to land while spawn is still unwinding:
+      // the async spawn rejection then flows through the .catch() guard.
+      queueMicrotask(() => jobs.kill('bash-1', 'bg-throw', 'stop it'))
+      throw Object.assign(new Error('spawn aborted mid-launch'), { name: 'AbortError' })
+    })
+    const agent = makeAgent('bg-throw')
+    mgr.syncAgent(agent)
+    const tool = mgr.registry.get('bash', agent)
+    const res = await tool.execute(
+      { command: 'sleep 5', description: 'bg throw probe', run_in_background: true },
+      { agent, signal: new AbortController().signal, callId: 'bg2', rootCallId: 'bg2' },
+    )
+    const final = await jobs.wait(res.jobId)
+    assert.equal(final.status, 'killed', `expected killed, got ${final.status}: ${final.detail}`)
+    // The pid tree kill happens through the guard's terminate path; with
+    // the spawn already unwinding it may legitimately be a no-op killCalls
+    // is not asserted here beyond the killed status contract.
+    assert.equal(existsSync(capturedPidFile), false)
+    mgr.dispose()
+  }
+
+  // Main process exits but child lingers in waitForExit: guard stays unsettled
+  // (pid file present, cancel still kills the tree) until waitForExit resolves.
+  {
+    let resolveDone
+    let resolveExit
+    let capturedPidFile = null
+    const { jobs, killCalls, mgr } = setup(spec => {
+      capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
+      writeFileSync(capturedPidFile, 'winpid=8103\nmsysPid=502\nmsysPgid=502\n', 'utf8')
+      return {
+        done: new Promise(r => { resolveDone = r }),
+        waitForExit: () => new Promise(r => { resolveExit = r }),
+        terminate() {},
+        collected: {},
+      }
+    })
+    const res = await startBg(mgr, jobs, makeAgent('bg-linger'))
+    resolveDone({ exitCode: 0, signal: null })
+    await nextTick()
+    await nextTick()
+    assert.equal(existsSync(capturedPidFile), true, 'pid file must survive while waitForExit is pending')
+    jobs.kill(res.jobId, 'bg-linger', 'stop lingering child')
+    assert.deepEqual(killCalls, [8103], 'cancel during linger must still kill the pid tree')
+    resolveExit()
+    const final = await jobs.wait(res.jobId)
+    assert.equal(final.status, 'killed')
+    assert.equal(existsSync(capturedPidFile), false)
+    mgr.dispose()
+  }
+})
+
+test('foreground direct: main exits, child lingers in a waitForExit that ignores spec.signal, timeout still kills the pid tree and unblocks', async () => {
+  const trace = []
+  let capturedPidFile = null
+  let capturedSignal = null
+  const ctx = {
+    get(name) {
+      if (name !== 'subprocess') return undefined
+      return {
+        spawn(spec) {
+          capturedPidFile = spec.env.__DSH_SLIM_BASH_PID_FILE
+          capturedSignal = spec.signal
+          writeFileSync(capturedPidFile, 'winpid=8201\nmsysPid=600\nmsysPgid=600\n', 'utf8')
+          return {
+            done: Promise.resolve({ exitCode: 0, signal: null }),
+            // Deliberately never settles and never reacts to spec.signal:
+            // the plugin's own race against killCtl.signal must unblock.
+            waitForExit: () => new Promise(() => {}),
+            collected: { stdout: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) }, stderr: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) } },
+          }
+        },
+      }
+    },
+  }
+  const mgr = createGitBashManager(ctx, {
+    platform: 'win32',
+    jobs: undefined,
+    isEnabled: () => true,
+    resolveSandboxMode: () => 'danger-full-access',
+    detect: () => ({ available: true, path: 'D:\Git\bin\bash.exe', kind: 'bin', rootDir: 'D:\Git', reason: 'detected' }),
+    killPidTree(info) { trace.push(`killTree:${info.winpid}`) },
+  })
+  const agent = { id: 'fg-linger', session: { id: 'sess-fg-linger' }, ctx: { tools: { restrict: () => () => {} } } }
+  mgr.syncAgent(agent)
+  const tool = mgr.registry.get('bash', agent)
+  const pending = tool.execute(
+    { command: '(sleep 30) & exit 0', description: 'linger child', timeoutMs: 40 },
+    { agent, signal: new AbortController().signal, callId: 'fg1', rootCallId: 'fg1' },
+  )
+  // Let done resolve and waitForExit begin; the timeout timer must still be armed.
+  await nextTick()
+  await nextTick()
+  assert.equal(existsSync(capturedPidFile), true, 'pid file must survive while waitForExit is pending')
+  const out = await pending
+  assert.equal(out.timedOut, true, 'linger past timeout must report timedOut')
+  assert.equal(capturedSignal?.aborted, true, 'timeout must abort killCtl even though waitForExit ignores spec.signal')
+  assert.deepEqual(trace, ['killTree:8201'], 'timeout during linger must kill the pid tree')
+  assert.equal(existsSync(capturedPidFile), false)
+  mgr.dispose()
+})

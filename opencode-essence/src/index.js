@@ -57,6 +57,7 @@ import {
   isNonTurnUserMessage,
   isRuntimeActive,
   isToolFormatOnlyDiff,
+  isTransientGenerateError,
   keepOnlyPromptMessage,
   latestClosedTurn,
   lruGet,
@@ -195,6 +196,10 @@ export default Plugin.define({
           generateMode: normalizeGenerateMode(state.generateMode),
           queue: Promise.resolve(),
           pendingTasks: 0,
+          nextTaskId: 0,
+          activeTaskId: null,
+          stalledTaskId: null,
+          queuedEvaluate: null,
           waitedUserId: null,
           purposes: [],
           turnObsCache: new Map(),
@@ -532,6 +537,12 @@ export default Plugin.define({
             }
             throw error
           }
+          if (isTransientGenerateError(error)) {
+            if (debugLogPath) {
+              log('generate transient failure; skipping shape fallback', `${runtime.sessionId} ${purpose}: ${error?.message ?? error}`)
+            }
+            throw error
+          }
           lastError = error
           if (mode !== 'append') {
             shapeRejected = true
@@ -632,19 +643,23 @@ export default Plugin.define({
       if (debugLogPath) {
         log('evaluate statuses', sortedArchiveTurns(runtime).map(({ turn }) => `${turn}:${statusOf(runtime, turn) ?? 'open'}`).join(' '))
       }
-      const state = runtime.state
       const turns = sortedArchiveTurns(runtime).map(({ turn }) => ({ turn, status: statusOf(runtime, turn) }))
-      const preBackoffState = structuredClone(state)
-      if (shouldClearExhausted(state, turns)) {
-        log('compression backoff cleared on new completed turn', `${runtime.sessionId} prevUnitEnd=${state.exhaustedThrough} afterTurn=${state.exhaustedAfterTurn} maxCompleted=${maxCompletedTurn(turns)}`)
-        state.exhaustedThrough = null
-        state.exhaustedAfterTurn = null
+      const snapshotBackoff = () => ({
+        lastError: structuredClone(runtime.state.lastError),
+        exhaustedThrough: runtime.state.exhaustedThrough,
+        exhaustedAfterTurn: runtime.state.exhaustedAfterTurn,
+      })
+      let committedBackoff = snapshotBackoff()
+      if (shouldClearExhausted(runtime.state, turns)) {
+        log('compression backoff cleared on new completed turn', `${runtime.sessionId} prevUnitEnd=${runtime.state.exhaustedThrough} afterTurn=${runtime.state.exhaustedAfterTurn} maxCompleted=${maxCompletedTurn(turns)}`)
+        runtime.state.exhaustedThrough = null
+        runtime.state.exhaustedAfterTurn = null
       }
       const due = autoEligibleUnits(turns, delayUnits)
       for (const unit of due) {
-        const uncovered = unit.turns.filter((turn) => turn > state.coversThroughTurn && !summaryCovering(runtime, turn))
+        const uncovered = unit.turns.filter((turn) => turn > runtime.state.coversThroughTurn && !summaryCovering(runtime, turn))
         if (uncovered.length === 0) continue
-        if (state.exhaustedThrough === unit.endTurn) break
+        if (runtime.state.exhaustedThrough === unit.endTurn) break
         let lastError = null
         let ok = false
         let attempts = 0
@@ -660,36 +675,40 @@ export default Plugin.define({
             if (isContextOverflowError(error)) break
           }
         }
-        if (!ok) {
-          const category = classifyCompressionFailure(lastError)
-          // compressUnit may have replaced runtime.state when rolling back
-          // a failed commit, so mark backoff on the current object.
-          const curState = runtime.state
-          const prevAttempts = curState.lastError && curState.lastError.throughTurn === unit.endTurn
-            ? (curState.lastError.attempts ?? 0)
-            : 0
-          curState.lastError = {
-            message: String(lastError?.message ?? lastError),
-            category,
-            throughTurn: unit.endTurn,
-            affectedTurns: [...uncovered],
-            attempts: prevAttempts + attempts,
-            at: Date.now(),
-          }
-          curState.exhaustedThrough = unit.endTurn
-          curState.exhaustedAfterTurn = maxCompletedTurn(turns)
-          try {
-            await saveState(runtime)
-          } catch (error) {
-            // Backoff marking is in-memory only until persisted; restore
-            // the pre-evaluate state so memory matches storage, then let
-            // scheduleEvaluate's catch log and stop this round.
-            runtime.state = preBackoffState
-            throw error
-          }
-          log('compression exhausted', `${runtime.sessionId} category=${category} unitEnd=${unit.endTurn} turns=${uncovered.join(',')} attempts=${curState.lastError.attempts} afterTurn=${curState.exhaustedAfterTurn} kept=old_memory_and_originals err=${curState.lastError.message}`)
-          break
+        if (ok) {
+          committedBackoff = snapshotBackoff()
+          continue
         }
+        const category = classifyCompressionFailure(lastError)
+        // compressUnit may have replaced runtime.state when rolling back
+        // a failed commit, so mark backoff on the current object.
+        const curState = runtime.state
+        const prevAttempts = curState.lastError && curState.lastError.throughTurn === unit.endTurn
+          ? (curState.lastError.attempts ?? 0)
+          : 0
+        curState.lastError = {
+          message: String(lastError?.message ?? lastError),
+          category,
+          throughTurn: unit.endTurn,
+          affectedTurns: [...uncovered],
+          attempts: prevAttempts + attempts,
+          at: Date.now(),
+        }
+        curState.exhaustedThrough = unit.endTurn
+        curState.exhaustedAfterTurn = maxCompletedTurn(turns)
+        try {
+          await saveState(runtime)
+        } catch (error) {
+          // Backoff marking is in-memory only until persisted; revert only
+          // the uncommitted backoff fields so earlier persisted units,
+          // learned generateMode, and concurrent observe() writes stay intact.
+          runtime.state.lastError = committedBackoff.lastError
+          runtime.state.exhaustedThrough = committedBackoff.exhaustedThrough
+          runtime.state.exhaustedAfterTurn = committedBackoff.exhaustedAfterTurn
+          throw error
+        }
+        log('compression exhausted', `${runtime.sessionId} category=${category} unitEnd=${unit.endTurn} turns=${uncovered.join(',')} attempts=${curState.lastError.attempts} afterTurn=${curState.exhaustedAfterTurn} kept=old_memory_and_originals err=${curState.lastError.message}`)
+        break
       }
     }
 
@@ -697,12 +716,20 @@ export default Plugin.define({
     // essence-compact command, native compaction takeover) runs through
     // this per-session queue, so concurrent triggers cannot interleave
     // state writes or the generate-purpose token queue.
+    function isQueueStalled(runtime) {
+      return runtime.stalledTaskId !== null && runtime.stalledTaskId === runtime.activeTaskId
+    }
+
     function enqueueTask(runtime, task) {
+      const taskId = ++runtime.nextTaskId
       runtime.pendingTasks += 1
       const result = runtime.queue.then(async () => {
+        runtime.activeTaskId = taskId
         try {
           return await task()
         } finally {
+          if (runtime.activeTaskId === taskId) runtime.activeTaskId = null
+          if (runtime.stalledTaskId === taskId) runtime.stalledTaskId = null
           runtime.pendingTasks = Math.max(0, runtime.pendingTasks - 1)
         }
       })
@@ -711,22 +738,36 @@ export default Plugin.define({
     }
 
     function scheduleEvaluate(runtime) {
-      return enqueueTask(runtime, async () => {
+      if (runtime.queuedEvaluate) return runtime.queuedEvaluate
+      if (isQueueStalled(runtime)) return runtime.queue
+      const task = enqueueTask(runtime, async () => {
+        if (runtime.queuedEvaluate === task) runtime.queuedEvaluate = null
         try {
           await evaluate(runtime)
         } catch (error) {
           log('evaluate failed', `${runtime.sessionId}: ${error?.message ?? error}`)
         }
       })
+      runtime.queuedEvaluate = task
+      return task
     }
 
     async function waitForPending(runtime) {
       if (waitMs <= 0) return
+      if (isQueueStalled(runtime)) return
       const pending = runtime.queue
+      let settled = false
       let timer = null
       await Promise.race([
-        pending.catch(() => {}),
-        new Promise((resolve) => { timer = setTimeout(resolve, waitMs) }),
+        pending.catch(() => {}).then(() => { settled = true }),
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            if (!settled && runtime.activeTaskId !== null) {
+              runtime.stalledTaskId = runtime.activeTaskId
+            }
+            resolve()
+          }, waitMs)
+        }),
       ])
       if (timer !== null) clearTimeout(timer)
     }

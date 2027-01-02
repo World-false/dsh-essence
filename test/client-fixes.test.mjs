@@ -1568,3 +1568,666 @@ test('directed #3: CompactDialogOverlay keeps session preset cache across React 
   h.unmountInstance('ov-strict-2')
   assert.equal(h.commandDecorator.available({ sessionId: 'sess-strict' }), false)
 })
+
+test('compact dialog model pickers seed from settings, override per run, survive cancel, and reseed after close', async () => {
+  const settingsDefaults = {
+    compressionProvider: 'p1', compressionModel: 'reasoning-m', compressionReasoningEffort: 'xhigh',
+    compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+    enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+  }
+  const catalog = {
+    groups: [{
+      id: 'p1', name: 'Provider One',
+      models: [
+        { id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+        { id: 'plain-m', name: 'Plain' },
+      ],
+    }],
+    failures: [],
+  }
+  const runningPreview = {
+    previewId: 'pv-model', status: 'running', completedCount: 0, totalCount: 1,
+    succeededCount: 0, failedCount: 0,
+    groups: [{ id: 'g1', label: '1', status: 'pending', stale: false, beforeTokens: 200, beforeContent: 'BEFORE' }],
+  }
+  const h = createClientHarness(method => {
+    if (method === 'getSettings') return ok(settingsDefaults)
+    if (method === 'listModels') return ok(catalog)
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    if (method === 'compactGenerate' || method === 'compactProgress') return ok(runningPreview)
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-model', useProjection: () => 'slim-standard' }
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  const optionValues = select => select.children.flat().filter(n => n.tag === 'option').map(n => n.props.value)
+  const findButton = (tree, text) => collectNodes(tree).find(n => n.tag === 'button' && textOf(n) === text)
+  async function settleDialog() {
+    // Two rounds: the modal's async model-catalog load updates overlay state,
+    // and the refreshed props must flow back into the modal instance.
+    let ov = await h.settle('ov-model', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-model', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-model', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-model', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-model', Overlay, props)
+    return { ov, modal }
+  }
+
+  await h.settle('ov-model', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-model' })
+  let { ov, modal } = await settleDialog()
+  assert.ok(modal, 'dialog modal must render after opening')
+
+  // Seeded from settings; xhigh is not supported by reasoning-m (low/high) so it adjusts to high.
+  let modelSelect = findSelect(modal.tree, '模型')
+  let effortSelect = findSelect(modal.tree, '思考努力程度')
+  assert.ok(modelSelect && effortSelect, 'model and reasoning pickers must exist in select phase')
+  assert.equal(modelSelect.props.value, JSON.stringify(['p1', 'reasoning-m']))
+  assert.equal(effortSelect.props.value, 'high')
+  assert.deepEqual(optionValues(effortSelect), ['default', 'follow', 'low', 'high'])
+  assert.equal(effortSelect.props.disabled, false)
+
+  // Explicitly picking follow creates a follow override instead of falling back to the settings model.
+  modelSelect.props.onChange({ target: { value: JSON.stringify(['', '']) } })
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.modelOverride.mode, 'follow')
+  effortSelect = findSelect(modal.tree, '思考努力程度')
+  assert.deepEqual(optionValues(effortSelect), ['default', 'follow', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+  // A known non-reasoning model disables the effort picker with an explanation.
+  modelSelect = findSelect(modal.tree, '模型')
+  modelSelect.props.onChange({ target: { value: JSON.stringify(['p1', 'plain-m']) } })
+  ;({ ov, modal } = await settleDialog())
+  effortSelect = findSelect(modal.tree, '思考努力程度')
+  assert.equal(effortSelect.props.disabled, true)
+  assert.match(textOf(modal.tree), /该模型不支持调节思考档位/)
+
+  // Select the only tick and start generation: overrides ride along in the RPC payload.
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  const generateCall = h.calls.find(call => call.method === 'compactGenerate')
+  assert.ok(generateCall, 'compactGenerate must be called')
+  assert.equal(generateCall.payload.modelOverride.mode, 'custom')
+  assert.equal(generateCall.payload.modelOverride.provider, 'p1')
+  assert.equal(generateCall.payload.modelOverride.model, 'plain-m')
+  assert.equal(typeof generateCall.payload.reasoningEffortOverride, 'string')
+
+  // Cancelling generation returns to select and keeps this run's pickers.
+  findButton(modal.tree, '取消生成').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.phase, 'select')
+  assert.equal(ov.tree.props.compactState.modelOverride.mode, 'custom')
+  assert.equal(ov.tree.props.compactState.modelOverride.provider, 'p1')
+  assert.equal(ov.tree.props.compactState.modelOverride.model, 'plain-m')
+
+  // Fully closing and reopening reseeds from the latest settings defaults.
+  findButton(modal.tree, '取消').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree, null)
+  h.unmountInstance('modal-model')
+  h.commandDecorator.ui.run({ sessionId: 'sess-model' })
+  ;({ ov, modal } = await settleDialog())
+  modelSelect = findSelect(modal.tree, '模型')
+  effortSelect = findSelect(modal.tree, '思考努力程度')
+  assert.equal(modelSelect.props.value, JSON.stringify(['p1', 'reasoning-m']))
+  assert.equal(effortSelect.props.value, 'high')
+})
+
+test('settings page model picker keeps unavailable saved models, adjusts effort atomically, and disables unsupported efforts', async () => {
+  let currentSettings = {
+    compressionProvider: 'gone-p', compressionModel: 'gone-m', compressionReasoningEffort: 'xhigh',
+    compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+    enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+  }
+  const catalog = {
+    groups: [{
+      id: 'p1', name: 'Provider One',
+      models: [
+        { id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+        { id: 'plain-m', name: 'Plain' },
+      ],
+    }],
+    failures: [],
+  }
+  const h = createClientHarness((method, payload) => {
+    if (method === 'getSettings') return ok({ ...currentSettings })
+    if (method === 'listModels') return ok(catalog)
+    if (method === 'listPresets') return ok({ presets: [] })
+    if (method === 'getShellInfo') return ok({ platform: 'linux', isWindows: false, gitBash: { available: false, path: null } })
+    if (method === 'updateSettings') {
+      currentSettings = { ...currentSettings, ...payload }
+      return ok({ ...currentSettings })
+    }
+    return ok(null)
+  })
+  const SettingsComp = h.slotsByKey.get('settings.section:dsh-slim')
+  assert.ok(SettingsComp)
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  const optionValues = select => select.children.flat().filter(n => n.tag === 'option').map(n => n.props.value)
+
+  let inst = await h.settle('settings-model', SettingsComp, {})
+  assert.match(textOf(inst.tree), /未在当前列表/)
+  let effortSelect = findSelect(inst.tree, '自动压缩思考努力程度')
+  assert.ok(effortSelect)
+  assert.equal(effortSelect.props.disabled, false, 'unknown saved model shows the full effort list')
+  assert.deepEqual(optionValues(effortSelect), ['default', 'follow', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+  const modelSelect = findSelect(inst.tree, '自动压缩模型')
+  assert.ok(modelSelect)
+  modelSelect.props.onChange({ target: { value: JSON.stringify(['p1', 'reasoning-m']) } })
+  inst = await h.settle('settings-model', SettingsComp, {})
+  const updateCall = h.calls.filter(call => call.method === 'updateSettings').at(-1)
+  assert.equal(updateCall.payload.compressionProvider, 'p1')
+  assert.equal(updateCall.payload.compressionModel, 'reasoning-m')
+  assert.equal(updateCall.payload.compressionReasoningEffort, 'high')
+  effortSelect = findSelect(inst.tree, '自动压缩思考努力程度')
+  assert.deepEqual(optionValues(effortSelect), ['default', 'follow', 'low', 'high'])
+  assert.equal(effortSelect.props.disabled, false)
+
+  findSelect(inst.tree, '自动压缩模型').props.onChange({ target: { value: JSON.stringify(['p1', 'plain-m']) } })
+  inst = await h.settle('settings-model', SettingsComp, {})
+  effortSelect = findSelect(inst.tree, '自动压缩思考努力程度')
+  assert.equal(effortSelect.props.disabled, true)
+  assert.match(textOf(inst.tree), /该模型不支持调节思考档位/)
+})
+
+test('compact dialog blocks generation until settings seeding settles and never shows follow/default as ready', async () => {
+  let releaseSettings
+  const settingsGate = new Promise(resolve => { releaseSettings = resolve })
+  const h = createClientHarness(method => {
+    if (method === 'getSettings') return settingsGate.then(() => ok({
+      compressionProvider: 'p1', compressionModel: 'reasoning-m', compressionReasoningEffort: 'high',
+      compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+      enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+    }))
+    if (method === 'listModels') {
+      return ok({
+        groups: [{
+          id: 'p1', name: 'Provider One',
+          models: [{ id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }],
+        }],
+        failures: [],
+      })
+    }
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-slow-settings', useProjection: () => 'slim-standard' }
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  async function settleDialog() {
+    let ov = await h.settle('ov-slow', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-slow', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-slow', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-slow', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-slow', Overlay, props)
+    return { ov, modal }
+  }
+
+  await h.settle('ov-slow', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-slow-settings' })
+  let { modal } = await settleDialog()
+  assert.ok(modal)
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ modal } = await settleDialog())
+  const startBtn = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩')
+  assert.ok(startBtn)
+  assert.equal(startBtn.props.disabled, true, 'start stays disabled while settings seeding is pending')
+  assert.equal(findSelect(modal.tree, '模型').props.disabled, true)
+  assert.equal(findSelect(modal.tree, '思考努力程度').props.disabled, true)
+  startBtn.props.onClick()
+  assert.equal(h.calls.some(call => call.method === 'compactGenerate'), false, 'no generation may start before seeding settles')
+
+  releaseSettings()
+  ;({ modal } = await settleDialog())
+  const startBtnAfter = collectNodes(modal.tree).find(n => n.tag === 'button' && textOf(n) === '开始压缩')
+  assert.equal(startBtnAfter.props.disabled, false)
+  assert.equal(findSelect(modal.tree, '模型').props.value, JSON.stringify(['p1', 'reasoning-m']))
+})
+
+test('client catalog helpers treat reasoningUnknown models as unknown effort-wise, not as non-reasoning', async () => {
+  const h = createClientHarness(async () => ok(true))
+  const { normalizeModelCatalog, clientEffortOptions, adjustClientReasoningEffort } = h.bundle.factory(() => ({}))._testing
+  const groups = normalizeModelCatalog({
+    groups: [{
+      id: 'p1', name: 'Provider One',
+      models: [
+        { id: 'unknown-m', name: 'Unknown', reasoningUnknown: true },
+        { id: 'plain-m', name: 'Plain' },
+        { id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+      ],
+    }],
+    failures: [],
+  })
+  const [unknownEntry, plainEntry, reasoningEntry] = groups[0].models
+  assert.equal(unknownEntry.reasoningUnknown, true, 'normalizeModelCatalog preserves reasoningUnknown')
+  assert.equal(unknownEntry.reasoning, undefined)
+  assert.equal(plainEntry.reasoningUnknown, undefined)
+  assert.equal(reasoningEntry.reasoningUnknown, undefined)
+  assert.equal([...reasoningEntry.reasoning.efforts].join(','), 'low,high')
+
+  const unknownInfo = clientEffortOptions(unknownEntry, 'high')
+  assert.equal(unknownInfo.disabled, false, 'unknown-capability model keeps the full effort list enabled')
+  assert.equal([...unknownInfo.options].map(o => o.value).join(','), 'default,follow,off,minimal,low,medium,high,xhigh,max')
+  assert.equal(adjustClientReasoningEffort('xhigh', unknownEntry), 'xhigh', 'unknown-capability model keeps the requested level')
+
+  // Even a stray efforts list must not override the unknown treatment.
+  const strayUnknown = { id: 'stray-m', reasoningUnknown: true, reasoning: { efforts: ['low'] } }
+  assert.equal(clientEffortOptions(strayUnknown, 'xhigh').disabled, false)
+  assert.equal(adjustClientReasoningEffort('xhigh', strayUnknown), 'xhigh')
+
+  const plainInfo = clientEffortOptions(plainEntry, 'default')
+  assert.equal(plainInfo.disabled, true, 'known non-reasoning model still disables the effort picker')
+  assert.equal([...plainInfo.options].map(o => o.value).join(','), 'default,follow')
+  assert.equal(adjustClientReasoningEffort('xhigh', reasoningEntry), 'high', 'known reasoning model still adjusts to its supported levels')
+})
+
+test('compact dialog shows settings-page default (not follow/default) when getSettings fails, until manually overridden', async () => {
+  const catalog = {
+    groups: [{
+      id: 'p1', name: 'Provider One',
+      models: [
+        { id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+        { id: 'plain-m', name: 'Plain' },
+      ],
+    }],
+    failures: [],
+  }
+  const runningPreview = {
+    previewId: 'pv-fallback', status: 'running', completedCount: 0, totalCount: 1,
+    succeededCount: 0, failedCount: 0,
+    groups: [{ id: 'g1', label: '1', status: 'pending', stale: false, beforeTokens: 200, beforeContent: 'BEFORE' }],
+  }
+  // Fail only the first read: later reads would succeed with a custom
+  // settings model, so any silent reseed after cancel is observable.
+  let settingsCalls = 0
+  const h = createClientHarness(method => {
+    if (method === 'getSettings') {
+      settingsCalls += 1
+      if (settingsCalls === 1) return { ok: false, error: { code: 'internal', message: 'settings exploded' } }
+      return ok({
+        compressionProvider: 'p1', compressionModel: 'reasoning-m', compressionReasoningEffort: 'high',
+        compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+        enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+      })
+    }
+    if (method === 'listModels') return ok(catalog)
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    if (method === 'compactGenerate' || method === 'compactProgress') return ok(runningPreview)
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-settings-failed', useProjection: () => 'slim-standard' }
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  const findButton = (tree, text) => collectNodes(tree).find(n => n.tag === 'button' && textOf(n) === text)
+  const optionByLabel = (select, label) => select.children.flat().find(n => n.tag === 'option' && textOf(n) === label)
+  async function settleDialog() {
+    let ov = await h.settle('ov-fallback', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-fallback', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-fallback', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-fallback', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-fallback', Overlay, props)
+    return { ov, modal }
+  }
+  const generateCalls = () => h.calls.filter(call => call.method === 'compactGenerate')
+
+  await h.settle('ov-fallback', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-settings-failed' })
+  let { ov, modal } = await settleDialog()
+  assert.ok(modal, 'dialog modal must render after opening')
+
+  // Failed settings load: both untouched pickers show the settings-page
+  // default instead of follow/model-default, with an explanatory hint.
+  assert.equal(ov.tree.props.compactState.settingsLoadFailed, true)
+  assert.equal(ov.tree.props.compactState.modelOverride, null)
+  assert.equal(ov.tree.props.compactState.reasoningEffortOverride, null)
+  let modelSelect = findSelect(modal.tree, '模型')
+  let effortSelect = findSelect(modal.tree, '思考努力程度')
+  const settingsDefaultModelOption = optionByLabel(modelSelect, '沿用设置页默认')
+  const settingsDefaultEffortOption = optionByLabel(effortSelect, '沿用设置页默认')
+  assert.ok(settingsDefaultModelOption && settingsDefaultEffortOption, 'both pickers offer the settings-page default')
+  assert.equal(modelSelect.props.value, settingsDefaultModelOption.props.value)
+  assert.equal(effortSelect.props.value, settingsDefaultEffortOption.props.value)
+  assert.equal(effortSelect.props.disabled, false)
+  assert.match(textOf(modal.tree), /默认设置读取失败/)
+  assert.match(textOf(modal.tree), /手动选择/)
+
+  // Starting untouched omits both overrides, so the backend settings-page
+  // configuration is what actually runs — now matching what is shown.
+  // (The tick selection survives every cancel below, so tick only once.)
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(generateCalls().length, 1)
+  assert.equal('modelOverride' in generateCalls()[0].payload, false, 'untouched model omits the override')
+  assert.equal('reasoningEffortOverride' in generateCalls()[0].payload, false, 'untouched effort omits the override')
+
+  // Cancelling back to select keeps the failed-load display, even though a
+  // fresh getSettings would now succeed: this run must not reseed, and the
+  // untouched fields keep omitting their overrides.
+  findButton(modal.tree, '取消生成').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(settingsCalls, 1, 'settings are not re-read after a recorded load failure within this run')
+  assert.equal(ov.tree.props.compactState.phase, 'select')
+  assert.equal(ov.tree.props.compactState.settingsLoadFailed, true)
+  assert.equal(ov.tree.props.compactState.modelOverride, null)
+  assert.equal(findSelect(modal.tree, '模型').props.value, settingsDefaultModelOption.props.value)
+  assert.equal(findSelect(modal.tree, '思考努力程度').props.value, settingsDefaultEffortOption.props.value)
+
+  // Manually changing only the effort makes it explicit while the model
+  // still defers to the settings page.
+  findSelect(modal.tree, '思考努力程度').props.onChange({ target: { value: 'low' } })
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.modelOverride, null)
+  assert.equal(ov.tree.props.compactState.reasoningEffortOverride, 'low')
+  assert.equal(ov.tree.props.compactState.settingsLoadFailed, true, 'model is still uninitialized, so the failure marker remains')
+  assert.equal(findSelect(modal.tree, '模型').props.value, settingsDefaultModelOption.props.value)
+  assert.equal(findSelect(modal.tree, '思考努力程度').props.value, 'low')
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(generateCalls().length, 2)
+  assert.equal('modelOverride' in generateCalls()[1].payload, false, 'model still defers to the settings page')
+  assert.equal(generateCalls()[1].payload.reasoningEffortOverride, 'low')
+
+  // Cancelling and explicitly picking "follow current session" sends a real
+  // follow override (never a fall back to the settings-page model).
+  findButton(modal.tree, '取消生成').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  findSelect(modal.tree, '模型').props.onChange({ target: { value: JSON.stringify(['', '']) } })
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.modelOverride.mode, 'follow')
+  assert.equal(ov.tree.props.compactState.reasoningEffortOverride, 'low', 'explicit effort survives the model pick')
+  assert.equal(ov.tree.props.compactState.settingsLoadFailed, false, 'both fields explicit clears the failure marker')
+  assert.equal(findSelect(modal.tree, '模型').props.value, JSON.stringify(['', '']))
+  assert.equal(optionByLabel(findSelect(modal.tree, '模型'), '沿用设置页默认'), undefined)
+  assert.equal(optionByLabel(findSelect(modal.tree, '思考努力程度'), '沿用设置页默认'), undefined)
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(generateCalls().length, 3)
+  assert.deepEqual(
+    { mode: generateCalls()[2].payload.modelOverride.mode },
+    { mode: 'follow' },
+  )
+  assert.equal(generateCalls()[2].payload.reasoningEffortOverride, 'low')
+})
+
+test('preview expiry re-locks model seeding until the refetch settles', async () => {
+  const catalog = {
+    groups: [{
+      id: 'p1', name: 'Provider One',
+      models: [{ id: 'reasoning-m', name: 'Reasoning', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }],
+    }],
+    failures: [],
+  }
+  const settingsValue = {
+    compressionProvider: 'p1', compressionModel: 'reasoning-m', compressionReasoningEffort: 'high',
+    compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+    enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+  }
+  let settingsCalls = 0
+  let releaseSecondSettings
+  const secondSettingsGate = new Promise(r => { releaseSecondSettings = r })
+  const readyPreview = {
+    previewId: 'pv-expire', status: 'ready', completedCount: 1, totalCount: 1,
+    succeededCount: 1, failedCount: 0,
+    groups: [{
+      id: 'g1', label: '1', status: 'success', stale: false,
+      beforeTokens: 200, afterTokens: 40, beforeContent: 'BEFORE', afterContent: 'AFTER',
+      generator: { provider: 'p1', model: 'reasoning-m' }, reasoningEffort: 'high',
+    }],
+  }
+  const h = createClientHarness(method => {
+    if (method === 'getSettings') {
+      settingsCalls += 1
+      if (settingsCalls === 1) return ok({ ...settingsValue })
+      return secondSettingsGate.then(() => ok({ ...settingsValue }))
+    }
+    if (method === 'listModels') return ok(catalog)
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    if (method === 'compactGenerate') return ok(readyPreview)
+    if (method === 'compactProgress') return { ok: false, error: { code: 'PREVIEW_NOT_FOUND', message: 'gone' } }
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-expire', useProjection: () => 'slim-standard' }
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  const findButton = (tree, text) => collectNodes(tree).find(n => n.tag === 'button' && textOf(n) === text)
+  async function settleDialog() {
+    let ov = await h.settle('ov-expire', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-expire', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-expire', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-expire', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-expire', Overlay, props)
+    return { ov, modal }
+  }
+
+  await h.settle('ov-expire', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-expire' })
+  let { ov, modal } = await settleDialog()
+  assert.ok(modal)
+  assert.equal(findSelect(modal.tree, '模型').props.disabled, false, 'seeded pickers start enabled')
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.ok(['preview', 'select'].includes(ov.tree.props.compactState.phase), `dialog must have left select after generation (phase=${ov.tree.props.compactState.phase})`)
+  // Fire timers: the preview-phase refresh polls compactProgress, which now
+  // reports the preview gone; the dialog returns to select and re-runs the
+  // settings seed load.
+  await h.fireAllTimers()
+  ;({ ov, modal } = await settleDialog())
+  await h.settle('modal-expire', ov.tree.tag, ov.tree.props)
+  assert.equal(ov.tree.props.compactState.phase, 'select')
+  assert.ok(h.calls.some(c => c.method === 'compactProgress'), 'expiry path must have polled the gone preview')
+  assert.equal(findSelect(modal.tree, '模型').props.disabled, true, 'model picker re-locks during the post-expiry refetch')
+  assert.equal(findSelect(modal.tree, '思考努力程度').props.disabled, true, 'effort picker re-locks during the post-expiry refetch')
+  const startBtn = findButton(modal.tree, '开始压缩')
+  assert.ok(startBtn)
+  assert.equal(startBtn.props.disabled, true, 'start button re-locks during the post-expiry refetch')
+
+  releaseSecondSettings()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(findSelect(modal.tree, '模型').props.disabled, false, 'pickers unlock again once the refetch settles')
+  // The start button also needs a selection; expiry cleared the tasks, so
+  // reselect the tick before checking the unlock.
+  const tick2 = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  assert.ok(tick2, 'ruler tick must render after expiry')
+  tick2.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(findButton(modal.tree, '开始压缩').props.disabled, false, 'start unlocks once refetch settles and a task is selected')
+})
+
+test('failed preview group still shows its model and reasoning effort; stale group does not', async () => {
+  const readyPreview = {
+    previewId: 'pv-failed-meta', status: 'ready', completedCount: 3, totalCount: 3,
+    succeededCount: 1, failedCount: 1,
+    groups: [
+      {
+        id: 'g-ok', label: '1', status: 'success', stale: false,
+        beforeTokens: 200, afterTokens: 40, beforeContent: 'BEFORE OK', afterContent: 'AFTER OK',
+        generator: { provider: 'p1', model: 'reasoning-m' }, reasoningEffort: 'high',
+      },
+      {
+        id: 'g-fail', label: '2', status: 'failed', stale: false,
+        beforeTokens: 180, afterTokens: null, beforeContent: 'BEFORE FAIL', afterContent: null,
+        errorMessage: 'provider exploded',
+        generator: { provider: 'p2', model: 'fail-m' }, reasoningEffort: 'low',
+      },
+      {
+        id: 'g-stale', label: '3', status: 'failed', stale: true,
+        beforeTokens: 150, afterTokens: null, beforeContent: 'BEFORE STALE', afterContent: null,
+        errorMessage: 'history changed',
+        generator: { provider: 'p3', model: 'stale-m' }, reasoningEffort: 'max',
+      },
+    ],
+  }
+  const h = createClientHarness(method => {
+    if (method === 'getSettings') return ok({
+      compressionProvider: '', compressionModel: '', compressionReasoningEffort: 'default',
+      compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+      enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+    })
+    if (method === 'listModels') return ok({ groups: [], failures: [] })
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    if (method === 'compactGenerate') return ok(readyPreview)
+    if (method === 'compactProgress') return ok(readyPreview)
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-failed-meta', useProjection: () => 'slim-standard' }
+  const findButton = (tree, text) => collectNodes(tree).find(n => n.tag === 'button' && textOf(n) === text)
+  async function settleDialog() {
+    let ov = await h.settle('ov-fmeta', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-fmeta', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-fmeta', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-fmeta', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-fmeta', Overlay, props)
+    return { ov, modal }
+  }
+
+  await h.settle('ov-fmeta', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-failed-meta' })
+  let { ov, modal } = await settleDialog()
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.phase, 'preview')
+  const text = textOf(modal.tree)
+  assert.match(text, /p2 \/ fail-m/, 'failed group shows its generator')
+  assert.match(text, /low/, 'failed group shows its reasoning effort')
+  assert.doesNotMatch(text, /p3 \/ stale-m/, 'stale group must not show generator meta')
+})
+
+
+test('blank settings with static fallback: dialog seeds the static route instead of follow; settings page warns; explicit follow still works', async () => {
+  const catalog = {
+    groups: [{
+      id: 'static-p', name: 'Static Provider',
+      models: [{ id: 'static-m', name: 'Static', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }],
+    }],
+    failures: [],
+  }
+  const settingsValue = {
+    compressionProvider: '', compressionModel: '', compressionReasoningEffort: 'default',
+    compressionMode: 'tools', compressionDelayTurns: 0, hiddenPresetIds: [],
+    enableSlimPtc: true, enableSlimStandard: true, useGitBashInFullAccess: false, includeCompactionInUsage: true,
+    staticCompressionRoute: { provider: 'static-p', model: 'static-m' },
+    hasStaticCompressionRoute: true,
+  }
+  const runningPreview = {
+    previewId: 'pv-static', status: 'running', completedCount: 0, totalCount: 1,
+    succeededCount: 0, failedCount: 0,
+    groups: [{ id: 'g1', label: '1', status: 'pending', stale: false, beforeTokens: 200, beforeContent: 'BEFORE' }],
+  }
+  let currentSettings = { ...settingsValue }
+  const h = createClientHarness((method, payload) => {
+    if (method === 'getSettings') return ok({ ...currentSettings })
+    if (method === 'updateSettings') {
+      // Mirror the fixed backend: the save response carries the same
+      // static-fallback fields as getSettings.
+      currentSettings = { ...currentSettings, ...payload }
+      return ok({ ...currentSettings })
+    }
+    if (method === 'listModels') return ok(catalog)
+    if (method === 'listPresets') return ok({ presets: [] })
+    if (method === 'getShellInfo') return ok({ platform: 'linux', isWindows: false, gitBash: { available: false, path: null } })
+    if (method === 'compactInspect') {
+      return ok({ items: [{ id: 'turn-1', kind: 'round', startTurn: 1, endTurn: 1, label: '第 1 轮', shortLabel: '1', estimatedMainTokens: 200, coveredByMemory: true, deferred: false, preview: 'p1' }], hasMemory: false, memoryEstimatedTokens: 0, totalClosedRounds: 1 })
+    }
+    if (method === 'compactGenerate' || method === 'compactProgress') return ok(runningPreview)
+    return ok(true)
+  })
+  const Overlay = h.slots.get('slim-compact-dialog')
+  const props = { sessionId: 'sess-static', useProjection: () => 'slim-standard' }
+  const findSelect = (tree, label) => collectNodes(tree).find(n => n.tag === 'select' && n.props?.['aria-label'] === label)
+  const findButton = (tree, text) => collectNodes(tree).find(n => n.tag === 'button' && textOf(n) === text)
+  async function settleDialog() {
+    let ov = await h.settle('ov-static', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    let modal = await h.settle('modal-static', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-static', Overlay, props)
+    if (!ov.tree) return { ov, modal: null }
+    modal = await h.settle('modal-static', ov.tree.tag, ov.tree.props)
+    ov = await h.settle('ov-static', Overlay, props)
+    return { ov, modal }
+  }
+
+  const SettingsComp = h.slotsByKey.get('settings.section:dsh-slim')
+  assert.ok(SettingsComp)
+  let settingsInst = await h.settle('settings-static', SettingsComp, {})
+  const settingsText = textOf(settingsInst.tree)
+  assert.match(settingsText, /旧静态配置/, 'settings page must disclose the static fallback')
+  assert.match(settingsText, /static-p \/ static-m/)
+
+  // Saving any setting (here the delay input) must not wash the static
+  // note away: updateSettings now returns the static-fallback fields, so
+  // normalizeClientSettings keeps them instead of resetting to null/false.
+  const delayInput = () => collectNodes(settingsInst.tree).find(n => n.tag === 'input')
+  delayInput().props.onChange({ target: { value: '1' } })
+  settingsInst = await h.settle('settings-static', SettingsComp, {})
+  await delayInput().props.onBlur()
+  settingsInst = await h.settle('settings-static', SettingsComp, {})
+  assert.ok(h.calls.some(c => c.method === 'updateSettings'), 'delay blur must save settings')
+  assert.match(textOf(settingsInst.tree), /旧静态配置/, 'static fallback note survives a settings save')
+  assert.match(textOf(settingsInst.tree), /static-p \/ static-m/)
+
+  await h.settle('ov-static', Overlay, props)
+  h.commandDecorator.ui.run({ sessionId: 'sess-static' })
+  let { ov, modal } = await settleDialog()
+  assert.ok(modal)
+  assert.deepEqual(
+    { mode: ov.tree.props.compactState.modelOverride?.mode, provider: ov.tree.props.compactState.modelOverride?.provider, model: ov.tree.props.compactState.modelOverride?.model },
+    { mode: 'custom', provider: 'static-p', model: 'static-m' },
+  )
+  assert.equal(findSelect(modal.tree, '模型').props.value, JSON.stringify(['static-p', 'static-m']))
+
+  const tick = collectNodes(modal.tree).find(n => n.props?.className === 'slim-cm-tick-cell')
+  tick.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  ;({ ov, modal } = await settleDialog())
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  const firstGenerate = h.calls.filter(c => c.method === 'compactGenerate').at(-1)
+  assert.ok(firstGenerate)
+  assert.equal(firstGenerate.payload.modelOverride.mode, 'custom')
+  assert.equal(firstGenerate.payload.modelOverride.provider, 'static-p')
+  assert.equal(firstGenerate.payload.modelOverride.model, 'static-m')
+
+  findButton(modal.tree, '取消生成').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  findSelect(modal.tree, '模型').props.onChange({ target: { value: JSON.stringify(['', '']) } })
+  ;({ ov, modal } = await settleDialog())
+  assert.equal(ov.tree.props.compactState.modelOverride.mode, 'follow')
+  findButton(modal.tree, '开始压缩').props.onClick()
+  ;({ ov, modal } = await settleDialog())
+  const secondGenerate = h.calls.filter(c => c.method === 'compactGenerate').at(-1)
+  assert.equal(secondGenerate.payload.modelOverride.mode, 'follow')
+})

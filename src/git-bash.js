@@ -978,12 +978,17 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
               const handle = subprocess.spawn({ ...spec, signal: abortCtl.signal })
               liveHandle = handle
               const outcome = await handle.done
-              guard.settle()
               try { await handle.waitForExit() } catch {}
               if (killed) {
                 return {
                   status: 'killed',
                   detail: outcome.signal !== null ? `signal: ${outcome.signal}` : 'killed before exit',
+                }
+              }
+              if (outcome.signal !== null && outcome.exitCode == null) {
+                return {
+                  status: 'killed',
+                  detail: `signal: ${outcome.signal}`,
                 }
               }
               return {
@@ -998,6 +1003,12 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
             guard.settle()
             spawnError = error
             if (isMissingExecutableError(error)) invalidateBashInfo()
+            if (killed || abortCtl.signal.aborted) {
+              return {
+                status: 'killed',
+                detail: abortCtl.signal.aborted && !liveHandle ? 'killed before start' : 'killed',
+              }
+            }
             return { status: 'failed', detail: String(error?.message ?? error) }
           })
           return {
@@ -1115,11 +1126,29 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
       guard.terminate(() => killCtl.abort())
     }, timeoutMs)
     let handle
+    let exitAbortListener = null
     try {
       handle = subprocess.spawn({ ...spec, signal: killCtl.signal })
       const outcome = await handle.done
-      guard.settle()
-      try { await handle.waitForExit() } catch {}
+      // The main process may exit while a child lingers (done settled but
+      // waitForExit still pending). Timeout/exec-abort above kill the pid
+      // tree and abort killCtl, but a host waitForExit that never reacts
+      // to spec.signal would then hang forever. Always race the exit
+      // wait against killCtl.signal (not only when already aborted): a
+      // late abort still unblocks us, and an already-aborted signal
+      // resolves immediately. The listener is removed in finally.
+      try {
+        await Promise.race([
+          handle.waitForExit(),
+          new Promise(resolve => {
+            if (killCtl.signal.aborted) resolve()
+            else if (typeof killCtl.signal.addEventListener === 'function') {
+              exitAbortListener = resolve
+              killCtl.signal.addEventListener('abort', exitAbortListener, { once: true })
+            }
+          }),
+        ])
+      } catch {}
       if (exec.signal?.aborted && !timedOut) throw toolAborted()
       return {
         kind: 'foreground',
@@ -1137,6 +1166,9 @@ function buildBashToolDefinition({ ctx, getBashInfo, isEnabled, resolveSandboxMo
       if (isMissingExecutableError(error)) invalidateBashInfo()
       throw error
     } finally {
+      if (exitAbortListener && typeof killCtl.signal.removeEventListener === 'function') {
+        killCtl.signal.removeEventListener('abort', exitAbortListener)
+      }
       guard.settle()
       clearTimeout(timer)
       if (exec.signal) exec.signal.removeEventListener('abort', onExecAbort)

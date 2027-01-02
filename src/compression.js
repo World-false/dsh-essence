@@ -142,14 +142,54 @@ export function resolveCompressionReasoningEffort({ setting, info, session, conf
   return matchReasoningEffort(target, info)
 }
 
-/** Prefer explicit config, then the session's current model (matching DSH's modelSelection projection), then the latest assistant reply. */
-export function resolveCompressionRoute(session, config, view) {
-  const configured = routeFrom({
-    provider: config.summarizationProvider,
-    model: config.summarizationModel,
-  })
-  if (configured) return configured
-  const effective = view ?? captureEffective(session, config.programToolName)
+function invalidModelOverrideError(message) {
+  const error = new Error(message)
+  error.code = 'invalid-request'
+  return error
+}
+
+/**
+ * Validate a one-off model override from the active-compaction dialog.
+ * Returns undefined when absent, `{ mode: 'follow' }` to force the session
+ * model over any configured route, or `{ mode: 'custom', provider, model }`.
+ */
+export function normalizeModelOverride(value) {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw invalidModelOverrideError('模型覆盖参数格式无效')
+  }
+  if (value.mode === 'follow') {
+    if ('provider' in value || 'model' in value) {
+      throw invalidModelOverrideError('跟随当前会话模式不能同时携带 provider/model')
+    }
+    return { mode: 'follow' }
+  }
+  if (value.mode === 'custom') {
+    const route = routeFrom({ provider: value.provider, model: value.model })
+    if (!route) throw invalidModelOverrideError('自定义压缩模型必须同时包含 provider 与 model')
+    return { mode: 'custom', provider: route.provider, model: route.model }
+  }
+  throw invalidModelOverrideError('模型覆盖模式必须是 follow 或 custom')
+}
+
+export function normalizeReasoningEffortOverride(value) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !isValidCompressionReasoningEffort(value)) {
+    throw invalidModelOverrideError('思考努力程度覆盖值无效')
+  }
+  return value
+}
+
+export function slimSettingsFromCtx(ctx) {
+  try {
+    const settings = ctx?.get?.('slimSettings')?.get?.()
+    return settings && typeof settings === 'object' ? settings : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function sessionRoute(session, config, effective) {
   const selected = resolveSessionModelSelection(session, config, effective)
   if (selected) return { provider: selected.provider, model: selected.model }
   const rounds = effective?.transcript?.rounds ?? []
@@ -164,6 +204,55 @@ export function resolveCompressionRoute(session, config, view) {
     }
   }
   return undefined
+}
+
+/**
+ * Route priority: explicit dialog override, then the Essence settings page
+ * route, then static plugin config, then the session's current model
+ * (matching DSH's modelSelection projection), then the latest assistant reply.
+ * A `follow` override forces the session route and skips every configured route.
+ */
+export function resolveCompressionRoute(session, config = {}, view, options = {}) {
+  const override = normalizeModelOverride(options?.modelOverride)
+  if (override?.mode === 'custom') return { provider: override.provider, model: override.model }
+  const effective = override?.mode === 'follow' ? (view ?? captureEffective(session, config.programToolName)) : undefined
+  if (override?.mode === 'follow') return sessionRoute(session, config, effective)
+  const slimSettings = options?.slimSettings && typeof options.slimSettings === 'object'
+    ? options.slimSettings
+    : (options?.ctx ? slimSettingsFromCtx(options.ctx) : undefined)
+    ?? (config?.slimSettings && typeof config.slimSettings === 'object' ? config.slimSettings : undefined)
+  const fromSettings = slimSettings
+    ? routeFrom({ provider: slimSettings.compressionProvider, model: slimSettings.compressionModel })
+    : undefined
+  if (fromSettings) return fromSettings
+  const configured = routeFrom({
+    provider: config.summarizationProvider,
+    model: config.summarizationModel,
+  })
+  if (configured) return configured
+  return sessionRoute(session, config, effective ?? view ?? captureEffective(session, config.programToolName))
+}
+
+/**
+ * The effective static-config fallback route (summarizationProvider +
+ * summarizationModel), or null when no complete static pair is configured.
+ * Mirrors the configured branch of resolveCompressionRoute so the settings
+ * API can report exactly what would take effect when the settings page is
+ * left blank.
+ */
+export function staticCompressionRoute(config = {}) {
+  return routeFrom({
+    provider: config?.summarizationProvider,
+    model: config?.summarizationModel,
+  }) ?? null
+}
+
+function routeForCtl(ctl, view) {
+  try {
+    return resolveCompressionRoute(ctl.session, ctl.config, view, { ctx: ctl.ctx })
+  } catch {
+    return undefined
+  }
 }
 
 const DEFERRED_BY_SETTING_MESSAGE = '有效历史已变化，本轮暂缓压缩'
@@ -524,8 +613,63 @@ function nextOverflowPlan(plan, chunks, includedHistory) {
   }
 }
 
-function matchesRetry(retry, targetSeq, route) {
-  return retry?.targetSeq === targetSeq && retry.provider === route?.provider && retry.model === route?.model
+function matchesRetry(retry, targetSeq, route, reasoningEffort) {
+  if (retry?.targetSeq !== targetSeq || retry.provider !== route?.provider || retry.model !== route?.model) return false
+  if (arguments.length < 4) return true
+  const storedEffort = retry.reasoningEffort ?? null
+  // Legacy retries persisted before the reasoning effort was recorded have
+  // no stored effort: they pause only while the current effort setting is
+  // the default (nothing was ever sent), so any explicit effort change —
+  // including lowering back to default — lifts the pause and retries.
+  if (storedEffort === null) {
+    // Known-null (new records whose requested effort was default/none):
+    // matches only the default setting. Legacy unknown-null: pausing is unknowable, so it
+    // also holds only under the default setting — an explicit non-default
+    // effort lifts it (the run that paused it sent either that effort or
+    // nothing; retrying with the new effort is correct either way).
+    return reasoningEffort == null
+  }
+  return storedEffort === (reasoningEffort ?? null)
+}
+
+function retryReasoningEffortForRoute(ctl, view) {
+  const setting = slimSettingsFromCtx(ctl?.ctx)?.compressionReasoningEffort
+  return currentCompressionReasoningEffort(ctl, view, setting)
+}
+
+// The requested reasoning effort normalized from a setting, BEFORE
+// model-info matching (matchReasoningEffort): 'default' -> null, 'follow'
+// -> the session selection's effort, anything else -> the setting itself.
+// Retry records store this value and every pause comparison reads this
+// same口径. Storing the matched value actually sent instead broke the
+// round-trip: a model that downgrades xhigh to high (or drops the effort
+// entirely for a non-reasoning model) would keep an exhausted pause from
+// ever matching the unchanged setting, so the pause and its banner
+// vanished immediately. Matching itself needs an async resolveModelInfo
+// call and drifts with catalog data, while the setting is what changes.
+function requestedCompressionReasoningEffort({ setting, session, config = {}, view }) {
+  const normalized = isValidCompressionReasoningEffort(setting) ? setting : 'default'
+  if (normalized === 'default') return null
+  if (normalized === 'follow') {
+    return resolveSessionModelSelection(session, config, view)?.reasoningEffort ?? null
+  }
+  return normalized
+}
+
+// The effective reasoning effort the *next* run on this route would
+// request: the current setting normalized exactly as retry records store
+// it (see requestedCompressionReasoningEffort), so pause comparisons in
+// matchesRetry and the paused banner compare like with like.
+export function currentCompressionReasoningEffort(ctl, view, setting) {
+  return requestedCompressionReasoningEffort({
+    setting, session: ctl?.session, config: ctl?.config ?? {}, view,
+  })
+}
+
+function compressionConfigKey(ctl, view) {
+  const route = routeForCtl(ctl, view)
+  const effort = retryReasoningEffortForRoute(ctl, view)
+  return `${route?.provider ?? ''}\u0000${route?.model ?? ''}\u0000${effort ?? ''}`
 }
 
 // Active compaction changes the material of the retry's unit when it covers the
@@ -615,8 +759,21 @@ async function compressOnce(ctl, task, signal) {
     targetTurn, targetSeq, startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn, historyDigest,
     baseMemoryKey, baseFullAnchor,
   }
-  const route = resolveCompressionRoute(session, config, view)
-  if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+  const route = resolveCompressionRoute(session, config, view, { ctx })
+  if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置自动压缩模型或 summarizationProvider/summarizationModel')
+  // Snapshot the whole compression config (route + effort setting) with the
+  // route, before the resolveModelInfo await: every attempt of this run
+  // uses one config, so a mid-run settings change cannot pair the old
+  // route with the new effort (or vice versa).
+  const settingsAtStart = slimSettingsFromCtx(ctx)
+  const reasoningSettingAtStart = isValidCompressionReasoningEffort(settingsAtStart?.compressionReasoningEffort)
+    ? settingsAtStart.compressionReasoningEffort
+    : 'default'
+  // Pause identity uses the requested (pre-match) effort snapshot, the
+  // same口径 the compare side recomputes from the live setting.
+  const requestedReasoningEffortAtStart = requestedCompressionReasoningEffort({
+    setting: reasoningSettingAtStart, session, config, view,
+  })
   const checkCurrent = (live, currentState) => {
     if (signal.aborted) throw abortError(signal)
     if (!matchesDigest(ctl.digests(live), targetSeq, historyDigest)) {
@@ -651,7 +808,7 @@ async function compressOnce(ctl, task, signal) {
   }
   const assertCurrent = () => checkCurrent(ctl.view(), ctl.state)
   const saved = ctl.state.compression?.retry
-  let retry = matchesRetry(saved, targetSeq, route) && saved.historyDigest === historyDigest ? saved : null
+  let retry = matchesRetry(saved, targetSeq, route, requestedReasoningEffortAtStart) && saved.historyDigest === historyDigest ? saved : null
 
   let info
   try {
@@ -697,7 +854,7 @@ async function compressOnce(ctl, task, signal) {
     const currentMode = currentSettings?.compressionMode
     const compressionMode = isValidCompressionMode(currentMode) ? currentMode : 'tools'
     const reasoningEffort = resolveCompressionReasoningEffort({
-      setting: currentSettings?.compressionReasoningEffort,
+      setting: reasoningSettingAtStart,
       info,
       session,
       config,
@@ -726,7 +883,7 @@ async function compressOnce(ctl, task, signal) {
     }
     ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
       kind: 'auto', inputChars: materialInputChars, maxTokens, chunkCount: initialChunks.length,
-      reasoningEffort: reasoningEffort ?? null,
+      reasoningEffort: reasoningEffort ?? null, generator: route,
       startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
     })
     let includedHistory = false
@@ -1096,11 +1253,11 @@ async function compressOnce(ctl, task, signal) {
         const used = maxTokens ?? Math.min(outputLimit, Math.max(error.outputTokens || 0, reserve))
         const current = { ...plan, maxTokens: used }
         const next = nextPlan(current, observedChunks, outputLimit)
-        retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? current }
+        retry = { targetTurn, targetSeq, historyDigest, ...route, reasoningEffort: requestedReasoningEffortAtStart, reasoningEffortKnown: true, exhausted: !next, plan: next ?? current }
         plan = retry.plan
       } else if (error?.code === 'CONTEXT_WINDOW_EXCEEDED') {
         const next = nextOverflowPlan(plan, observedChunks, includedHistory)
-        retry = { targetTurn, targetSeq, historyDigest, ...route, exhausted: !next, plan: next ?? plan }
+        retry = { targetTurn, targetSeq, historyDigest, ...route, reasoningEffort: requestedReasoningEffortAtStart, reasoningEffortKnown: true, exhausted: !next, plan: next ?? plan }
         plan = retry.plan
       }
       await recordFailure(ctl, diagnostic, error, retry)
@@ -1122,7 +1279,7 @@ async function compressOnce(ctl, task, signal) {
           cacheWriteTokens: usageTotals.cacheWriteTokens - attemptUsageStart.cacheWriteTokens,
         } : {}),
         accumulateUsage: true,
-        maxTokens, chunkCount: diagnostic.chunkCount,
+        maxTokens, chunkCount: diagnostic.chunkCount, generator: route,
         reasoningEffort: reasoningEffort ?? null,
       })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} totalInputChars=${usageTotals.inputChars} chunks=${diagnostic.chunkCount}`)
@@ -1160,7 +1317,7 @@ function canRecoverSupersededTask(ctl, view, task) {
   if (uncoveredRoundsInUnit(unit, state, closedRounds).length === 0) return false
   const retry = ctl.state.compression?.retry
   if (task.reason !== 'manual' && retry?.exhausted &&
-    matchesRetry(retry, task.targetSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) {
+    matchesRetry(retry, task.targetSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view))) {
     return false
   }
   if (task.reason !== 'turn' && task.reason !== 'manual' &&
@@ -1174,7 +1331,7 @@ function restoreExhaustedUnitFailure(ctl, view, unit) {
   if (!ctl || ctl.disposed || !unit) return
   const retry = ctl.state.compression?.retry
   if (retry?.exhausted &&
-    matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) {
+    matchesRetry(retry, unit.endSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view))) {
     ctl.history?.restorePreviousFailure?.(unit.endTurn, unit.endSeq)
   }
 }
@@ -1226,7 +1383,7 @@ function resumeAutoCompressionAfterActive(ctl, supersededTask) {
     const canRetryOldestTurn = retryOldestTurn
       && ctl.state.compressionDelayTurns === 0
       && !(ctl.state.compression?.retry?.exhausted &&
-        matchesRetry(ctl.state.compression.retry, oldest.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view)))
+        matchesRetry(ctl.state.compression.retry, oldest.endSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view)))
     if (!saveFailureBackoffActive(ctl)
       && (canRetryOldestTurn || Date.now() - ctl.worker.lastFailureAt >= ctl.config.catchupBackoffMs)) {
       const throughSeq = Math.max(maxSeenThroughSeq, latestEligible?.endSeq ?? oldest.endSeq)
@@ -1593,6 +1750,8 @@ function serializePreviewGroup(group) {
     staleReason: isStale ? (group.staleReason ?? group.errorMessage ?? null) : null,
     staleReasonCode: isStale ? (group.staleReasonCode ?? 'history_changed') : null,
     memoryPreserved: isStale ? false : Boolean(group.memoryPreserved),
+    generator: isStale ? null : (group.generator ?? null),
+    reasoningEffort: isStale ? null : (group.reasoningEffort ?? null),
     errorCode: group.errorCode,
     errorMessage: group.errorMessage,
   }
@@ -1685,7 +1844,16 @@ function pruneOldPreviews(ctl) {
  * Start interactive segmented active compaction preview generation.
  * Coordinates with auto-worker during generation only; never mutates ctl.state or ctl.history.
  */
-export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = false } = {}) {
+export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = false, modelOverride, reasoningEffortOverride } = {}) {
+  // One-off dialog overrides are captured here, before any async work, so a
+  // settings change made while generation runs cannot swap routes mid-job.
+  const capturedModelOverride = normalizeModelOverride(modelOverride)
+  const capturedReasoningOverride = normalizeReasoningEffortOverride(reasoningEffortOverride)
+  const settingsAtStart = slimSettingsFromCtx(ctl?.ctx)
+  const capturedReasoningSetting = capturedReasoningOverride
+    ?? (isValidCompressionReasoningEffort(settingsAtStart?.compressionReasoningEffort)
+      ? settingsAtStart.compressionReasoningEffort
+      : 'default')
   if (!ctl || ctl.disposed) throw Object.assign(new Error('Essence 会话已关闭，无法执行主动压缩'), { code: 'SESSION_CLOSED' })
   if (ctl.compacting) {
     throw Object.assign(new Error('已有主动压缩正在执行，请等待当前操作完成'), { code: 'AGENT_BUSY' })
@@ -1693,6 +1861,14 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
   const view = ctl.view()
   const { transcript } = view
   const state = ctl.refresh(view)
+  // Fix this job's effective route (and follow-mode effort) now: every group
+  // reuses it, so a settings or session-model change during generation can
+  // never switch later groups to a different model than the first group used.
+  const capturedRoute = resolveCompressionRoute(ctl.session, ctl.config, view, {
+    modelOverride: capturedModelOverride,
+    slimSettings: settingsAtStart,
+  })
+  const capturedFollowEffort = resolveSessionModelSelection(ctl.session, ctl.config, view)?.reasoningEffort
   if (transcript.closedRounds.length === 0) {
     throw Object.assign(new Error('当前还没有已完成的轮次，无法执行主动压缩'), { code: 'NO_CLOSED_ROUNDS' })
   }
@@ -1906,10 +2082,11 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
             markPreviewGroupStale(group, staleErr.message, { markFailed: true })
             continue
           }
-          const route = resolveCompressionRoute(session, config, liveView)
+          const route = capturedRoute ? { ...capturedRoute } : undefined
           if (!route) {
-            throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+            throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置自动压缩模型或 summarizationProvider/summarizationModel')
           }
+          group.generator = { provider: route.provider, model: route.model }
           let info
           try {
             info = await ctx.llm.resolveModelInfo(route.provider, route.model, combinedSignal)
@@ -1922,13 +2099,15 @@ export function startCompactionPreview(ctl, { groups: rawGroups, selectAll = fal
           const sameRoute = header?.provider === route.provider && header?.model === route.model
           const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
           const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
-          const reasoningEffort = resolveCompressionReasoningEffort({
-            setting: ctx.get?.('slimSettings')?.get?.()?.compressionReasoningEffort,
-            info,
-            session,
-            config,
-            view: liveView,
-          })
+          const reasoningEffort = capturedReasoningSetting === 'follow'
+            ? matchReasoningEffort(capturedFollowEffort, info)
+            : resolveCompressionReasoningEffort({
+              setting: capturedReasoningSetting,
+              info,
+              session,
+              config,
+              view: liveView,
+            })
           group.maxTokens = maxTokens ?? null
           group.reasoningEffort = reasoningEffort ?? null
           const window = info?.context?.contextWindow
@@ -2641,8 +2820,15 @@ export async function runActiveCompaction(ctl, signal) {
           }
         }
 
-        const route = resolveCompressionRoute(session, config, view)
-        if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置 summarizationProvider/summarizationModel')
+        const route = resolveCompressionRoute(session, config, view, { ctx })
+        if (!route) throw new Error('没有可用的压缩模型路由：会话尚无模型回复，且未配置自动压缩模型或 summarizationProvider/summarizationModel')
+        // Snapshot the effort setting together with the route (same rule as
+        // the auto path): the resolveModelInfo await below must not let a
+        // concurrent settings change pair the old route with a new effort.
+        const settingsAtStart = slimSettingsFromCtx(ctx)
+        const reasoningSettingAtStart = isValidCompressionReasoningEffort(settingsAtStart?.compressionReasoningEffort)
+          ? settingsAtStart.compressionReasoningEffort
+          : 'default'
 
         let info
         try {
@@ -2698,7 +2884,7 @@ export async function runActiveCompaction(ctl, signal) {
         const preferred = config.summaryMaxTokens ?? info?.defaultMaxTokens ?? (sameRoute ? header.maxTokens : undefined)
         const maxTokens = preferred ? Math.min(preferred, modelOutputLimit(info), MAX_OUTPUT_BUDGET_TOKENS) : undefined
         const reasoningEffort = resolveCompressionReasoningEffort({
-          setting: ctx.get?.('slimSettings')?.get?.()?.compressionReasoningEffort,
+          setting: reasoningSettingAtStart,
           info,
           session,
           config,
@@ -2708,7 +2894,7 @@ export async function runActiveCompaction(ctl, signal) {
         const knownWindow = Number.isFinite(window) && window > 0
 
         ctl.history?.beginAttempt(targetTurn, targetSeq, 'active', {
-          kind: 'active', inputChars, maxTokens, chunkCount: 1,
+          kind: 'active', inputChars, maxTokens, chunkCount: 1, generator: route,
           reasoningEffort: reasoningEffort ?? null,
         })
 
@@ -2870,7 +3056,7 @@ export async function runActiveCompaction(ctl, signal) {
             ...(totalOutputChars != null ? { totalOutputChars } : {}),
             accumulateUsage: true,
             ...failTokenDetails,
-            maxTokens,
+            maxTokens, generator: route,
             reasoningEffort: reasoningEffort ?? null,
             chunkCount: 1,
           })
@@ -3029,7 +3215,7 @@ function oldestUncoveredUnitExhausted(ctl, view) {
   const closedRounds = view.transcript.closedRounds
   const eligible = autoEligibleUnits(closedRounds, ctl.state.compressionDelayTurns)
   const unit = nextUncoveredUnit(ctl.state, eligible, closedRounds)
-  if (!unit || !matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) return false
+  if (!unit || !matchesRetry(retry, unit.endSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view))) return false
   return retryDigestMatches(ctl, view, unit.endSeq, retry.historyDigest)
 }
 
@@ -3093,7 +3279,7 @@ export function enqueueUncoveredRounds(ctl, reason = 'catch-up', throughSeq) {
   if (!unit || (throughSeq !== undefined && unit.endSeq > throughSeq)) return 0
   const retry = ctl.state.compression?.retry
   if (reason !== 'manual' && retry?.exhausted &&
-    matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view)) &&
+    matchesRetry(retry, unit.endSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view)) &&
     retryDigestMatches(ctl, view, unit.endSeq, retry.historyDigest)) return 0
   return Number(enqueueTask(ctl, {
     targetTurn: unit.endTurn, targetSeq: unit.endSeq,
@@ -3137,9 +3323,18 @@ function startWorker(ctl) {
       ctl.worker.current = task
       const controller = new AbortController()
       ctl.worker.abort = controller
+      // Snapshot the config this run starts with. A settings/model change
+      // during the run is recorded (not applied mid-run); if the run then
+      // fails, the worker re-queues immediately on the new config instead
+      // of staying blocked by the old config's backoff/pause.
+      let runConfigKey = null
+      try { runConfigKey = compressionConfigKey(ctl, ctl.view()) } catch { runConfigKey = null }
+      ctl.worker.currentConfigKey = runConfigKey
+      ctl.worker.configChangedDuringRun = false
       let succeeded = false
       let invalidated = false
       let supersededByCommit = false
+      let rerunOnConfigChange = false
       try {
         const result = await compressOnce(ctl, task, controller.signal)
         succeeded = result.changed && !controller.signal.aborted && !ctl.disposed
@@ -3166,7 +3361,7 @@ function startWorker(ctl) {
             ctl.refresh(liveView)
             const retry = ctl.state.compression?.retry
             if (retry?.exhausted &&
-              matchesRetry(retry, activeTarget.targetSeq, resolveCompressionRoute(ctl.session, ctl.config, liveView))) {
+              matchesRetry(retry, activeTarget.targetSeq, routeForCtl(ctl, liveView), retryReasoningEffortForRoute(ctl, liveView))) {
               const unit = compressionUnitForEnd(liveView.transcript.closedRounds, activeTarget.targetSeq)
               if (unit && uncoveredRoundsInUnit(unit, ctl.state, liveView.transcript.closedRounds).length > 0) {
                 ctl.history?.restorePreviousFailure?.(activeTarget.targetTurn, activeTarget.targetSeq)
@@ -3184,13 +3379,30 @@ function startWorker(ctl) {
           ctl.logger.info?.(`dsh-slim: compression task for turn ${task.targetTurn} cancelled; queued turns remain pending`)
           noteWorkerFailure(ctl, error, true, activeTarget)
         } else {
+          // Config changed mid-run and the old-config request failed: clear
+          // the old config's backoff so the catch-up below retries at once
+          // on the new config. The persisted retry record already carries
+          // the old route/effort, so it cannot pause the new config.
+          let configChanged = ctl.worker.configChangedDuringRun === true
+          if (runConfigKey && !configChanged) {
+            try { configChanged = compressionConfigKey(ctl, ctl.view()) !== runConfigKey } catch { configChanged = false }
+          }
+          if (configChanged && error?.code !== 'LOCAL_SAVE_FAILED') {
+            ctl.worker.lastFailureAt = 0
+            ctl.worker.lastError = null
+            rerunOnConfigChange = true
+          }
           ctl.worker.lastError = error
-          ctl.worker.lastFailureAt = Date.now()
-          if (error?.code === 'LOCAL_SAVE_FAILED') {
+          if (!rerunOnConfigChange) ctl.worker.lastFailureAt = Date.now()
+          if (error?.code === 'LOCAL_SAVE_FAILED' && !rerunOnConfigChange) {
             ctl.worker.lastSaveFailureAt = ctl.worker.lastFailureAt
             stopForSaveBackoff = true
           }
           ctl.logger.warn?.(`dsh-slim: compression failed for turn ${task.targetTurn}; previous memory and verbatim history are unchanged: code=${failureCode(error)}`)
+          if (rerunOnConfigChange) {
+            ctl.worker.lastFailureAt = 0
+            ctl.worker.lastError = null
+          }
           noteWorkerFailure(ctl, error, false, activeTarget)
         }
       } finally {
@@ -3200,7 +3412,7 @@ function startWorker(ctl) {
       }
       if (stopForSaveBackoff) break
       const throughSeq = task.throughSeq ?? task.targetSeq
-      if ((succeeded || invalidated || supersededByCommit) && !ctl.worker.queue.length) {
+      if ((succeeded || invalidated || supersededByCommit || rerunOnConfigChange) && !ctl.worker.queue.length) {
         try {
           enqueueUncoveredRounds(ctl, 'catch-up', throughSeq)
         } catch (error) {
@@ -3280,7 +3492,7 @@ function extendRunningBacklog(ctl) {
   const unit = nextUncoveredUnit(state, eligible, view.transcript.closedRounds)
   if (!unit) return
   const retry = ctl.state.compression?.retry
-  if (retry?.exhausted && matchesRetry(retry, unit.endSeq, resolveCompressionRoute(ctl.session, ctl.config, view))) {
+  if (retry?.exhausted && matchesRetry(retry, unit.endSeq, routeForCtl(ctl, view), retryReasoningEffortForRoute(ctl, view))) {
     return
   }
   if (ctl.worker.current) {
@@ -3297,6 +3509,14 @@ export function maybeStartCatchup(ctl, { ignoreThrottle = false } = {}) {
   const now = Date.now()
   const throttled = !ignoreThrottle && now - ctl.worker.lastFailureAt < ctl.config.catchupBackoffMs
   if (ctl.worker.running) {
+    // A settings/model change during the run must not be lost: extend the
+    // backlog as usual, and remember the config drift so a failed run
+    // re-queues on the new config at settle time.
+    try {
+      const liveKey = compressionConfigKey(ctl, ctl.view())
+      const runKey = ctl.worker.currentConfigKey
+      if (liveKey !== undefined && runKey && liveKey !== runKey) ctl.worker.configChangedDuringRun = true
+    } catch {}
     if (!throttled) extendRunningBacklog(ctl)
     return ctl.worker.running
   }

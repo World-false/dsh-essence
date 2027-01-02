@@ -29,6 +29,7 @@ import {
   isRangeCoveredBySummaries,
   isRuntimeActive,
   isToolFormatOnlyDiff,
+  isTransientGenerateError,
   keepOnlyPromptMessage,
   latestClosedTurn,
   lruGet,
@@ -2356,4 +2357,59 @@ test('isContextOverflowError and classifyCompressionFailure never misclassify ov
   assert.equal(isContextOverflowError(null), false)
   assert.equal(classifyCompressionFailure({ category: 'shape_rejected', message: 'Free usage limit reached' }), 'shape_rejected')
   assert.equal(classifyCompressionFailure(new Error('network timeout')), 'persistent')
+})
+
+test('isTransientGenerateError matches 408/429/5xx, network, timeout, overload, abort and excludes 400/403/422 shape rejections', () => {
+  const transientErrors = [
+    Object.assign(new Error('Too Many Requests'), { status: 429 }),
+    Object.assign(new Error('Request Timeout'), { statusCode: 408 }),
+    Object.assign(new Error('Internal Server Error'), { response: { status: 500 } }),
+    Object.assign(new Error('Bad Gateway'), { data: { statusCode: 502 } }),
+    Object.assign(new Error('Service Unavailable'), { status: 503 }),
+    Object.assign(new Error('Gateway Timeout'), { status: 504 }),
+    new Error('HTTP 429 rate limit exceeded'),
+    new Error('HTTP 503 Service Unavailable'),
+    new Error('502 Bad Gateway'),
+    new Error('408 Request Timeout'),
+    new Error('request timed out after 30000ms'),
+    new Error('network error while reading stream'),
+    new Error('fetch failed'),
+    new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }),
+    Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+    Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    Object.assign(new Error('getaddrinfo ENOTFOUND api.example.com'), { code: 'ENOTFOUND' }),
+    Object.assign(new Error('getaddrinfo EAI_AGAIN api.example.com'), { code: 'EAI_AGAIN' }),
+    Object.assign(new Error('headers timeout'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
+    Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }),
+    new Error('upstream server overloaded, try again later'),
+    new Error('request aborted by client'),
+    { name: 'AI_RetryError', message: 'Failed after 3 attempts', lastError: Object.assign(new Error('overloaded'), { status: 529 }) },
+    { error: { status: 503, message: 'temporarily unavailable' } },
+  ]
+  for (const err of transientErrors) {
+    assert.equal(isTransientGenerateError(err), true, String(err?.message ?? err))
+    assert.equal(classifyCompressionFailure(err), 'persistent', String(err?.message ?? err))
+  }
+
+  const nonTransientErrors = [
+    null,
+    undefined,
+    new Error('Free usage limit reached'),
+    Object.assign(new Error('Free usage limit reached'), { status: 403 }),
+    Object.assign(new Error('Invalid tools schema'), { status: 400 }),
+    Object.assign(new Error('Validation error: timeout field must be number'), { status: 422 }),
+    Object.assign(new Error('Forbidden'), { statusCode: 403 }),
+    Object.assign(new Error('Bad Request: request aborted check failed'), { response: { status: 400 } }),
+    Object.assign(new Error('Bad Request wrapper'), { status: 400, cause: Object.assign(new Error('inner'), { status: 500 }) }),
+    new Error('HTTP 400 Bad Request: invalid timeout parameter'),
+    new Error('400: invalid timeout parameter'),
+    new Error('403: Free usage limit reached (rate limit)'),
+    new Error('422 Unprocessable Entity: system prompt must include env'),
+    new Error('500 tools max allowed'),
+    new Error('context length exceeded'),
+    Object.assign(new Error('context window limit'), { status: 500 }),
+  ]
+  for (const err of nonTransientErrors) {
+    assert.equal(isTransientGenerateError(err), false, String(err?.message ?? err))
+  }
 })

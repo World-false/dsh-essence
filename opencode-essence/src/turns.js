@@ -1032,6 +1032,99 @@ export function isContextOverflowError(error) {
   return CONTEXT_OVERFLOW_RE.test(msg)
 }
 
+const TRANSIENT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ABORT_ERR',
+  'ERR_ABORTED',
+  'ERR_NETWORK',
+  'ERR_SOCKET_CLOSED',
+  'EPROTO',
+])
+
+const TRANSIENT_HTTP_STATUS_RE = /(?:(?:http(?:\s+error)?|status(?:\s+code)?|statuscode|error\s+code)\s*[:=#]?\s*(?:408|429|5\d\d)\b|\b(?:408|429|5\d\d)\s+(?:request\s+time[- ]?out|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+time[- ]?out|overloaded|server\s+error)\b|^(?:error\s*[:\s]+)?(?:408|429|5\d\d)(?:\s*$|\s*[:\-–—]))/i
+const NON_TRANSIENT_HTTP_STATUS_RE = /(?:(?:http(?:\s+error)?|status(?:\s+code)?|statuscode|error\s+code)\s*[:=#]?\s*(?:400|401|403|404|422)\b|\b(?:400|401|403|404|422)\s+(?:bad\s+request|unauthorized|forbidden|not\s+found|unprocessable(?:\s+entity|\s+content)?)\b|^(?:error\s*[:\s]+)?(?:400|401|403|404|422)(?:\s*$|\s*[:\-–—]))/i
+const TRANSIENT_MESSAGE_RE = /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_[A-Z0-9_]+|fetch\s+failed|network\s+error|socket\s+hang\s+up|connection\s+(?:reset|refused|closed|aborted|lost|dropped)|tls\s+handshake\s+timeout|dns\s+lookup\s+failed|timed?\s*out|timeout|rate[- ]?limit(?:ed|ing)?|too\s+many\s+requests|throttl(?:ed|ing)|overloaded|bad\s+gateway|service\s+unavailable|gateway\s+time[- ]?out|internal\s+server\s+error|temporarily\s+unavailable|upstream\s+(?:error|timeout|unavailable|connect\s+error)|AbortError|aborted)\b/i
+
+function httpStatusesOf(node) {
+  if (!node || typeof node !== 'object') return []
+  const raw = [
+    node.status,
+    node.statusCode,
+    node.response?.status,
+    node.response?.statusCode,
+    node.data?.status,
+    node.data?.statusCode,
+  ]
+  const out = []
+  for (const value of raw) {
+    if (Number.isInteger(value) && value >= 100 && value <= 599) out.push(value)
+  }
+  return out
+}
+
+function collectErrorNodes(error) {
+  const nodes = []
+  const seen = new Set()
+  const queue = [error]
+  while (queue.length > 0 && nodes.length < 8) {
+    const cur = queue.shift()
+    if (!cur || typeof cur !== 'object' || seen.has(cur)) continue
+    seen.add(cur)
+    nodes.push(cur)
+    for (const next of [cur.cause, cur.lastError, cur.error]) {
+      if (next && typeof next === 'object' && !seen.has(next)) queue.push(next)
+    }
+  }
+  return nodes
+}
+
+/**
+ * True when a compression generate error is a transient infrastructure failure
+ * (408/429/5xx, network drop, timeout, rate limit, overload, abort) rather than
+ * a provider/gateway shape rejection (e.g. 400/403/422 validation errors).
+ */
+export function isTransientGenerateError(error) {
+  if (!error || isContextOverflowError(error)) return false
+  const nodes = collectErrorNodes(error)
+
+  // Check outermost node statuses first so an explicit outer 400/403/422 is
+  // never overridden by an inner cause, and 408/429/5xx wins immediately.
+  for (const node of nodes) {
+    const statuses = httpStatusesOf(node)
+    if (statuses.some((s) => s === 408 || s === 429 || (s >= 500 && s <= 599))) return true
+    if (statuses.some((s) => s >= 400 && s < 500)) return false
+  }
+
+  for (const node of nodes) {
+    if (node.name === 'AbortError' || node.name === 'TimeoutError') return true
+    for (const rawCode of [node.code, node.data?.code, node.response?.code]) {
+      if (typeof rawCode === 'string') {
+        const code = rawCode.toUpperCase()
+        if (TRANSIENT_ERROR_CODES.has(code) || code.startsWith('UND_ERR_')) return true
+      }
+    }
+  }
+
+  const rawMessages = nodes
+    .flatMap((node) => [node.message, node.data?.message])
+    .filter((m) => typeof m === 'string' && m.length > 0)
+  const messages = rawMessages.length > 0 ? rawMessages : [String(error)]
+  for (const msg of messages) {
+    if (NON_TRANSIENT_HTTP_STATUS_RE.test(msg)) return false
+    if (TRANSIENT_HTTP_STATUS_RE.test(msg)) return true
+  }
+  return messages.some((msg) => TRANSIENT_MESSAGE_RE.test(msg))
+}
+
 /**
  * Classify a compression failure into one of:
  *   - 'context_overflow' : input exceeded the model context window

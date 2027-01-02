@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { buildOperations, normalizeCallToken } from '../src/events.js'
-import { formatCallDetail, formatTurnOverview } from '../src/history.js'
+import { buildCompressionMaterial, formatCallDetail, formatTurnOverview } from '../src/history.js'
+import { captureEffective } from '../src/effective.js'
 import { normalizeConfig } from '../src/index.js'
 import { registerSlimTools } from '../src/tools.js'
 import { createHost, tempDir } from './helpers/host.mjs'
@@ -701,4 +702,46 @@ test('search mode handles large tool-heavy sessions quickly with bounded output 
   assert.ok(res.totalChars < 9500, `search output should stay bounded, got ${res.totalChars} chars`)
   assert.match(res.text, /仅展示 \d+\/100 条命中/)
   assert.match(res.text, /其余命中分布/)
+})
+
+test('buildCompressionMaterial: delimited user branch keeps image/file refs, default branch bytes unchanged', () => {
+  const events = []
+  let seq = 1
+  const push = (type, data = {}) => events.push({ type, seq: seq++, data })
+  push('turn/start', { turn: 1 })
+  push('user/message', {
+    id: 'u1', role: 'user', source: { kind: 'user' },
+    content: [
+      { type: 'text', text: '请看附件' },
+      { type: 'image', attachment: { width: 800, height: 600, name: 'shot.png', attachmentId: 'img-42' } },
+      { type: 'file', attachment: { name: 'report.pdf', attachmentId: 'file-7', bytes: 12345 } },
+    ],
+  })
+  push('assistant/message', {
+    turn: 1, step: 1,
+    message: {
+      id: 'a1', role: 'assistant', source: { kind: 'model', provider: 'fake', model: 'fake-1' },
+      content: [{ type: 'text', text: '已查看附件。' }],
+    },
+  })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  for (const e of events) if (['user/message', 'assistant/message'].includes(e.type)) e.surfaceOp = 'append'
+  const session = {
+    snapshotEvents: () => events,
+    surface: { get nodes() { return events.filter(e => e.surfaceOp === 'append').map(e => e.seq) } },
+    deriveEventMessage: e => e.type === 'user/message' ? e.data : (e.data.message ?? null),
+  }
+  const { transcript } = captureEffective(session, 'run_code')
+  const [round] = transcript.closedRounds
+  assert.ok(round, 'fixture round must be closed')
+
+  const delimited = buildCompressionMaterial([round], { delimited: true }).join('')
+  assert.match(delimited, /请看附件/)
+  assert.match(delimited, /\[Image reference: 800×600, shot\.png, img-42\]/)
+  assert.match(delimited, /\[File reference: report\.pdf, 12345 bytes\]/)
+
+  const plain = buildCompressionMaterial([round]).join('')
+  assert.match(plain, /^## Turn 1/m)
+  assert.match(plain, /### User \(verbatim\)\n请看附件\n/)
+  assert.doesNotMatch(plain, /Image reference|File reference|shot\.png|report\.pdf/)
 })

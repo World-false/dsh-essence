@@ -367,3 +367,349 @@ test('fork write failure logs the abort and never claims fork inherited', async 
   assert.match(okLog, /fork inherited/)
   assert.ok(host.getStored(stateKeyOf('c1')))
 })
+
+test('stalled queue head waits once, skips waiting and duplicate evaluates while hung, then recovers after completion', async (t) => {
+  const host = createMockHost()
+  const waitMs = 90
+  await setupWithMock(t, host, { compressionWaitMs: waitMs })
+  seedSession(host, 's1', [{ status: 'completed' }])
+
+  let releaseFirst
+  let callCount = 0
+  host.generateImpl = () => {
+    callCount += 1
+    if (callCount === 1) {
+      return new Promise((resolve) => { releaseFirst = resolve })
+    }
+    return new Promise((resolve) => {
+      setTimeout(() => resolve({ text: '## Memory\n\n恢复后的最新记忆\n' }), 40)
+    })
+  }
+
+  // Round 1: queue head hangs -> waits full waitMs then times out.
+  const t0 = Date.now()
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(1), U('u2', 'q2')],
+    system: [],
+    agent: 'build',
+  })
+  const firstElapsed = Date.now() - t0
+  assert.ok(firstElapsed >= waitMs - 20, `expected first turn to wait ~${waitMs}ms, got ${firstElapsed}ms`)
+  assert.equal(host.generates.length, 1)
+
+  // Subsequent rounds while head is still hung: return immediately without re-waiting or stacking evaluates.
+  for (const [id, text] of [['u3', 'q3'], ['u4', 'q4']]) {
+    const start = Date.now()
+    await host.hooks.get('context')({
+      sessionID: 's1',
+      messages: [...providerMessagesFor(1), U('u2', 'q2'), A('a2-id', ['a2']), U(id, text)],
+      system: [],
+      agent: 'build',
+    })
+    const elapsed = Date.now() - start
+    assert.ok(elapsed < waitMs / 2, `expected stalled round ${id} to skip wait, took ${elapsed}ms`)
+  }
+  assert.equal(host.generates.length, 1)
+
+  // Release the hung head task and wait briefly for its finally block to clear stalledTaskId.
+  releaseFirst({ text: '## Memory\n\n第1轮卡死后最终完成的记忆\n' })
+  for (let i = 0; i < 50; i += 1) {
+    if (host.getStored(stateKeyOf('s1'))?.coversThroughTurn === 1) break
+    await sleep(10)
+  }
+  assert.equal(host.getStored(stateKeyOf('s1')).coversThroughTurn, 1)
+
+  // Add turn 2 as completed so a new evaluate has work to do; next round must wait normally again.
+  host.storedBySession.get('s1').push(
+    SU('u2', 'q2'),
+    SA('a2-id', ['a2']),
+    { id: 'idle2', type: 'idle', outcome: 'succeeded' },
+  )
+  const recoveryStart = Date.now()
+  const recoveryEvent = {
+    sessionID: 's1',
+    messages: [...providerMessagesFor(2), U('u5', 'q5')],
+    system: [],
+    agent: 'build',
+  }
+  await host.hooks.get('context')(recoveryEvent)
+  const recoveryElapsed = Date.now() - recoveryStart
+  assert.ok(recoveryElapsed >= 25, `expected normal wait after recovery, took ${recoveryElapsed}ms`)
+  assert.equal(host.generates.length, 2)
+  assert.equal(host.getStored(stateKeyOf('s1')).coversThroughTurn, 2)
+  assert.match(JSON.stringify(recoveryEvent.messages), /更新至第 2 轮/)
+})
+
+test('multi-unit auto compression keeps unit 1 committed memory in memory when unit 2 backoff save fails', async (t) => {
+  const host = createMockHost()
+  await setupWithMock(t, host, { compressionRetries: 0 })
+  seedSession(host, 's1', [
+    { status: 'completed' },
+    { status: 'completed' },
+    { status: 'completed' },
+  ])
+
+  let generateCalls = 0
+  host.generateImpl = () => {
+    generateCalls += 1
+    if (generateCalls === 1) {
+      return { text: '## Memory\n\n单位1已提交记忆\n' }
+    }
+    throw Object.assign(new Error('503 Service Unavailable'), { status: 503 })
+  }
+  // Fail only when persisting backoff state (lastError set) for unit 2.
+  host.failSet = (key, value) => key.endsWith(':state') && Boolean(value?.lastError)
+
+  const event1 = {
+    sessionID: 's1',
+    messages: [...providerMessagesFor(3), U('u4', 'q4')],
+    system: [],
+    agent: 'build',
+  }
+  await host.hooks.get('context')(event1)
+
+  // Unit 1 was persisted and must NOT have been rolled back in memory or outbound slimming.
+  const storedAfterFail = host.getStored(stateKeyOf('s1'))
+  assert.equal(storedAfterFail.coversThroughTurn, 1)
+  assert.equal(storedAfterFail.memory?.coversThroughTurn, 1)
+  assert.match(storedAfterFail.memory?.summary ?? '', /单位1已提交记忆/)
+  assert.equal(storedAfterFail.exhaustedThrough, null)
+  assert.equal(storedAfterFail.lastError, null)
+  assert.match(JSON.stringify(event1.messages), /更新至第 1 轮/)
+
+  // A subsequent persist (observing a new turn) must preserve unit 1 instead of overwriting disk with stale state.
+  host.failSet = null
+  host.storedBySession.get('s1').push(
+    SU('u4', 'q4'),
+    SA('a4-id', ['a4']),
+    { id: 'idle4', type: 'idle', outcome: 'succeeded' },
+  )
+  // Keep generate failing so only observe + backoff persist runs without overwriting memory from unit 2.
+  host.generateImpl = () => {
+    throw Object.assign(new Error('503 Service Unavailable'), { status: 503 })
+  }
+  const event2 = {
+    sessionID: 's1',
+    messages: [...providerMessagesFor(4), U('u5', 'q5')],
+    system: [],
+    agent: 'build',
+  }
+  await host.hooks.get('context')(event2)
+  const storedAfterNext = host.getStored(stateKeyOf('s1'))
+  assert.equal(storedAfterNext.coversThroughTurn, 1)
+  assert.equal(storedAfterNext.memory?.coversThroughTurn, 1)
+  assert.match(storedAfterNext.memory?.summary ?? '', /单位1已提交记忆/)
+  assert.equal(storedAfterNext.exhaustedThrough, 2)
+})
+
+test('clearing exhausted backoff rolls back to pre-clear state if unit 1 fails and backoff save throws', async (t) => {
+  const host = createMockHost()
+  await setupWithMock(t, host, { compressionRetries: 0 })
+  const { state } = seedSession(host, 's1', [
+    { status: 'completed' },
+    { status: 'completed' },
+  ])
+  state.exhaustedThrough = 1
+  state.exhaustedAfterTurn = 1
+  state.lastError = {
+    message: 'earlier failure',
+    category: 'persistent',
+    throughTurn: 1,
+    affectedTurns: [1],
+    attempts: 1,
+    at: 100,
+  }
+  host.storageMap.set(stateKeyOf('s1'), structuredClone(state))
+
+  host.generateImpl = () => {
+    throw Object.assign(new Error('503 Service Unavailable'), { status: 503 })
+  }
+  host.failSet = (key, value) => key.endsWith(':state') && value?.lastError?.message === '503 Service Unavailable'
+
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(2), U('u3', 'q3')],
+    system: [],
+    agent: 'build',
+  })
+
+  // Capture the exact state persisted by observe() on the next round BEFORE evaluate() runs,
+  // proving in-memory runtime.state rolled back cleanly to the pre-clear persisted snapshot.
+  const observedSaves = []
+  host.failSet = (key, value) => {
+    if (key.endsWith(':state')) observedSaves.push(structuredClone(value))
+    return false
+  }
+  const generateCallsBefore = host.generates.length
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(2), U('u3', 'q3'), A('a3-id', ['a3']), U('u4', 'q4')],
+    system: [],
+    agent: 'build',
+  })
+  assert.ok(observedSaves.length >= 2)
+  assert.equal(observedSaves[0].exhaustedThrough, 1)
+  assert.equal(observedSaves[0].exhaustedAfterTurn, 1)
+  assert.equal(observedSaves[0].lastError?.message, 'earlier failure')
+  assert.equal(observedSaves[0].lastError?.attempts, 1)
+
+  // Now that storage recovered, the retry succeeded in persisting the new backoff.
+  assert.ok(host.generates.length > generateCallsBefore)
+  const stored = host.getStored(stateKeyOf('s1'))
+  assert.equal(stored.exhaustedThrough, 1)
+  assert.equal(stored.exhaustedAfterTurn, 2)
+  assert.equal(stored.lastError?.attempts, 2)
+})
+
+test('transient generate errors (429/503/timeout/ECONNRESET) never downgrade generateMode or write lastShapeRejection', async (t) => {
+  const cases = [
+    ['429', () => Object.assign(new Error('Too Many Requests'), { status: 429 })],
+    ['503', () => Object.assign(new Error('Service Unavailable'), { statusCode: 503 })],
+    ['timeout', () => new Error('request timed out after 30000ms')],
+    ['ECONNRESET', () => new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) })],
+  ]
+
+  for (const [label, makeError] of cases) {
+    const host = createMockHost()
+    await setupWithMock(t, host, { compressionRetries: 1 })
+    seedSession(host, 's1', [{ status: 'completed' }])
+
+    const observedShapes = []
+    host.generateImpl = async ({ sessionID, prompt }) => {
+      const genEvent = {
+        sessionID,
+        system: [{ type: 'text', text: 'HOST_SYSTEM' }],
+        tools: { read: { description: 'read file', input: { type: 'object' } }, bash: { description: 'run' } },
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      }
+      await host.hooks.get('generate')(genEvent)
+      const toolKeys = Object.keys(genEvent.tools)
+      const shape = toolKeys.length === 0
+        ? 'strict'
+        : (toolKeys.length === 1 && toolKeys[0] === 'read' ? 'minimal' : 'append')
+      observedShapes.push(shape)
+      throw makeError()
+    }
+
+    await host.hooks.get('context')({
+      sessionID: 's1',
+      messages: [...providerMessagesFor(1), U('u2', 'q2')],
+      system: [],
+      agent: 'build',
+    })
+
+    // Initial attempt + 1 retry, both staying on strict (never falling back to minimal/append).
+    assert.deepEqual(observedShapes, ['strict', 'strict'], `${label}: should not downgrade shape`)
+    const stored = host.getStored(stateKeyOf('s1'))
+    assert.equal(stored.generateMode, null, `${label}: generateMode must remain null`)
+    assert.equal(stored.lastShapeRejection, null, `${label}: lastShapeRejection must remain null`)
+    assert.equal(stored.lastError?.category, 'persistent', `${label}: must classify as persistent`)
+  }
+
+  // Also verify: transient 429 on first attempt followed by success on retry stays in strict mode.
+  const host = createMockHost()
+  await setupWithMock(t, host, { compressionRetries: 1 })
+  seedSession(host, 's1', [{ status: 'completed' }])
+  const shapes = []
+  host.generateImpl = async ({ sessionID, prompt }) => {
+    const genEvent = {
+      sessionID,
+      system: [{ type: 'text', text: 'HOST_SYSTEM' }],
+      tools: { read: { description: 'read file', input: { type: 'object' } }, bash: { description: 'run' } },
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    }
+    await host.hooks.get('generate')(genEvent)
+    const toolKeys = Object.keys(genEvent.tools)
+    shapes.push(toolKeys.length === 0 ? 'strict' : (toolKeys.length === 1 && toolKeys[0] === 'read' ? 'minimal' : 'append'))
+    if (shapes.length === 1) throw Object.assign(new Error('Too Many Requests'), { status: 429 })
+    return { text: '## Memory\n\n重试后仍保持 strict 成功\n' }
+  }
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(1), U('u2', 'q2')],
+    system: [],
+    agent: 'build',
+  })
+  assert.deepEqual(shapes, ['strict', 'strict'])
+  const stored = host.getStored(stateKeyOf('s1'))
+  assert.equal(stored.generateMode, 'strict')
+  assert.equal(stored.lastShapeRejection, null)
+  assert.equal(stored.coversThroughTurn, 1)
+})
+
+test('real shape rejections (400/403/validation) still fall back strict -> minimal -> append and persist learned mode', async (t) => {
+  const host = createMockHost()
+  await setupWithMock(t, host, { compressionRetries: 0 })
+  seedSession(host, 's1', [{ status: 'completed' }, { status: 'completed' }])
+
+  const observedShapes = []
+  host.generateImpl = async ({ sessionID, prompt }) => {
+    const genEvent = {
+      sessionID,
+      system: [{ type: 'text', text: 'HOST_SYSTEM' }],
+      tools: { read: { description: 'read file', input: { type: 'object' } }, bash: { description: 'run' } },
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    }
+    await host.hooks.get('generate')(genEvent)
+    const toolKeys = Object.keys(genEvent.tools)
+    const shape = toolKeys.length === 0
+      ? 'strict'
+      : (toolKeys.length === 1 && toolKeys[0] === 'read' ? 'minimal' : 'append')
+    observedShapes.push(shape)
+    if (shape === 'strict') throw Object.assign(new Error('Free usage limit reached'), { status: 403 })
+    if (shape === 'minimal') throw Object.assign(new Error('Validation error: invalid tools schema'), { status: 400 })
+    return { text: '## Memory\n\n降级到 append 后成功的记忆\n' }
+  }
+
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(2), U('u3', 'q3')],
+    system: [],
+    agent: 'build',
+  })
+
+  // Unit 1 walks strict -> minimal -> append; unit 2 remembers append directly.
+  assert.deepEqual(observedShapes, ['strict', 'minimal', 'append', 'append'])
+  const stored = host.getStored(stateKeyOf('s1'))
+  assert.equal(stored.generateMode, 'append')
+  assert.equal(stored.lastShapeRejection?.category, 'shape_rejected')
+  assert.equal(stored.coversThroughTurn, 2)
+})
+
+test('strict shape rejection followed by transient error on minimal does not fall back to append or mark persistent failure as shape_rejected', async (t) => {
+  const host = createMockHost()
+  await setupWithMock(t, host, { compressionRetries: 0 })
+  seedSession(host, 's1', [{ status: 'completed' }])
+
+  const observedShapes = []
+  host.generateImpl = async ({ sessionID, prompt }) => {
+    const genEvent = {
+      sessionID,
+      system: [{ type: 'text', text: 'HOST_SYSTEM' }],
+      tools: { read: { description: 'read file', input: { type: 'object' } }, bash: { description: 'run' } },
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    }
+    await host.hooks.get('generate')(genEvent)
+    const toolKeys = Object.keys(genEvent.tools)
+    const shape = toolKeys.length === 0
+      ? 'strict'
+      : (toolKeys.length === 1 && toolKeys[0] === 'read' ? 'minimal' : 'append')
+    observedShapes.push(shape)
+    if (shape === 'strict') throw Object.assign(new Error('Free usage limit reached'), { status: 403 })
+    throw Object.assign(new Error('Too Many Requests'), { status: 429 })
+  }
+
+  await host.hooks.get('context')({
+    sessionID: 's1',
+    messages: [...providerMessagesFor(1), U('u2', 'q2')],
+    system: [],
+    agent: 'build',
+  })
+
+  assert.deepEqual(observedShapes, ['strict', 'minimal'])
+  const stored = host.getStored(stateKeyOf('s1'))
+  assert.equal(stored.generateMode, null)
+  assert.equal(stored.lastShapeRejection?.message, 'Free usage limit reached')
+  assert.equal(stored.lastError?.category, 'persistent')
+})
