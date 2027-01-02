@@ -123,6 +123,10 @@ function optionalReasoningEffort(value) {
   return text.length > 0 ? text : null
 }
 
+function optionalCompressionMode(value) {
+  return value === 'tools' || value === 'text' ? value : null
+}
+
 function normalizeGenerator(value) {
   if (!value || typeof value !== 'object') return null
   const provider = typeof value.provider === 'string' ? value.provider : ''
@@ -190,6 +194,7 @@ function normalizeRecord(raw) {
     roundEndSeqs,
     rangeDigest,
     mode: raw.mode === 'full' || raw.mode === 'partial' ? raw.mode : null,
+    compressionMode: optionalCompressionMode(raw.compressionMode),
     generation: optionalInteger(raw.generation, 1),
     summaryDigest: typeof raw.summaryDigest === 'string' ? raw.summaryDigest : null,
     generator: raw.generator && typeof raw.generator.provider === 'string' && typeof raw.generator.model === 'string'
@@ -1276,6 +1281,7 @@ export class CompressionHistoryRecorder {
       roundEndSeqs,
       rangeDigest,
       mode: details.mode === 'full' ? 'full' : 'partial',
+      compressionMode: null,
       generation: optionalInteger(details.generation, 1) ?? 1,
       summaryDigest: summaryDigestFor(details.summary),
       summarySaved: null,
@@ -1341,7 +1347,7 @@ export class CompressionHistoryRecorder {
           kind: normalizedKind, recordId: null, turn, seq,
           startTurn: optionalInteger(details.startTurn, 1),
           endTurn: optionalInteger(details.endTurn, 1),
-          mode: null, generation: null,
+          mode: null, compressionMode: null, generation: null,
           historyDigest, status: 'waiting', reason, queuedAt: now, startedAt: null, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: null, attempts: 0,
           inputChars: null, outputChars: null,
@@ -1375,6 +1381,9 @@ export class CompressionHistoryRecorder {
           startedAt: existing.startedAt ?? now, updatedAt: now, finishedAt: null,
           startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
           endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
+          compressionMode: details.compressionMode !== undefined
+            ? optionalCompressionMode(details.compressionMode)
+            : (existing.compressionMode ?? null),
           durationMs, activeStartedAt: now, attempts: existing.attempts + 1,
           generator: normalizeGenerator(details.generator) ?? existing.generator ?? null,
           inputChars: optionalInteger(details.inputChars) ?? existing.inputChars,
@@ -1400,7 +1409,7 @@ export class CompressionHistoryRecorder {
           kind: normalizedKind, recordId: null, turn, seq,
           startTurn: optionalInteger(details.startTurn, 1),
           endTurn: optionalInteger(details.endTurn, 1),
-          mode: null, generation: null,
+          mode: null, compressionMode: optionalCompressionMode(details.compressionMode), generation: null,
           historyDigest, status: 'compressing', reason, queuedAt: now, startedAt: now, updatedAt: now,
           finishedAt: null, durationMs: 0, activeStartedAt: now, attempts: 1,
           generator: normalizeGenerator(details.generator),
@@ -1446,6 +1455,7 @@ export class CompressionHistoryRecorder {
       chunkCount: optionalInteger(details.chunkCount) ?? existing.chunkCount,
       maxTokens: optionalInteger(details.maxTokens) ?? existing.maxTokens,
       ...(details.reasoningEffort !== undefined ? { reasoningEffort: optionalReasoningEffort(details.reasoningEffort) } : {}),
+      ...(details.compressionMode !== undefined ? { compressionMode: optionalCompressionMode(details.compressionMode) } : {}),
       ...(details.generator !== undefined ? { generator: normalizeGenerator(details.generator) ?? existing.generator ?? null } : {}),
       ...(details.totalInputChars !== undefined ? { totalInputChars: accumulatedUsageField(existing, details, 'totalInputChars') } : {}),
       ...(details.totalOutputChars !== undefined ? { totalOutputChars: accumulatedUsageField(existing, details, 'totalOutputChars') } : {}),
@@ -1489,6 +1499,7 @@ export class CompressionHistoryRecorder {
       startTurn: optionalInteger(details.startTurn, 1) ?? existing.startTurn,
       endTurn: optionalInteger(details.endTurn, 1) ?? existing.endTurn,
       mode: details.mode === 'full' || details.mode === 'partial' ? details.mode : existing.mode,
+      ...(details.compressionMode !== undefined ? { compressionMode: optionalCompressionMode(details.compressionMode) } : {}),
       generation: optionalInteger(details.generation, 1) ?? existing.generation,
       summaryDigest: summaryDigestFor(summary), summarySaved: null,
       generator: normalizeGenerator(details.generator) ?? existing.generator ?? null,

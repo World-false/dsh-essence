@@ -19,7 +19,7 @@ export const MEMORY_EDIT_TOOLS = [
   },
   {
     name: 'write',
-    description: 'Overwrite the entire virtual memory file with content. Use only when memory is empty or when roughly more than half the content needs reordering or rewriting.',
+    description: 'Overwrite the entire virtual memory file with content. Use when memory is empty, roughly more than half the content needs reordering or rewriting, or /memory.md has accumulated obsolete items, duplicates, or overgrown trailing-update lines needing clean topic-based reorganization.',
     parameters: {
       type: 'object',
       properties: {

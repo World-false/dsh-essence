@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { collectStreamText } from '../src/compression.js'
+import { normalizeConfig } from '../src/index.js'
 import { compactionDialogue, compressionHistory } from '../src/context.js'
 import { renderFixture as buildSlimMessages, projectedFixture } from './helpers/projected.mjs'
 import { normalizeState } from '../src/controller.js'
@@ -246,8 +247,38 @@ test('compression prompt distinguishes evidence and visible Q&A without imposing
   assert.match(prompt, /needs no new entry/)
   assert.match(prompt, /Never restore withdrawn content/)
   assert.match(prompt, /do not automatically add verification tasks/)
+  assert.match(prompt, /Organize memory by topic as a single source of truth/)
+  assert.match(prompt, /do NOT write turn-by-turn diary headings or entries/)
+  assert.match(prompt, /Update state changes in place/)
+  assert.match(prompt, /Collapse finished or abandoned side-tracks/)
+  assert.match(prompt, /accumulated noticeable obsolete items, cross-section duplicates, or overgrown trailing-update lines/)
+  assert.match(textPrompt, /Organize memory by topic as a single source of truth/)
+  assert.match(textPrompt, /Update state changes in place/)
+  assert.match(textPrompt, /Collapse finished or abandoned side-tracks/)
   assert.doesNotMatch(prompt, /4096|1–4|精简|尽可能详细|token|字数/)
   assert.doesNotMatch(prompt, /^## 历史索引$/m)
+
+  const nudgedTools = buildCompressionUserPrompt({
+    historySummary: '', history: '', currentMemoryRead: '1 ## Memory\n2 x', records: 'r',
+    startTurn: 7, endTurn: 7, batchIndex: 1, batchCount: 1, mode: 'tools', consolidationNudge: true,
+  })
+  assert.match(nudgedTools, /Consolidation reminder:/)
+  assert.match(nudgedTools, /no hard length quota/)
+  assert.doesNotMatch(nudgedTools, /\p{Script=Han}/u)
+  const nudgedText = buildCompressionUserPrompt({
+    historySummary: '', history: '', previousMemory: '## Memory\nx', records: 'r',
+    startTurn: 7, endTurn: 7, batchIndex: 1, batchCount: 1, mode: 'text', consolidationNudge: true,
+  })
+  assert.doesNotMatch(nudgedText, /Consolidation reminder:/)
+
+  const warnings = []
+  const logger = { warn: msg => warnings.push(msg) }
+  assert.equal(normalizeConfig({}, logger).memoryConsolidationThresholdChars, 24000)
+  assert.equal(normalizeConfig({ memoryConsolidationThresholdChars: 0 }, logger).memoryConsolidationThresholdChars, 0)
+  assert.equal(normalizeConfig({ memoryConsolidationThresholdChars: 12000 }, logger).memoryConsolidationThresholdChars, 12000)
+  assert.equal(warnings.length, 0, '0 and positive integers must not log warnings')
+  assert.equal(normalizeConfig({ memoryConsolidationThresholdChars: -5 }, logger).memoryConsolidationThresholdChars, 24000)
+  assert.equal(warnings.length, 1, 'negative threshold logs warning and falls back to default')
 })
 
 test('both compressors issue English instructions and preserve Chinese source material', () => {

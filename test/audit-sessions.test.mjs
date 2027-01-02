@@ -1287,3 +1287,147 @@ test('CLI exit codes respect default (error=1, warn=0) and --strict (warn=1)', (
   const resStrict = spawnSync(process.execPath, [AUDIT_SCRIPT, '--dsh-home', dshHome, '--strict'], { env, encoding: 'utf8' })
   assert.equal(resStrict.status, 1, '--strict should exit 1 on warnings')
 })
+
+// ---------------------------------------------------------------------------
+// 14. memory.redundant_rewrite: tools finish_memory + hidden reasoning vs real rewrite
+// ---------------------------------------------------------------------------
+
+test('memory.redundant_rewrite ignores tools finish_memory no-ops with high hidden reasoning tokens and flags real large rewrites', async (t) => {
+  const dshHome = makeTempHome(t)
+  const oldMs = Date.now() - 10 * 60 * 1000
+  const largeSummary = '## Memory\n' + '- Active fact line about project architecture.\n'.repeat(120)
+
+  function writeTwoTurnSession(sid, summaryText, turn2Overrides) {
+    const { header, events } = buildLinearEvents({ sessionId: sid, turns: 2 })
+    const logPath = writeMultiFrameZstdLog(dshHome, 'ws-a', sid, header, events)
+    utimesSync(logPath, new Date(oldMs), new Date(oldMs))
+    const side = writeHealthySidecar(dshHome, sid, events, { summaryText, mtimeMs: oldMs })
+    const view = side.view
+    const digests = effectiveDigests(view)
+    const r1 = view.transcript.closedRounds[0]
+    const r2 = view.transcript.closedRounds[1]
+    const sDigest = summaryDigestFor(summaryText)
+    const rec1 = {
+      kind: 'auto',
+      recordId: null,
+      turn: r1.turn,
+      seq: r1.endSeq,
+      startTurn: 1,
+      endTurn: 1,
+      compressionMode: 'tools',
+      historyDigest: digests.get(r1.endSeq),
+      summaryDigest: sDigest,
+      status: 'success',
+      reason: 'turn',
+      updatedAt: oldMs - 1000,
+      finishedAt: oldMs - 1000,
+      durationMs: 1200,
+      attempts: 1,
+      inputChars: 800,
+      outputChars: summaryText.length,
+      totalInputChars: 1200,
+      totalOutputChars: summaryText.length,
+      inputTokens: 1000,
+      outputTokens: 600,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      coversThroughTurn: r1.turn,
+      coversThroughSeq: r1.endSeq,
+      memoryChars: summaryText.length,
+      summarySaved: true,
+      revision: 1,
+    }
+    const rec2 = {
+      ...rec1,
+      turn: r2.turn,
+      seq: r2.endSeq,
+      startTurn: 2,
+      endTurn: 2,
+      historyDigest: digests.get(r2.endSeq),
+      updatedAt: oldMs,
+      finishedAt: oldMs,
+      coversThroughTurn: r2.turn,
+      coversThroughSeq: r2.endSeq,
+      revision: 2,
+      ...turn2Overrides,
+    }
+    writeFileSync(side.indexPath, JSON.stringify({
+      schema: 1,
+      sessionId: sid,
+      revision: 2,
+      records: [rec2, rec1],
+      usageEvents: [],
+    }, null, 2))
+    utimesSync(side.indexPath, new Date(oldMs), new Date(oldMs))
+    const sumDir = join(dshHome, 'storages', 'dsh-slim', 'sessions', 'compression', side.key)
+    for (const r of [r1, r2]) {
+      writeFileSync(join(sumDir, `${r.endSeq}.json`), JSON.stringify({
+        schema: 1,
+        sessionId: sid,
+        seq: r.endSeq,
+        kind: 'auto',
+        recordId: null,
+        historyDigest: digests.get(r.endSeq),
+        summary: summaryText,
+      }))
+    }
+  }
+
+  // Case A: tools mode clean finish_memory({}) with huge hidden reasoning tokens -> MUST NOT warn
+  writeTwoTurnSession('session-rr-tools-noop', largeSummary, {
+    compressionMode: 'tools',
+    totalInputChars: 45_000,
+    totalOutputChars: 15, // finish_memory({})
+    inputTokens: 35_000,
+    outputTokens: 4800, // hidden reasoning tokens under reasoningEffort=max
+  })
+
+  // Case B: empty memory unchanged -> MUST NOT warn even if outputTokens is high
+  writeTwoTurnSession('session-rr-empty-mem', '## Memory\nNothing to retain.', {
+    compressionMode: 'tools',
+    totalOutputChars: 400,
+    outputTokens: 1200,
+  })
+
+  // Case C: real large rewrite producing identical SHA-256 -> MUST warn
+  writeTwoTurnSession('session-rr-real-rewrite', largeSummary, {
+    compressionMode: 'text',
+    totalInputChars: 45_000,
+    totalOutputChars: largeSummary.length,
+    inputTokens: 35_000,
+    outputTokens: 1800,
+  })
+
+  // Case D: legacy record without totalOutputChars still falls back and catches large rewrite
+  writeTwoTurnSession('session-rr-legacy', largeSummary, {
+    compressionMode: undefined,
+    totalOutputChars: undefined,
+    outputChars: largeSummary.length,
+    inputTokens: 35_000,
+    outputTokens: 900,
+  })
+
+  const report = await auditDshHome({ dshHome, all: true, disableSdk: true })
+  const bySid = new Map(report.sessions.map(s => [s.sessionId, s]))
+
+  assert.equal(
+    bySid.get('session-rr-tools-noop').findings.some(f => f.ruleId === 'memory.redundant_rewrite'),
+    false,
+    'tools finish_memory({}) with high hidden reasoning tokens must not false-positive',
+  )
+  assert.equal(
+    bySid.get('session-rr-empty-mem').findings.some(f => f.ruleId === 'memory.redundant_rewrite'),
+    false,
+    'empty memory must not trigger memory.redundant_rewrite',
+  )
+  assert.equal(
+    bySid.get('session-rr-real-rewrite').findings.some(f => f.ruleId === 'memory.redundant_rewrite'),
+    true,
+    'genuine large rewrite with identical summary hash must still be caught',
+  )
+  assert.equal(
+    bySid.get('session-rr-legacy').findings.some(f => f.ruleId === 'memory.redundant_rewrite'),
+    true,
+    'legacy record without totalOutputChars must fall back and catch large rewrite',
+  )
+})

@@ -32,6 +32,10 @@ test('essence policy text is the single standard-mode text pointing at the narro
 test('compression system prompt ends with the exact two-line empty memory', () => {
   const prompt = buildCompressionSystemPrompt()
   assert.match(prompt, /## Memory/)
+  assert.match(prompt, /Organize memory by topic as a single source of truth/)
+  assert.match(prompt, /do NOT write turn-by-turn diary headings or entries/)
+  assert.match(prompt, /Update state changes in place/)
+  assert.match(prompt, /Collapse finished or abandoned side-tracks/)
   assert.ok(prompt.trimEnd().endsWith('## Memory\nNothing to retain.'))
 })
 

@@ -422,9 +422,9 @@ export function collapseDuplicatedSummary(raw) {
   }
 }
 
-function compressorMessages({ systemPrompt, historySummary, historySummaries, history, workingMemory, records, startTurn, endTurn, batchIndex, batchCount }) {
+function compressorMessages({ systemPrompt, historySummary, historySummaries, history, workingMemory, records, startTurn, endTurn, batchIndex, batchCount, consolidationNudge = false }) {
   const currentMemoryRead = runMemoryEditTool('read', '{}', { text: workingMemory }).content
-  const userText = buildCompressionUserPrompt({ historySummary, historySummaries, history, currentMemoryRead, records, startTurn, endTurn, batchIndex, batchCount, mode: 'tools' })
+  const userText = buildCompressionUserPrompt({ historySummary, historySummaries, history, currentMemoryRead, records, startTurn, endTurn, batchIndex, batchCount, mode: 'tools', consolidationNudge })
   return [
     {
       role: 'system',
@@ -549,7 +549,57 @@ async function abortableDelay(ms, signal) {
 }
 
 export const MAX_RECOVERY_LEVELS = 6
+export const DEFAULT_MEMORY_CONSOLIDATION_THRESHOLD_CHARS = 24000
+export const MEMORY_CONSOLIDATION_STREAK_ROUNDS = 6
 const MIN_CHUNK_CHARS = 1200
+
+/**
+ * Decide whether to append a soft consolidation nudge in `tools` mode.
+ * Counts consecutive valid successful auto-compression records after the latest
+ * full active compaction whose memory length did not shrink relative to the
+ * previous record. Resets on shrink, full compaction, or invalid history, and
+ * uses modulo throttling (`streak >= rounds && streak % rounds === 0`) so a
+ * non-shrinking run after a nudge never triggers back-to-back rewrites across
+ * restarts.
+ */
+export function shouldConsolidateMemory({
+  workingMemory = '',
+  records = [],
+  fullAnchor = -1,
+  targetSeq = Infinity,
+  digests = null,
+  thresholdChars = DEFAULT_MEMORY_CONSOLIDATION_THRESHOLD_CHARS,
+  streakRounds = MEMORY_CONSOLIDATION_STREAK_ROUNDS,
+} = {}) {
+  if (!Number.isSafeInteger(thresholdChars) || thresholdChars <= 0) return false
+  if (!Number.isSafeInteger(streakRounds) || streakRounds < 1) return false
+  const text = String(workingMemory ?? '')
+  if (text.length <= thresholdChars || isEmptyMemory(text)) return false
+  if (!Array.isArray(records) || records.length === 0) return false
+
+  const autoAsc = records
+    .filter(r => r && r.kind !== 'active' && r.status === 'success'
+      && Number.isSafeInteger(r.seq) && r.seq > fullAnchor && r.seq < targetSeq
+      && Number.isSafeInteger(r.memoryChars))
+    .sort((a, b) => a.seq - b.seq || (a.turn ?? 0) - (b.turn ?? 0))
+
+  let streak = 0
+  let prevChars = null
+  for (const rec of autoAsc) {
+    if (digests && !matchesDigest(digests, rec.seq, rec.historyDigest)) {
+      streak = 0
+      prevChars = null
+      continue
+    }
+    if (prevChars !== null && rec.memoryChars < prevChars) {
+      streak = 0
+    } else {
+      streak += 1
+    }
+    prevChars = rec.memoryChars
+  }
+  return streak >= streakRounds && streak % streakRounds === 0
+}
 
 export function coverageAnchor(state) {
   return Math.max(fullCompactionAnchor(state), state?.memory?.coversThroughSeq ?? -1)
@@ -883,8 +933,18 @@ async function compressOnce(ctl, task, signal) {
     }
     ctl.history?.beginAttempt(targetTurn, targetSeq, task.reason, {
       kind: 'auto', inputChars: materialInputChars, maxTokens, chunkCount: initialChunks.length,
+      compressionMode,
       reasoningEffort: reasoningEffort ?? null, generator: route,
       startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
+    })
+    const consolidationThreshold = config.memoryConsolidationThresholdChars ?? DEFAULT_MEMORY_CONSOLIDATION_THRESHOLD_CHARS
+    const shouldConsolidate = !isTextMode && shouldConsolidateMemory({
+      workingMemory: previous?.summary ?? '',
+      records: ctl.history?.history?.records ?? [],
+      fullAnchor: baseFullAnchor,
+      targetSeq,
+      digests: ctl.digests(view),
+      thresholdChars: consolidationThreshold,
     })
     let includedHistory = false
     const sentChunks = []
@@ -970,6 +1030,7 @@ async function compressOnce(ctl, task, signal) {
           records,
           batchIndex,
           batchCount,
+          consolidationNudge: shouldConsolidate && batchIndex === batchCount && workingMemory.length > consolidationThreshold,
         })
         const editorState = { text: normalizeMemoryNewlines(workingMemory) }
         let loopMessages = initialMessages
@@ -1227,6 +1288,7 @@ async function compressOnce(ctl, task, signal) {
       }
       ctl.history?.succeed(targetTurn, targetSeq, workingMemory, {
         kind: 'auto', inputChars: materialInputChars, ...attemptDeltaDetails, maxTokens, chunkCount, generator: route,
+        compressionMode,
         reasoningEffort: reasoningEffort ?? null,
         startTurn: targetUnit.startTurn, endTurn: targetUnit.endTurn,
       })
@@ -1280,6 +1342,7 @@ async function compressOnce(ctl, task, signal) {
         } : {}),
         accumulateUsage: true,
         maxTokens, chunkCount: diagnostic.chunkCount, generator: route,
+        compressionMode,
         reasoningEffort: reasoningEffort ?? null,
       })
       logger.warn?.(`dsh-slim: compression turn=${targetTurn} code=${failureCode(error)} attempt=${attempt} maxTokens=${maxTokens} totalInputChars=${usageTotals.inputChars} chunks=${diagnostic.chunkCount}`)
